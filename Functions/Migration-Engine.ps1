@@ -3481,6 +3481,31 @@ function Get-HMUsmtVersion([string]$Dir, [string]$Exe = 'scanstate.exe') {
     try { return "$((Get-Item -LiteralPath (Join-Path $Dir $Exe) -ErrorAction Stop).VersionInfo.ProductVersion)".Trim() } catch { return '' }
 }
 
+# Build-Nummer (dritte Stelle) aus einer Version wie 10.0.26100.1 oder 10.0.26300; 0 = leer oder nicht lesbar
+function ConvertTo-HMBuildNumber([string]$Version) {
+    try { if ("$Version" -match '^\s*(\d+)\.(\d+)\.(\d+)') { return [int]$Matches[3] } } catch { }
+    return 0
+}
+
+# Hinweis, wenn USMT einen kleineren Build hat als das Windows (neuere Windows-Funktionen kennt es dann nicht); '' = kein Hinweis.
+# Reine Funktion: leere oder unlesbare Versionen ergeben keinen Hinweis. Keine Online-Abfrage.
+function Get-HMUsmtAgeNote {
+    param([string]$UsmtVersion, [string]$OsVersion, [string]$OsLabel = 'dieses Windows')
+    $u = ConvertTo-HMBuildNumber $UsmtVersion
+    $o = ConvertTo-HMBuildNumber $OsVersion
+    if ($u -le 0 -or $o -le 0 -or $u -ge $o) { return '' }
+    return "USMT (Build $u) ist aelter als $OsLabel (Build $o) - Einstellungen neuerer Windows-Funktionen koennen fehlen. Neueres USMT aus dem Windows ADK nach BIN\USMT legen."
+}
+
+# Windows-Version des Ziel-PCs (bei entferntem Ziel: dort lesen, nicht am Bedien-PC); '' = nicht lesbar. Wird im Ctx gemerkt.
+function Get-HMTargetOsVersion([hashtable]$Ctx) {
+    if ($Ctx.TargetOsVersion) { return "$($Ctx.TargetOsVersion)" }
+    $v = ''
+    try { $v = "$(@(Invoke-HMTarget $Ctx { (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).Version })[-1])".Trim() } catch { $v = '' }
+    if ($v) { $Ctx.TargetOsVersion = $v }
+    return $v
+}
+
 function Get-HMUsmtXmlArgs([string]$XmlDir) {
     return @('MigSettingsOnly.xml', 'ExcludeUserFolders.xml', 'ExcludeSystemFolders.xml', 'ExcludeOtherDrives.xml') |
         ForEach-Object { '/i:"' + (Join-Path $XmlDir $_) + '"' }
@@ -3497,6 +3522,9 @@ function Backup-HMUsmt {
     if ($Ctx.Manifest) { $Ctx.Manifest.UsmtVersion = $uver }
     foreach ($sk in @($Ctx.UsmtSkipped)) { if ($sk) { Write-HMLog $Job "   $sk" 'Warning' } }
     Write-HMLog $Job "   USMT: $usmt$(if ($uver) { " (Version $uver)" })" 'Info'
+    # Hinweis (nur Protokollzeile, kein Modul-Ergebnis: Status und Warnungszaehler aendern sich dadurch nicht)
+    $Ctx.UsmtNote = Get-HMUsmtAgeNote $uver (Get-HMTargetOsVersion $Ctx)
+    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Warning' }
     $remoteDir = $null
     # vorhandenes USMT.MIG eines frueheren Laufs merken (wird nicht geloescht) - als Ergebnis zaehlt nur ein neu geschriebenes
     $old = Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -3971,7 +3999,7 @@ function Start-HMBackup {
         'Betriebssystem' = $m.SourceOS; 'Modell' = $m.SourceModel; 'Seriennummer' = $m.SourceSerial; 'Domaene' = $m.SourceDomain
         'Cloud-Ordner' = $(if (@($m.SyncRoots).Count) { (@($m.SyncRoots | ForEach-Object { "$($_.Path) ($(if ($_.Mode -eq 'Local') { 'lokale Dateien gesichert' } else { 'ausgelassen' }))" }) -join '; ') } else { '' })
         'Pruefung' = $(if ($verify) { "$($verify.Sampled) Dateien per Pruefsumme verglichen, $(@($verify.HashMismatch).Count) Abweichung(en)$(if ($verify.Problem) { " - Pruefung nicht moeglich: $($verify.Problem)" })" } else { '' })
-        'USMT' = $(if ($m.UsmtVersion) { "Version $($m.UsmtVersion)" } else { '' })
+        'USMT' = $(if ($m.UsmtVersion) { "Version $($m.UsmtVersion)$(if ($Ctx.UsmtNote) { ' - Hinweis: ' + $Ctx.UsmtNote })" } else { '' })
         'Pruefsummen-Katalog' = $(if ($m.Catalog) { "$($m.Catalog.Files) Dateien (SHA-256) - spaeter pruefbar: Reiter Restore > Backup pruefen" } else { '' })
         'Erstellt von' = "$($m.CreatedBy) an $($m.CreatedOn)"
     }
@@ -5629,6 +5657,14 @@ function Restore-HMUsmt {
     foreach ($sk in @($Ctx.UsmtSkipped)) { if ($sk) { Write-HMLog $Job "   $sk" 'Warning' } }
     $lsVer = "$($Ctx.UsmtVersion)"
     Write-HMLog $Job "   USMT: $usmt$(if ($lsVer) { " (Version $lsVer)" })" 'Info'
+    # Hinweis zum Alter von USMT: Build des Ziel-PCs (bei entferntem Ziel dort gelesen) und Build des gesicherten Windows (Manifest), der neuere zaehlt.
+    # Nur Protokollzeile, kein Ergebnis-Eintrag: Status und Warnungszaehler aendern sich dadurch nicht.
+    $tgtOs = Get-HMTargetOsVersion $Ctx
+    $srcOs = $(if ($Ctx.Backup -and $Ctx.Backup.Manifest) { "$($Ctx.Backup.Manifest.SourceOSVersion)" } else { '' })
+    $Ctx.UsmtNote = Get-HMUsmtAgeNote $lsVer $tgtOs
+    $srcNote = Get-HMUsmtAgeNote $lsVer $srcOs 'das Windows des gesicherten PCs'
+    if ($srcNote -and (ConvertTo-HMBuildNumber $srcOs) -gt (ConvertTo-HMBuildNumber $tgtOs)) { $Ctx.UsmtNote = $srcNote }
+    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Warning' }
     $a = @('"' + $sDir + '"') + (Get-HMUsmtXmlArgs $xDir) + @('/c', '/ue:*\*', '/v:5', ('/l:"' + $lsLog + '"'))
     if ($srcAcct -and $Ctx.Account -and ($srcAcct -ne $Ctx.Account)) { $a += ('/mu:"' + $srcAcct + ':' + $Ctx.Account + '"'); $a += ('/ui:"' + $srcAcct + '"') }
     else { $a += ('/ui:"' + $(if ($Ctx.Account) { $Ctx.Account } else { $srcAcct }) + '"') }
@@ -6078,7 +6114,7 @@ function Start-HMRestore {
         'Quell-Betriebssystem' = $(if ($mf) { $mf.SourceOS } else { '' }); 'Durchgefuehrt von' = "$env:USERDOMAIN\$env:USERNAME an $env:COMPUTERNAME"
     }
     if ($Ctx.BrowserCase) { $facts['Browser: erkannter Fall'] = $Ctx.BrowserCase }
-    if ($Ctx.UsmtVersion) { $facts['USMT'] = "Version $($Ctx.UsmtVersion)" }
+    if ($Ctx.UsmtVersion) { $facts['USMT'] = "Version $($Ctx.UsmtVersion)$(if ($Ctx.UsmtNote) { ' - Hinweis: ' + $Ctx.UsmtNote })" }
     # Liste der am Ziel fehlenden Dateien (Kontrolle nach dem Restore)
     $missList = ''
     if ($Ctx.MissingAfter -and $Ctx.MissingAfter.Count) {

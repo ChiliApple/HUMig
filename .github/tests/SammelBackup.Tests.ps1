@@ -144,3 +144,83 @@ Describe 'Enter-HMModule: KillWindowless nur bei "Schliessen" ohne Force und nic
         Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { -not $KillWindowless }
     }
 }
+
+Describe 'Get-HMUsmtAgeNote: USMT aelter als das Windows' {
+    It 'aelter: Hinweis mit beiden Builds und dem Weg zur Loesung' {
+        $n = Get-HMUsmtAgeNote -UsmtVersion '10.0.26100.1' -OsVersion '10.0.26300'
+        $n | Should -Match 'USMT \(Build 26100\) ist aelter als dieses Windows \(Build 26300\)'
+        $n | Should -Match 'Windows ADK'
+        $n | Should -Match 'BIN\\USMT'
+    }
+    It 'gleicher Build: kein Hinweis' { Get-HMUsmtAgeNote '10.0.26100.1' '10.0.26100' | Should -BeNullOrEmpty }
+    It 'USMT neuer als Windows: kein Hinweis' { Get-HMUsmtAgeNote '10.0.26300.1' '10.0.26100' | Should -BeNullOrEmpty }
+    It 'leere Versionen: kein Hinweis, kein Fehler' {
+        Get-HMUsmtAgeNote '' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.26100.1' '' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote $null $null | Should -BeNullOrEmpty
+    }
+    It 'unlesbare Versionen: kein Hinweis, kein Fehler' {
+        { Get-HMUsmtAgeNote 'abc' '10.0.26300' } | Should -Not -Throw
+        Get-HMUsmtAgeNote 'abc' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.26100.1' 'x.y.z' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.99999999999999999999.1' '10.0.26300' | Should -BeNullOrEmpty
+    }
+    It 'eigene Bezeichnung fuer das Windows der Quelle' {
+        (Get-HMUsmtAgeNote '10.0.22621.1' '10.0.26100' 'das Windows des gesicherten PCs') | Should -Match 'aelter als das Windows des gesicherten PCs \(Build 26100\)'
+    }
+    It 'Build mit fuehrenden Leerzeichen und vier Stellen wird gelesen' { ConvertTo-HMBuildNumber ' 10.0.26100.1234 ' | Should -Be 26100 }
+}
+
+Describe 'USMT-Hinweis im Backup und Restore: nur Protokollzeile, kein Ergebnis' {
+    It 'Backup: Hinweis genau einmal als Warnzeile, Status/Zaehler unveraendert, Hinweis fuer den Bericht gemerkt' {
+        $usmt = Join-Path $TestDrive 'usmt\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMUsmtVersion { '10.0.26100.1' }
+        Mock Get-HMTargetOsVersion { '10.0.26300' }
+        Mock Invoke-HMTarget { 'C:\Windows' }
+        Mock Invoke-HMRobocopy { $null }
+        $ctx = @{ IsRemote = $true; Computer = 'PC-TEST'; Account = 'TEST\a'; ToolRoot = $TestDrive; BackupPath = (Join-Path $TestDrive 'bk'); Manifest = @{}; UsmtSkipped = @() }
+        $job = New-SaJob
+        $r = Backup-HMUsmt $ctx $job ([pscustomobject]@{ Id = 'Usmt'; Name = 'Usmt' })
+        $notes = @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'ist aelter als dieses Windows' })
+        $notes.Count | Should -Be 1
+        $notes[0].Lvl | Should -Be 'Warning'
+        "$($ctx.UsmtNote)" | Should -Match 'Build 26100'
+        # die Zeile ist kein Ergebnis-Eintrag: weder im Rueckgabewert noch in einer Ergebnisliste, die Status und Zaehler bildet
+        "$($r.Msg)" | Should -Not -Match 'aelter als dieses Windows'
+        $list = @([pscustomobject]@{ Status = 'OK' })
+        Get-HMOverallStatus $list $false | Should -Be 'OK'
+        @($list | Where-Object { $_.Status -eq 'Warning' }).Count | Should -Be 0
+    }
+    It 'Backup ohne Hinweis, wenn USMT nicht aelter ist: keine Zeile' {
+        $usmt = Join-Path $TestDrive 'usmt2\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMUsmtVersion { '10.0.26300.1' }
+        Mock Get-HMTargetOsVersion { '10.0.26300' }
+        Mock Invoke-HMTarget { 'C:\Windows' }
+        Mock Invoke-HMRobocopy { $null }
+        $ctx = @{ IsRemote = $true; Computer = 'PC-TEST'; Account = 'TEST\a'; ToolRoot = $TestDrive; BackupPath = (Join-Path $TestDrive 'bk2'); Manifest = @{}; UsmtSkipped = @() }
+        $job = New-SaJob
+        [void](Backup-HMUsmt $ctx $job ([pscustomobject]@{ Id = 'Usmt'; Name = 'Usmt' }))
+        @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'aelter als' }).Count | Should -Be 0
+        "$($ctx.UsmtNote)" | Should -BeNullOrEmpty
+    }
+    It 'Restore: Ziel-Build und Quell-Build (Manifest) zaehlen, der neuere gewinnt; eine Zeile' {
+        $usmt = Join-Path $TestDrive 'usmt3\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        $bk = Join-Path $TestDrive 'bk3'; New-Item -ItemType Directory -Path (Join-Path $bk 'Usmt\STORE') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $bk 'Usmt\STORE\USMT.MIG') -Value 'x'
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMUsmtVersion { '10.0.22621.1' }
+        Mock Get-HMTargetOsVersion { '10.0.22631' }
+        Mock Invoke-HMTarget { 0 }
+        $ctx = @{ IsRemote = $false; Computer = 'PC-TEST'; Account = 'TEST\a'; ToolRoot = $TestDrive; Threads = 2; UsmtSkipped = @()
+            Backup = [pscustomobject]@{ Path = $bk; Legacy = $false; Account = 'TEST\a'; Manifest = [pscustomobject]@{ SourceOSVersion = '10.0.26100' } } }
+        $job = New-SaJob
+        try { [void](Restore-HMUsmt $ctx $job) } catch { }
+        $notes = @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'ist aelter als' })
+        $notes.Count | Should -Be 1
+        "$($notes[0].Msg)" | Should -Match 'das Windows des gesicherten PCs \(Build 26100\)'
+        $notes[0].Lvl | Should -Be 'Warning'
+    }
+}
