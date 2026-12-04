@@ -347,8 +347,17 @@ Describe 'C2: Backup, zweiter Durchlauf mit /B' {
         $s = New-InDir 'rs'; $d = New-InDir 'rd'
         $f = Join-Path $s 'nur-system.txt'; Set-Content -LiteralPath $f -Value 'geheim'
         $null = & icacls.exe $f /inheritance:r /grant '*S-1-5-18:F'
+        # Laeuft der Prozess selbst als SYSTEM (z. B. Dienstkonto eines CI-Runners) oder darf er die Datei sonst lesen, gibt es keinen Code 5 (CI 04.12.2026: Lauf in 53 ms, nichts fehlgeschlagen).
+        # Dann dem eigenen Konto das Lesen ausdruecklich verweigern (Backup-Recht umgeht auch Verweigerungen). Bleibt sie lesbar, wird der Test uebersprungen statt rot.
+        $canRead = { try { $fs = [System.IO.File]::OpenRead($f); $fs.Dispose(); $true } catch { $false } }
+        if (& $canRead) { $null = & icacls.exe $f /deny ('*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value + ':(R)') }
+        if (& $canRead) { Set-ItResult -Skipped -Because 'Datei trotz Rechteaufbau fuer dieses Konto lesbar (kein Code 5 moeglich)'; return }
         Set-Content -LiteralPath (Join-Path $s 'normal.txt') -Value 'x'
         $r = Invoke-HMRobocopyBackup -Params @{ Job = (New-InJob); Source = $s; Dest = $d; ListOnly = $false; Threads = 1 } -Ctx @{ UserMode = $false; IsRemote = $false } -Job (New-InJob)
+        if (-not $r.BackupRetry) {
+            $dd = (@($r.FailDetail) | ForEach-Object { "$($_.Code)=$($_.Path)" }) -join '; '
+            Write-Host ("DIAG robocopy /B: Konto={0} Exit={1} Failed={2} Detail={3} Level={4}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name, $r.ExitCode, $r.FilesFailed, $dd, $r.Level)
+        }
         $r.BackupRetry.Tried | Should -BeTrue
         $r.BackupRetry.Fixed | Should -Be 1
         $r.FilesFailed | Should -Be 0
