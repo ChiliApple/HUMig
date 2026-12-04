@@ -1316,6 +1316,7 @@ Describe 'USMT-Version: Einstellungen, Manifest, Backup- und Restore-Bericht' {
     It 'Restore: Version von loadstate.exe, Zeile "USMT" im Bericht' {
         Mock Find-HMUsmt { 'C:\USMT\amd64' }
         Mock Get-HMUsmtVersion { '10.0.26100.2' } -ParameterFilter { $Exe -eq 'loadstate.exe' }
+        Mock Get-HMTargetOsVersion { '10.0.26100' }   # unabhaengig vom Windows des Testrechners (sonst haengt der Alters-Hinweis an der Zeile)
         Mock Write-HMLog { throw 'Halt vor LoadState' } -ParameterFilter { $Msg -like 'Windows-Einstellungen (USMT LoadState)*' }
         $st = Join-Path $TestDrive 'B2\Usmt\STORE'; New-Item -ItemType Directory -Path $st -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $st 'USMT.MIG'), 'x')
         $ctx = @{ Account = 'PC\anna'; ToolRoot = $TestDrive; Backup = @{ Path = (Join-Path $TestDrive 'B2'); Legacy = $false; Account = 'PC\anna' }; IsRemote = $false }
