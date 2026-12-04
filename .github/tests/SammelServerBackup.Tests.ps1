@@ -73,3 +73,68 @@ Describe 'Server-Backup: Vorab-Pruefung mit Wartezeiger, Konsolenzeile und Zeitm
         $u | Should -Not -Match 'try \{ \$pf = @\(Get-HMSbPreflight .* finally \{ \[System\.Windows\.Input\.Mouse\]'
     }
 }
+
+Describe 'Server-Backup: Grund eines wbadmin-Fehlers in Karte, Bericht und Verlauf' {
+    BeforeAll {
+        $script:DeOut = @(
+            'wbadmin 1.0 - Befehlszeilentool fuer die Sicherung', '(C) Copyright Microsoft Corporation.', '',
+            'Die Sicherung wird gestartet.', 'Es wird eine Schattenkopie fuer Volume(s) VM-A erstellt.',
+            'Die Sicherung der Dateien von VM-A wird ausgefuehrt, 12 % kopiert.', 'Die Sicherung der Dateien von VM-A wird ausgefuehrt, 13 % kopiert.',
+            'Fehler beim Loeschen von [X:\WindowsImageBackup\HOST-1\Backup 2026-12-01], waehrend die Ziel-VHD geloescht wurde. Das Verzeichnis ist nicht leer. (0x80070091)',
+            'Fehler beim Sichern von "VM-A (Online)".', 'Fehler beim Sichern von "VM-A (Online)".',
+            'Zusammenfassung der Sicherung:', 'Der Sicherungsvorgang ist fehlgeschlagen.', 'Protokoll: X:\Logs\Backup_Error-01-12-2026.log')
+        $script:EnOut = @('wbadmin 1.0 - Backup command-line tool', 'The backup operation to X: is starting.', 'Creating a shadow copy of the volumes specified for backup.',
+            'The backup operation failed because the destination VHD could not be deleted. Error 0x80070091: The directory is not empty.', 'Summary of the backup operation:', 'The backup operation that started at 12-01-2026 has failed.')
+    }
+    It 'deutsche Ausgabe: Zeile mit Fehlercode zuerst, wenige Zeilen, ohne Fortschritt, Leerzeilen und Doppelte' {
+        $r = @(Get-HMSbWbadminErrorText $script:DeOut)
+        $r.Count | Should -Be 3
+        $r[0] | Should -Match '0x80070091'
+        $r[0] | Should -Match 'Verzeichnis ist nicht leer'
+        @($r | Where-Object { $_ -match '%' }).Count | Should -Be 0
+        @($r | Select-Object -Unique).Count | Should -Be 3
+        @($r | Where-Object { $_ -match 'Fehler beim Sichern von' }).Count | Should -Be 1
+    }
+    It 'englische Ausgabe: Fehlercode und Fehlerwoerter' {
+        $r = @(Get-HMSbWbadminErrorText $script:EnOut)
+        $r.Count | Should -Be 2
+        $r[0] | Should -Match '0x80070091'
+        $r[1] | Should -Match 'has failed'
+    }
+    It 'ohne Fehlercode: Zeilen mit Fehlerwoertern' {
+        $r = @(Get-HMSbWbadminErrorText @('Die Sicherung laeuft.', 'Der Sicherungsvorgang ist fehlgeschlagen.'))
+        $r | Should -Be @('Der Sicherungsvorgang ist fehlgeschlagen.')
+    }
+    It 'nur Fortschritt, Kopf und Leerzeilen: leer' {
+        @(Get-HMSbWbadminErrorText @('wbadmin 1.0', '', '  ', 'Die Sicherung der Dateien wird ausgefuehrt, 45 % kopiert.', 'Fehler beim Kopieren 50 %')).Count | Should -Be 0
+        @(Get-HMSbWbadminErrorText @()).Count | Should -Be 0
+        @(Get-HMSbWbadminErrorText $null).Count | Should -Be 0
+    }
+    It 'kuerzt Zeilen auf die Hoechstlaenge und die Zahl der Zeilen' {
+        $long = 'Fehler 0x80070091 ' + ('x' * 500)
+        $r = @(Get-HMSbWbadminErrorText @($long, 'Fehler 0x80070005 a', 'Fehler 0x80070006 b', 'Fehler 0x80070007 c'))
+        $r.Count | Should -Be 3
+        $r[0].Length | Should -Be 300
+        $r[0] | Should -Match '\.\.\.$'
+        @(Get-HMSbWbadminErrorText @('Fehler 0x80070005 a', 'Fehler 0x80070006 b') -Max 1).Count | Should -Be 1
+    }
+    It 'Teams-Karte: eigene Zeile "Grund: ..." bei Fehllauf, nicht doppelt als Hinweis' {
+        $res = [pscustomobject]@{ Status = 'Error'; Notes = @('VM-Sicherung fehlgeschlagen - nicht gesichert: VM-A, wbadmin Exitcode -3', 'Grund: Fehler (0x80070091)'); Health = 'OK'; HealthText = ''; Report = ''
+            Minutes = 24; SizeBytes = [long]100GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = ''; VmsFailed = 'VM-A'; VmsUnknown = ''; Volumes = ''; HostSystem = ''; ErrorText = 'VMs: Fehler beim Loeschen (0x80070091)' }
+        $m = New-HMSbNotifyMessage -Result $res -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1'
+        @($m.Lines | Where-Object { $_ -eq 'Grund: VMs: Fehler beim Loeschen (0x80070091)' }).Count | Should -Be 1
+        @($m.Lines | Where-Object { $_ -match 'Grund: Fehler \(0x' }).Count | Should -Be 0
+        @($m.Lines | Where-Object { $_ -match '^Hinweis: VM-Sicherung fehlgeschlagen' }).Count | Should -Be 1
+        $m.Level | Should -Be 'Error'
+        $ok = $res.PSObject.Copy(); $ok.Status = 'OK'; $ok.Notes = @(); $ok.ErrorText = ''
+        @((New-HMSbNotifyMessage -Result $ok -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1').Lines | Where-Object { $_ -match '^Grund' }).Count | Should -Be 0
+    }
+    It 'Lauf: alle drei wbadmin-Phasen liefern Grund in Ergebnis, Verlauf-Hinweis und Bericht-Hinweis' {
+        $e = $script:EngSrc
+        $e | Should -Match 'ErrorText = '''''
+        foreach ($v in 'r', 'r3', 'r2') { $e | Should -Match ('Get-HMSbWbadminErrorText \$' + $v + '\.Lines') }
+        $e | Should -Match '\$res\.ErrorText = \(@\(\$errParts\) -join '' \| ''\)'
+        ([regex]::Matches($e, '\$notes \+= "Grund: ')).Count | Should -Be 3
+        ([regex]::Matches($e, "' Grund laut wbadmin-Ausgabe: '")).Count | Should -Be 3
+    }
+}
