@@ -338,3 +338,37 @@ Describe 'Punkt 3: Knopffarben' {
         $r | Should -Not -Match 'x:Name="btnNewCode"[^>]*BtnBlue'
     }
 }
+
+Describe 'Punkt 4: Statuswort im Verlauf der App-Updates' {
+    BeforeAll {
+        . ([scriptblock]::Create((Get-SoFnText (Get-SoAst 'Functions\UI-AppUpdates.ps1') @('Add-HMAuStatusWord'))))
+        $script:AuText = [System.IO.File]::ReadAllText((Join-Path $script:Root 'Functions\UI-AppUpdates.ps1'))
+    }
+    It 'Text beginnt schon mit dem Statuswort: unveraendert (Gross-/Kleinschreibung egal)' {
+        Add-HMAuStatusWord 'uebersprungen' 'uebersprungen - Programm laeuft' | Should -Be 'uebersprungen - Programm laeuft'
+        Add-HMAuStatusWord 'uebersprungen' 'Uebersprungen - Programm laeuft' | Should -Be 'Uebersprungen - Programm laeuft'
+        Add-HMAuStatusWord 'FEHLER' 'fehler: Installer beendet mit 1603' ': ' | Should -Be 'fehler: Installer beendet mit 1603'
+        Add-HMAuStatusWord 'uebersprungen' '  uebersprungen - mit Leerraum' | Should -Be '  uebersprungen - mit Leerraum'
+        Add-HMAuStatusWord 'uebersprungen' 'uebersprungen' | Should -Be 'uebersprungen'
+    }
+    It 'Text ohne Statuswort: Wort wird vorangestellt, mit dem gewaehlten Trenner' {
+        Add-HMAuStatusWord 'OK' 'aktualisiert auf 1.2' | Should -Be 'OK - aktualisiert auf 1.2'
+        Add-HMAuStatusWord 'FEHLER' 'Installer beendet mit 1603' ': ' | Should -Be 'FEHLER: Installer beendet mit 1603'
+        Add-HMAuStatusWord 'uebersprungen' 'kein Update noetig' | Should -Be 'uebersprungen - kein Update noetig'
+    }
+    It 'Nur ganze Woerter zaehlen (OKAY ist nicht OK), leerer Text und leeres Wort' {
+        Add-HMAuStatusWord 'OK' 'OKAY gemacht' | Should -Be 'OK - OKAY gemacht'
+        Add-HMAuStatusWord 'OK' '' | Should -Be 'OK'
+        Add-HMAuStatusWord 'OK' $null | Should -Be 'OK'
+        Add-HMAuStatusWord '' 'nur Text' | Should -Be 'nur Text'
+    }
+    It 'Sonderzeichen im Statuswort stoeren den Vergleich nicht' {
+        Add-HMAuStatusWord 'a.b' 'axb weiter' | Should -Be 'a.b - axb weiter'
+    }
+    It 'Beide Stellen (Verlaufsliste und Hinweis nach dem Lauf) benutzen die Hilfsfunktion, kein "$st - $(" mehr' {
+        ([regex]::Matches($script:AuText, 'Add-HMAuStatusWord')).Count | Should -Be 3   # Definition + 2 Aufrufe
+        $script:AuText | Should -Not -Match '"\$st - '
+        $script:AuText | Should -Match "Ergebnis = \(Add-HMAuStatusWord \`$st "
+        $script:AuText | Should -Match "Hinweis = \(Add-HMAuStatusWord .* ': '\)"
+    }
+}
