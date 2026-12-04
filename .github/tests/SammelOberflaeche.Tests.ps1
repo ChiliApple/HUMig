@@ -22,8 +22,8 @@ BeforeAll {
     $script:CommonAst = Get-SoAst 'Functions\UI-Common.ps1'
     $script:MainAst = Get-SoAst 'HUMig.ps1'
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
-    . ([scriptblock]::Create((Get-SoFnText (Get-SoAst 'Functions\Migration-Engine.ps1') @('Test-HMReparse'))))
-    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'New-HMLockedDir', 'New-HMViewCopy', 'Remove-HMViewTree', 'Clear-HMViewCopies', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
+    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
     . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
@@ -95,13 +95,54 @@ Describe 'Punkt 1: Lesbarkeitsregel Test-HMFileReadableBy' {
     }
 }
 
+Describe 'Punkt 1: Ordner-Pruefungen (Besitzer, beschreibbar, Anlegen)' {
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $script:Dir)
+    }
+    It 'Test-HMDirUserWritable: nur SYSTEM, Administratoren und freigegebenes Konto: nicht beschreibbar' {
+        $d = Join-Path $script:Dir 'gesperrt'
+        New-HMLockedDir $d @(, @($script:Me, 'FullControl'))
+        Test-HMDirUserWritable $d @($script:Me) | Should -BeFalse
+    }
+    It 'Test-HMDirUserWritable: Benutzer mit Aendern-Recht oder Jeder mit Schreiben: beschreibbar; nur Lesen genuegt nicht' {
+        foreach ($case in @(@('S-1-5-32-545', 'Modify', $true), @('S-1-1-0', 'WriteData', $true), @('S-1-5-32-545', 'ReadAndExecute', $false))) {
+            $d = Join-Path $script:Dir ("t_" + ($case[0] -replace '\W', '_') + $case[1])
+            New-HMLockedDir $d @(@($script:Me, 'FullControl'), @($case[0], $case[1]))
+            Test-HMDirUserWritable $d @($script:Me) | Should -Be $case[2] -Because "$($case[0]) $($case[1])"
+        }
+    }
+    It 'Test-HMTrustedOwner: eigene Datei ja, fremde Windows-Datei (Besitzer nicht SYSTEM/Administratoren/eigenes Konto) nein, fehlender Pfad nein' {
+        $f = Join-Path $script:Dir 'eigen.txt'; [System.IO.File]::WriteAllText($f, 'x')
+        Test-HMTrustedOwner $f | Should -BeTrue
+        Test-HMTrustedOwner (Join-Path $script:Dir 'gibtsnicht.txt') | Should -BeFalse
+        $w = Join-Path $env:SystemRoot 'System32\notepad.exe'
+        $owner = (Get-Acl -LiteralPath $w).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if (@('S-1-5-18', 'S-1-5-32-544', $script:Me) -contains $owner) { Set-ItResult -Skipped -Because 'Besitzer der Windows-Datei ist hier vertrauenswuerdig'; return }
+        Test-HMTrustedOwner $w | Should -BeFalse
+    }
+    It 'Initialize-HMViewRoot streng: fehlender Ordner wird angelegt, vorhandener beschreibbarer, Verknuepfung oder falscher Besitzer: abgelehnt' {
+        $par = Join-Path $script:Dir 'par'; New-HMLockedDir $par @(, @($script:Me, 'FullControl'))
+        Initialize-HMViewRoot (Join-Path $par 'A') -Strict -FullControlSid @($script:Me) | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $par 'A') | Should -BeTrue
+        Initialize-HMViewRoot (Join-Path $par 'A') -Strict -FullControlSid @($script:Me) -OwnerCheck { param($p) $false } | Should -BeFalse
+        New-HMLockedDir (Join-Path $par 'B') @(@($script:Me, 'FullControl'), @('S-1-5-32-545', 'Modify'))
+        Initialize-HMViewRoot (Join-Path $par 'B') -Strict -FullControlSid @($script:Me) | Should -BeFalse
+        Initialize-HMViewRoot (Join-Path $par 'gibtsnicht') -Strict -NoCreate -FullControlSid @($script:Me) | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $par 'gibtsnicht') | Should -BeFalse
+    }
+}
+
 Describe 'Punkt 1: Ansicht-Kopie New-HMViewCopy' {
     BeforeEach {
         $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $script:Dir)
         $script:Src = Join-Path $script:Dir 'Bericht_Test.html'
         New-SoFile $script:Src '<html>Inhalt aeoeue</html>' @(, @('S-1-5-18', 'FullControl', 'Allow'))
-        $script:Ans = Join-Path $script:Dir 'Ansicht'
+        # Elternordner gesperrt (nur SYSTEM, Administratoren, Testkonto), darunter die Wurzel "Ansicht"
+        $script:Par = Join-Path $script:Dir 'Par'
+        New-HMLockedDir $script:Par @(, @($script:Me, 'FullControl'))
+        $script:Ans = Join-Path $script:Par 'Ansicht'
     }
     It 'Kopie liegt unter dem Wurzelordner, hat Dateiname und Inhalt, Benutzer darf sie lesen, das Original bleibt gesperrt' {
         Test-HMFileReadableBy $script:Src $script:UserSid | Should -BeFalse
@@ -109,6 +150,7 @@ Describe 'Punkt 1: Ansicht-Kopie New-HMViewCopy' {
         $c | Should -Not -BeNullOrEmpty
         (Split-Path -Leaf $c) | Should -Be 'Bericht_Test.html'
         (Split-Path -Parent (Split-Path -Parent $c)) | Should -Be $script:Ans
+        (Split-Path -Leaf (Split-Path -Parent $c)) | Should -Match '^[0-9a-f]{32}$'
         [System.IO.File]::ReadAllText($c) | Should -Be '<html>Inhalt aeoeue</html>'
         Test-HMFileReadableBy $c $script:UserSid | Should -BeTrue
         Test-HMFileReadableBy $script:Src $script:UserSid | Should -BeFalse
@@ -122,6 +164,13 @@ Describe 'Punkt 1: Ansicht-Kopie New-HMViewCopy' {
         $sids | Should -Contain 'S-1-5-18'
         $sids | Should -Contain 'S-1-5-32-544'
         $sids | Should -Not -Contain $script:UserSid
+    }
+    It 'Ordner entsteht mit fertigen Rechten (kein geerbter Eintrag fuer Benutzer), auch unter PowerShell 7' {
+        $d = Join-Path $script:Par 'direkt'
+        New-HMLockedDir $d @(, @($script:Me, 'FullControl'))
+        $acl = Get-Acl -LiteralPath $d
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IsInherited }).Count | Should -Be 0
     }
     It 'Jede Kopie bekommt einen eigenen zufaelligen Unterordner' {
         $a = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me)
@@ -144,54 +193,143 @@ Describe 'Punkt 1: Ansicht-Kopie New-HMViewCopy' {
             @(Get-ChildItem -LiteralPath $target -Force).Count | Should -Be 0
         } finally { [System.IO.Directory]::Delete($link, $false) }
     }
-    It 'Ansicht ist ein Ordner, der dem eigenen Konto gehoert: mit -RequireTrustedOwner erlaubt (eigenes Konto zaehlt als vertrauenswuerdig)' {
+    It 'Streng (-RequireTrustedOwner): geschuetzte Kette mit vertrauenswuerdigem Besitzer erlaubt die Kopie' {
         $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -RequireTrustedOwner
         $c | Should -Not -BeNullOrEmpty
     }
+    It 'Streng: Besitzerpruefung faellt durch (Pruefer eingespeist): keine Kopie, nichts geschrieben' {
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -RequireTrustedOwner -OwnerCheck { param($p) $false }
+        $c | Should -Be ''
+        @(Get-ChildItem -LiteralPath $script:Par -Recurse -Force | Where-Object { -not $_.PSIsContainer }).Count | Should -Be 0
+    }
+    It 'Streng: Ansicht fuer normale Benutzer beschreibbar: keine Kopie' {
+        New-HMLockedDir $script:Ans @(@($script:Me, 'FullControl'), @('S-1-5-32-545', 'Modify'))
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -RequireTrustedOwner | Should -Be ''
+        @(Get-ChildItem -LiteralPath $script:Ans -Force).Count | Should -Be 0
+    }
+    It 'Streng: Elternordner (HUMig) fuer normale Benutzer beschreibbar: keine Kopie' {
+        $par2 = Join-Path $script:Dir 'Par2'
+        New-HMLockedDir $par2 @(@($script:Me, 'FullControl'), @('S-1-5-32-545', 'Modify'))
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root (Join-Path $par2 'Ansicht') -FullControlSid @($script:Me) -RequireTrustedOwner | Should -Be ''
+    }
+    It 'Quelle: falsche Endung, Ordner, zu gross, Besitzer nicht vertrauenswuerdig: keine Kopie' {
+        $txt = Join-Path $script:Dir 'x.txt'; [System.IO.File]::WriteAllText($txt, 'x')
+        New-HMViewCopy -Path $txt -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+        $dirHtml = Join-Path $script:Dir 'ordner.html'; [void](New-Item -ItemType Directory -Path $dirHtml)
+        New-HMViewCopy -Path $dirHtml -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -MaxBytes 5 | Should -Be ''
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -OwnerCheck { param($p) $false } | Should -Be ''
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -MaxBytes 1000 | Should -Not -BeNullOrEmpty
+    }
+    It 'Quelle ueber eine Verknuepfung im Pfad (Junction auf einen Ordner): keine Kopie' {
+        $real = Join-Path $script:Dir 'echt'; [void](New-Item -ItemType Directory -Path $real)
+        New-SoFile (Join-Path $real 'Bericht.html') 'geheim' @()
+        $link = Join-Path $script:Dir 'weg'
+        [void](New-Item -ItemType Junction -Path $link -Target $real)
+        try {
+            Test-HMViewSource (Join-Path $real 'Bericht.html') | Should -BeTrue
+            Test-HMViewSource (Join-Path $link 'Bericht.html') | Should -BeFalse
+            New-HMViewCopy -Path (Join-Path $link 'Bericht.html') -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+            @(Get-ChildItem -LiteralPath $script:Par -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer }).Count | Should -Be 0
+        } finally { [System.IO.Directory]::Delete($link, $false) }
+    }
 }
 
-Describe 'Punkt 1: Aufraeumen Clear-HMViewCopies' {
+Describe 'Punkt 1: Aufraeumen Clear-HMViewCopies / Remove-HMViewFolder' {
     BeforeEach {
         $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        $script:Ans = Join-Path $script:Dir 'Ansicht'
-        [void](New-Item -ItemType Directory -Path $script:Ans -Force)
+        [void](New-Item -ItemType Directory -Path $script:Dir)
+        $script:Par = Join-Path $script:Dir 'Par'
+        New-HMLockedDir $script:Par @(, @($script:Me, 'FullControl'))
+        $script:Ans = Join-Path $script:Par 'Ansicht'
+        New-HMLockedDir $script:Ans @(, @($script:Me, 'FullControl'))
+        function New-SoView([string]$Name = '', [int]$AgeDays = 3, [switch]$WithFile) {
+            if (-not $Name) { $Name = [guid]::NewGuid().ToString('N') }
+            $d = Join-Path $script:Ans $Name
+            [void](New-Item -ItemType Directory -Path $d)
+            if ($WithFile) { [System.IO.File]::WriteAllText((Join-Path $d 'Bericht.html'), 'x') }
+            if ($AgeDays -gt 0) { [System.IO.Directory]::SetLastWriteTime($d, (Get-Date).AddDays(-$AgeDays)) }
+            return $d
+        }
     }
-    It 'Alte Unterordner werden geloescht, junge bleiben, eine Verknuepfung im alten Ordner wird nicht verfolgt' {
-        $out = Join-Path $script:Dir 'aussen'
-        [void](New-Item -ItemType Directory -Path $out)
-        [System.IO.File]::WriteAllText((Join-Path $out 'wichtig.txt'), 'bleibt')
-        $old = Join-Path $script:Ans 'alt'; $young = Join-Path $script:Ans 'jung'
-        [void](New-Item -ItemType Directory -Path $old); [void](New-Item -ItemType Directory -Path $young)
-        [System.IO.File]::WriteAllText((Join-Path $old 'Bericht.html'), 'x'); [System.IO.File]::WriteAllText((Join-Path $young 'Bericht.html'), 'x')
-        [void](New-Item -ItemType Junction -Path (Join-Path $old 'link') -Target $out)
-        [System.IO.Directory]::SetLastWriteTime($old, (Get-Date).AddDays(-3))
+    It 'Alte Ansicht-Ordner mit eigenem Namen werden geloescht, junge bleiben' {
+        $old = New-SoView -WithFile; $young = New-SoView -AgeDays 0 -WithFile
         Clear-HMViewCopies -Root $script:Ans -OlderThanDays 1
         Test-Path -LiteralPath $old | Should -BeFalse
         Test-Path -LiteralPath $young | Should -BeTrue
-        [System.IO.File]::ReadAllText((Join-Path $out 'wichtig.txt')) | Should -Be 'bleibt'
     }
-    It 'Sitzungs-Aufraeumen loescht nur die vermerkten Ordner' {
-        $mine = Join-Path $script:Ans 'meins'; $other = Join-Path $script:Ans 'fremd'
-        [void](New-Item -ItemType Directory -Path $mine); [void](New-Item -ItemType Directory -Path $other)
-        [System.IO.File]::WriteAllText((Join-Path $mine 'Bericht.html'), 'x')
+    It 'Ordner mit fremdem Namen werden nie angefasst, auch wenn alt' {
+        $x = New-SoView -Name 'alt' -WithFile; $y = New-SoView -Name ('A' * 32) -WithFile; $z = New-SoView -Name (([guid]::NewGuid().ToString('N')).ToUpper()) -WithFile
+        Clear-HMViewCopies -Root $script:Ans -OlderThanDays 1
+        foreach ($p in $x, $y, $z) { Test-Path -LiteralPath $p | Should -BeTrue }
+    }
+    It 'Ordner mit Unterordner oder Verknuepfung darin bleiben unberuehrt, das Ziel der Verknuepfung auch' {
+        $out = Join-Path $script:Dir 'aussen'; [void](New-Item -ItemType Directory -Path $out)
+        [System.IO.File]::WriteAllText((Join-Path $out 'wichtig.txt'), 'bleibt')
+        $withSub = New-SoView -WithFile
+        [void](New-Item -ItemType Directory -Path (Join-Path $withSub 'inner'))
+        [System.IO.File]::WriteAllText((Join-Path $withSub 'inner\a.txt'), 'x')
+        $withLink = New-SoView -WithFile
+        [void](New-Item -ItemType Junction -Path (Join-Path $withLink 'link') -Target $out)
+        [System.IO.Directory]::SetLastWriteTime($withSub, (Get-Date).AddDays(-3)); [System.IO.Directory]::SetLastWriteTime($withLink, (Get-Date).AddDays(-3))
+        try {
+            Clear-HMViewCopies -Root $script:Ans -OlderThanDays 1
+            Test-Path -LiteralPath (Join-Path $withSub 'inner\a.txt') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $withSub 'Bericht.html') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $withLink 'Bericht.html') | Should -BeTrue
+            [System.IO.File]::ReadAllText((Join-Path $out 'wichtig.txt')) | Should -Be 'bleibt'
+        } finally { [System.IO.Directory]::Delete((Join-Path $withLink 'link'), $false) }
+    }
+    It 'Eine Verknuepfung mit passendem Namen direkt unter Ansicht wird nicht angefasst (auch nicht entfernt), das Ziel bleibt' {
+        $out = Join-Path $script:Dir 'aussen2'; [void](New-Item -ItemType Directory -Path $out)
+        [System.IO.File]::WriteAllText((Join-Path $out 'wichtig.txt'), 'bleibt')
+        $link = Join-Path $script:Ans ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Junction -Path $link -Target $out)
+        try {
+            [System.IO.Directory]::SetLastWriteTime($out, (Get-Date).AddDays(-3))
+            Clear-HMViewCopies -Root $script:Ans -OlderThanDays 0
+            Test-Path -LiteralPath $link | Should -BeTrue
+            [System.IO.File]::ReadAllText((Join-Path $out 'wichtig.txt')) | Should -Be 'bleibt'
+            Remove-HMViewFolder $link $script:Ans | Should -BeFalse
+        } finally { [System.IO.Directory]::Delete($link, $false) }
+    }
+    It 'Besitzer nicht vertrauenswuerdig (Pruefer eingespeist): nichts wird geloescht' {
+        $old = New-SoView -WithFile
+        Clear-HMViewCopies -Root $script:Ans -OlderThanDays 1 -OwnerCheck { param($p) $false }
+        Test-Path -LiteralPath $old | Should -BeTrue
+    }
+    It 'Streng: Kette in Ordnung loescht, Ansicht fuer Benutzer beschreibbar loescht nichts' {
+        $old = New-SoView -WithFile
+        Clear-HMViewCopies -Root $script:Ans -OlderThanDays 1 -RequireTrustedOwner -FullControlSid @($script:Me)
+        Test-Path -LiteralPath $old | Should -BeFalse
+        $ans2 = Join-Path $script:Par 'Ansicht2'
+        New-HMLockedDir $ans2 @(@($script:Me, 'FullControl'), @('S-1-5-32-545', 'Modify'))
+        $d2 = Join-Path $ans2 ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $d2); [System.IO.Directory]::SetLastWriteTime($d2, (Get-Date).AddDays(-3))
+        Clear-HMViewCopies -Root $ans2 -OlderThanDays 1 -RequireTrustedOwner -FullControlSid @($script:Me)
+        Test-Path -LiteralPath $d2 | Should -BeTrue
+    }
+    It 'Sitzungs-Aufraeumen loescht nur die vermerkten Ordner mit eigenem Namen' {
+        $mine = New-SoView -AgeDays 0 -WithFile; $other = New-SoView -AgeDays 0 -WithFile; $odd = New-SoView -Name 'meins' -AgeDays 0 -WithFile
         $script:HMViewCopies = New-Object System.Collections.Generic.List[string]
-        $script:HMViewCopies.Add($mine)
-        Clear-HMViewCopies
+        $script:HMViewCopies.Add($mine); $script:HMViewCopies.Add($odd)
+        Clear-HMViewCopies -Root $script:Ans
         Test-Path -LiteralPath $mine | Should -BeFalse
         Test-Path -LiteralPath $other | Should -BeTrue
+        Test-Path -LiteralPath $odd | Should -BeTrue
         $script:HMViewCopies.Count | Should -Be 0
     }
     It 'Verknuepfung als Wurzel oder fehlende Wurzel: kein Fehler, nichts geloescht' {
-        $out = Join-Path $script:Dir 'aussen2'
-        [void](New-Item -ItemType Directory -Path $out)
-        [System.IO.File]::WriteAllText((Join-Path $out 'wichtig.txt'), 'bleibt')
-        [System.IO.Directory]::SetLastWriteTime($out, (Get-Date).AddDays(-3))
+        $out = Join-Path $script:Dir 'aussen3'; [void](New-Item -ItemType Directory -Path $out)
+        $inner = Join-Path $out ([guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory -Path $inner)
+        [System.IO.File]::WriteAllText((Join-Path $inner 'Bericht.html'), 'bleibt')
+        [System.IO.Directory]::SetLastWriteTime($inner, (Get-Date).AddDays(-3))
         $link = Join-Path $script:Dir 'wurzel-link'
         [void](New-Item -ItemType Junction -Path $link -Target $out)
         try {
             { Clear-HMViewCopies -Root $link -OlderThanDays 0 } | Should -Not -Throw
             { Clear-HMViewCopies -Root (Join-Path $script:Dir 'gibtsnicht') -OlderThanDays 0 } | Should -Not -Throw
-            Test-Path -LiteralPath (Join-Path $out 'wichtig.txt') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $inner 'Bericht.html') | Should -BeTrue
         } finally { [System.IO.Directory]::Delete($link, $false) }
     }
 }
@@ -220,14 +358,47 @@ Describe 'Punkt 1: Einbindung in Open-HMFile und Beenden' {
         $script:Con[0] | Should -Match 'darf den geschuetzten Backup-Ordner nicht lesen'
         $script:Con[0] | Should -Match 'wird beim Beenden geloescht'
     }
-    It 'Kopie nicht moeglich: wie bisher das Original' {
+    It 'Kopie nicht moeglich: wie bisher das Original, mit ehrlicher Meldung' {
         Mock Test-HMFileReadableBy { $false }
         Mock New-HMViewCopy { '' }
         Get-HMViewablePath $script:ViewSrc $script:UserSid | Should -Be $script:ViewSrc
+        $script:Con.Count | Should -Be 1
+        $script:Con[0] | Should -Match 'sichere Kopie zur Ansicht war nicht moeglich'
+        $script:HMViewCopies.Count | Should -Be 0
+    }
+    It 'Alte Reste werden erst nach erfolgreicher Kopie aufgeraeumt, nie vorher' {
+        Mock Test-HMFileReadableBy { $false }
+        Mock Clear-HMViewCopies { }
+        $script:HMViewSwept = $false
+        Mock New-HMViewCopy { '' }
+        [void](Get-HMViewablePath $script:ViewSrc $script:UserSid)
+        Should -Invoke Clear-HMViewCopies -Times 0
+        Mock New-HMViewCopy { Join-Path $script:ViewTmp 'sub2\Backups.html' }
+        [void](Get-HMViewablePath $script:ViewSrc $script:UserSid)
+        Should -Invoke Clear-HMViewCopies -Times 1 -ParameterFilter { $OlderThanDays -eq 1 }
+    }
+    It 'Get-HMViewUserSid: Desktop-SID unveraendert; eigene SID nur bei Token Full (geteilt, angehoben)' {
+        Get-HMViewUserSid $script:UserSid 1 | Should -Be $script:UserSid
+        Get-HMViewUserSid '' 2 | Should -Be $script:Me
+        Get-HMViewUserSid '' 1 | Should -Be ''
+        Get-HMViewUserSid '' 3 | Should -Be ''
+        Get-HMViewUserSid '' 0 | Should -Be ''
+    }
+    It 'Volles Token ohne Aufteilung (Default) oder nicht angehoben (Limited): keine Pruefung, keine Kopie, Original' {
+        Mock Test-HMFileReadableBy { $false }
+        Mock New-HMViewCopy { 'sollte-nicht-kommen' }
+        foreach ($et in 1, 3, 0) { Get-HMViewablePath $script:ViewSrc '' $et | Should -Be $script:ViewSrc }
+        Should -Invoke Test-HMFileReadableBy -Times 0
+        Should -Invoke New-HMViewCopy -Times 0
         $script:Con.Count | Should -Be 0
     }
-    It 'Get-HMViewUserSid gibt die uebergebene SID unveraendert zurueck' {
-        Get-HMViewUserSid $script:UserSid | Should -Be $script:UserSid
+    It 'Angehobenes geteiltes Token (Full) ohne fremde Desktop-SID: Regel gilt fuer das eigene Konto' {
+        Mock Test-HMFileReadableBy { $true }
+        Get-HMViewablePath $script:ViewSrc '' 2 | Should -Be $script:ViewSrc
+        Should -Invoke Test-HMFileReadableBy -Times 1 -ParameterFilter { $Sid -eq $script:Me }
+    }
+    It 'Get-HMTokenElevationType liefert 0 bis 3' {
+        Get-HMTokenElevationType | Should -BeIn @(0, 1, 2, 3)
     }
     It 'Open-HMFile nutzt die Regel nur fuer HTML-Dateien, HUMig raeumt beim Beenden auf' {
         $t = (Get-SoFnText $script:CommonAst @('Open-HMFile'))
@@ -268,7 +439,10 @@ Describe 'Punkt 2: Alle offenen Programme schliessen' {
         Get-HMStillOpenCount @() | Should -Be 0
     }
     It 'Meldungen als Satz gelesen (keine, eins, mehrere, offen)' {
-        (Get-HMCloseReport 0 0)[0] | Should -Be 'Kein Programm mit Fenster gefunden, das zum Schliessen aufgefordert werden konnte'
+        (Get-HMCloseReport 0 0)[0] | Should -Be 'Kein Programm mit Fenster gefunden'
+        (Get-HMCloseReport 0 0 3)[0] | Should -Be '3 Programme mit Fenster gefunden, aber keines hat die Aufforderung zum Schliessen angenommen'
+        (Get-HMCloseReport 0 0 1)[0] | Should -Be '1 Programm mit Fenster gefunden, es hat die Aufforderung zum Schliessen aber nicht angenommen'
+        (Get-HMCloseReport 2 0 5)[0] | Should -Be '2 Programme zum Schliessen aufgefordert: alle Fenster sind zu'
         (Get-HMCloseReport 1 0)[0] | Should -Be '1 Programm zum Schliessen aufgefordert: das Fenster ist zu'
         (Get-HMCloseReport 3 0)[0] | Should -Be '3 Programme zum Schliessen aufgefordert: alle Fenster sind zu'
         (Get-HMCloseReport 3 0)[1] | Should -Be 'Success'
@@ -287,6 +461,10 @@ Describe 'Punkt 2: Alle offenen Programme schliessen' {
         $blk | Should -Match 'Infobereich bleiben offen'
         $blk | Should -Match 'DispatcherTimer'
         $blk | Should -Not -Match 'Start-Sleep'
+        # Knopf bis zur Meldung gesperrt, danach (auch bei Fehler) wieder frei; Fund ohne angenommene Aufforderung hat eigenen Satz
+        $blk | Should -Match 'BtnCloseApps\.IsEnabled = \$false'
+        $blk | Should -Match 'finally \{ try \{ \$script:BtnCloseApps\.IsEnabled = \$true'
+        $blk | Should -Match 'Get-HMCloseReport 0 0 \$cand\.Count'
     }
 }
 

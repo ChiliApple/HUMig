@@ -2825,21 +2825,25 @@ function Get-HMStillOpenCount([int[]]$Ids) {
     return $n
 }
 # Meldung der Konsole: Rueckgabe @(Text, Stufe). Asked = Aufforderungen, StillOpen = davon noch mit offenem Fenster
-function Get-HMCloseReport([int]$Asked, [int]$StillOpen) {
-    if ($Asked -le 0) { return @('Kein Programm mit Fenster gefunden, das zum Schliessen aufgefordert werden konnte', 'Info') }
+function Get-HMCloseReport([int]$Asked, [int]$StillOpen, [int]$Found = 0) {
+    if ($Asked -le 0 -and $Found -gt 0) { return @($(if ($Found -eq 1) { '1 Programm mit Fenster gefunden, es hat die Aufforderung zum Schliessen aber nicht angenommen' } else { "$Found Programme mit Fenster gefunden, aber keines hat die Aufforderung zum Schliessen angenommen" }), 'Info') }
+    if ($Asked -le 0) { return @('Kein Programm mit Fenster gefunden', 'Info') }
     $a = $(if ($Asked -eq 1) { '1 Programm' } else { "$Asked Programme" })
     $open = [Math]::Max(0, [Math]::Min($StillOpen, $Asked))
     if ($open -eq 0) { return @("$a zum Schliessen aufgefordert: $(if ($Asked -eq 1) { 'das Fenster ist zu' } else { 'alle Fenster sind zu' })", 'Success') }
     $closed = $Asked - $open
     return @("$a zum Schliessen aufgefordert: $closed zu, $open noch offen (z.B. wegen einer Speichern-Abfrage)", 'Info')
 }
-$bc = New-Object System.Windows.Controls.Button
+$bc = New-Object System.Windows.Controls.Button; $script:BtnCloseApps = $bc
 $bc.Content = 'Alle offenen Programme schliessen'; $bc.Style = $script:Window.FindResource('BtnDanger')
 $bc.ToolTip = "Bittet alle Programme mit Fenster, sich zu schliessen (ausser PowerShell, HUMig und Explorer), z.B. vor einem lokalen Backup. Programme mit ungespeicherten Daten fragen selbst nach, Programme im Infobereich bleiben offen. Nach etwa 3 Sekunden meldet die Konsole, wie viele zu sind."
 $bc.Add_Click({
     if (-not (Confirm-Action "Alle Programme mit Fenster bitten, sich zu schliessen (ausser PowerShell, HUMig und Explorer)?`n`nProgramme mit nicht gespeicherten Daten fragen selbst nach, ob gespeichert werden soll. Programme im Infobereich bleiben offen.")) { return }
-    $ids = @(Request-HMCloseWindows (Get-HMCloseCandidates))
-    if (-not $ids.Count) { $r = Get-HMCloseReport 0 0; Out-Console $r[0] $r[1]; return }
+    $cand = @(Get-HMCloseCandidates)
+    $ids = @(Request-HMCloseWindows $cand)
+    if (-not $ids.Count) { $r = Get-HMCloseReport 0 0 $cand.Count; Out-Console $r[0] $r[1]; return }
+    # bis zur Meldung gesperrt: ein zweiter Klick wuerde die gemerkten Programme ueberschreiben (zwei Meldungen)
+    $script:BtnCloseApps.IsEnabled = $false
     # Ergebnis nach kurzer Wartezeit, ohne die Oberflaeche anzuhalten (Zeitgeber statt Warten)
     $script:CloseAskedIds = $ids
     $t = New-Object System.Windows.Threading.DispatcherTimer
@@ -2847,7 +2851,7 @@ $bc.Add_Click({
     $t.Add_Tick({
         param($src)
         $src.Stop()
-        try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { }
+        try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { } finally { try { $script:BtnCloseApps.IsEnabled = $true } catch { } }
     })
     $t.Start()
 })
