@@ -23,7 +23,7 @@ BeforeAll {
     $script:MainAst = Get-SoAst 'HUMig.ps1'
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
-    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
     . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
@@ -548,5 +548,56 @@ Describe 'Punkt 4: Statuswort im Verlauf der App-Updates' {
         $script:AuText | Should -Not -Match '"\$st - '
         $script:AuText | Should -Match "Ergebnis = \(Add-HMAuStatusWord \`$st "
         $script:AuText | Should -Match "Hinweis = \(Add-HMAuStatusWord .* ': '\)"
+    }
+}
+
+Describe 'Ansichtskopie: Quelle am geoeffneten Handle pruefen' {
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $script:Dir)
+        $script:Src = Join-Path $script:Dir 'Bericht_H.html'
+        New-SoFile $script:Src '<html>h</html>' @(, @('S-1-5-18', 'FullControl', 'Allow'))
+        $script:Par = Join-Path $script:Dir 'Par'
+        New-HMLockedDir $script:Par @(, @($script:Me, 'FullControl'))
+        $script:Ans = Join-Path $script:Par 'Ansicht'
+    }
+    It 'Get-HMHandleInfo liefert Attribute, genau 1 Link und den endgueltigen Pfad der geoeffneten Datei' {
+        $s = [System.IO.File]::Open($script:Src, 'Open', 'Read', 'Read')
+        try {
+            $i = Get-HMHandleInfo $s
+            $i | Should -Not -BeNullOrEmpty
+            $i.Links | Should -Be 1
+            ($i.Attr -band [int][System.IO.FileAttributes]::Directory) | Should -Be 0
+            [System.IO.Path]::GetFileName($i.Final) | Should -Be 'Bericht_H.html'
+            Test-HMStreamTrustedOwner $s | Should -BeTrue
+            Test-HMViewSource $script:Src $null 52428800 $s | Should -BeTrue
+            Test-HMViewSource $script:Src $null 5 $s | Should -BeFalse
+            Test-HMViewSource $script:Src { param($p) $false } 52428800 $s | Should -BeFalse
+        } finally { $s.Dispose() }
+    }
+    It 'Normalfall kopiert weiter' {
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Not -BeNullOrEmpty
+    }
+    It 'Handle zeigt auf eine andere Datei als der Pfad (Austausch nach dem Oeffnen): keine Quelle' {
+        $other = Join-Path $script:Dir 'andere.html'; [System.IO.File]::WriteAllText($other, 'x')
+        $s = [System.IO.File]::Open($other, 'Open', 'Read', 'Read')
+        try { Test-HMViewSource $script:Src $null 52428800 $s | Should -BeFalse } finally { $s.Dispose() }
+    }
+    It 'Hardlink-Quelle (zweiter Name) ergibt keine Kopie' {
+        $hl = Join-Path $script:Dir 'Bericht_Link.html'
+        try { [void](New-Item -ItemType HardLink -Path $hl -Target $script:Src -ErrorAction Stop) } catch { Set-ItResult -Skipped -Because 'Hardlink hier nicht anlegbar'; return }
+        New-HMViewCopy -Path $hl -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+        @(Get-ChildItem -LiteralPath $script:Par -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer }).Count | Should -Be 0
+    }
+    It 'Quelle ueber Junction im Pfad bleibt abgelehnt (endgueltiger Pfad stimmt nicht)' {
+        $real = Join-Path $script:Dir 'echt2'; [void](New-Item -ItemType Directory -Path $real)
+        New-SoFile (Join-Path $real 'B.html') 'x' @()
+        $link = Join-Path $script:Dir 'weg2'
+        [void](New-Item -ItemType Junction -Path $link -Target $real)
+        try {
+            $s = [System.IO.File]::Open((Join-Path $link 'B.html'), 'Open', 'Read', 'Read')
+            try { Test-HMViewSource (Join-Path $link 'B.html') $null 52428800 $s | Should -BeFalse } finally { $s.Dispose() }
+        } finally { [System.IO.Directory]::Delete($link, $false) }
     }
 }

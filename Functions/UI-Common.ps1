@@ -657,13 +657,72 @@ function Initialize-HMViewRoot([string]$Root, [switch]$Strict, [switch]$NoCreate
         return $true
     } catch { return $false }
 }
+# Attribute, Anzahl Hardlinks und endgueltiger Pfad eines GEOEFFNETEN Streams (GetFileInformationByHandle, GetFinalPathNameByHandle).
+# Rueckgabe: Objekt mit Attr, Links, Final - oder $null, wenn etwas nicht lesbar ist.
+function Get-HMHandleInfo($Stream) {
+    try {
+        if (-not ('HMViewH' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HMViewH {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct BHFI { public uint Attr; public long C; public long A; public long W; public uint Vol; public uint SizeHi; public uint SizeLo; public uint Links; public uint IdxHi; public uint IdxLo; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, out BHFI i);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(IntPtr h, StringBuilder b, uint len, uint flags);
+    public static string Query(IntPtr h) {
+        BHFI i;
+        if (!GetFileInformationByHandle(h, out i)) return null;
+        var sb = new StringBuilder(1024);
+        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+        if (n == 0) return null;
+        if (n >= sb.Capacity) { sb = new StringBuilder((int)n + 1); n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0); if (n == 0) return null; }
+        string r = sb.ToString();
+        if (r.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) r = @"\\" + r.Substring(8); else if (r.StartsWith(@"\\?\", StringComparison.Ordinal)) r = r.Substring(4);
+        return i.Attr.ToString() + "|" + i.Links.ToString() + "|" + r;
+    }
+}
+'@ -ErrorAction Stop
+        }
+        $s = [HMViewH]::Query($Stream.SafeFileHandle.DangerousGetHandle())
+        if (-not $s) { return $null }
+        $p = $s.Split([char[]]@('|'), 3)
+        return [pscustomobject]@{ Attr = [int]$p[0]; Links = [int]$p[1]; Final = $p[2] }
+    } catch { return $null }
+}
+# Besitzer eines geoeffneten Streams (vom Handle gelesen) ist SYSTEM, Administratoren oder das ausfuehrende Konto?
+# Windows PowerShell 5.1: FileStream.GetAccessControl(), PowerShell 7: FileSystemAclExtensions.GetAccessControl(FileStream).
+function Test-HMStreamTrustedOwner($Stream) {
+    try {
+        $sec = $(if ($Stream.GetType().GetMethod('GetAccessControl', [type[]]@())) { $Stream.GetAccessControl() } else { [System.IO.FileSystemAclExtensions]::GetAccessControl($Stream) })
+        $o = $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        return (@('S-1-5-18', 'S-1-5-32-544', $me) -contains $o)
+    } catch { return $false }
+}
 # Quelle fuer die Kopie ok? Endung .html/.htm, normale Datei (kein Ordner, kein Reparse-Punkt, auch kein Verknuepfungs-Ordner im Pfad:
 # Test-HMSafePath), hoechstens -MaxBytes gross, Besitzer vertrauenswuerdig (-OwnerCheck). Nicht pruefbar = nicht ok.
-function Test-HMViewSource([string]$Path, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800) {
+function Test-HMViewSource([string]$Path, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, $Stream = $null) {
     try {
-        if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }
         if ([System.IO.Path]::GetExtension($Path).ToLowerInvariant() -notin @('.html', '.htm')) { return $false }
         if (-not [System.IO.File]::Exists($Path)) { return $false }
+        if ($Stream) {
+            # Pruefung am GEOEFFNETEN Handle (nicht mehr am Pfad, der zwischen Oeffnen und Pruefen getauscht werden koennte):
+            # Attribute, Anzahl Hardlinks (muss 1 sein), endgueltiger Pfad (muss dem erwarteten entsprechen), Groesse, Besitzer
+            $info = Get-HMHandleInfo $Stream
+            if (-not $info) { return $false }
+            $bad = [int][System.IO.FileAttributes]::ReparsePoint -bor [int][System.IO.FileAttributes]::Directory
+            if (($info.Attr -band $bad) -ne 0) { return $false }
+            if ($info.Links -ne 1) { return $false }
+            if ($Stream.Length -gt $MaxBytes) { return $false }
+            Initialize-HMJson
+            $expected = [HMJ.PathCheck]::LongPath([System.IO.Path]::GetFullPath($Path))
+            if ("$($info.Final)".TrimEnd('\') -ine "$expected".TrimEnd('\')) { return $false }
+            if ($OwnerCheck) { return [bool](& $OwnerCheck $Path) }
+            return (Test-HMStreamTrustedOwner $Stream)
+        }
+        if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }
         $a = [int][System.IO.File]::GetAttributes($Path)
         if (($a -band ([int][System.IO.FileAttributes]::ReparsePoint -bor [int][System.IO.FileAttributes]::Directory)) -ne 0) { return $false }
         if ((New-Object System.IO.FileInfo $Path).Length -gt $MaxBytes) { return $false }
@@ -684,7 +743,7 @@ function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch
         $Path = [System.IO.Path]::GetFullPath($Path)
         if (-not [System.IO.File]::Exists($Path)) { return '' }
         $in = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-        if (-not (Test-HMViewSource $Path $OwnerCheck $MaxBytes)) { return '' }
+        if (-not (Test-HMViewSource $Path $OwnerCheck $MaxBytes $in)) { return '' }
         $Root = $Root.TrimEnd('\', '/')
         if (-not (Initialize-HMViewRoot $Root -Strict:$strict -FullControlSid $FullControlSid -OwnerCheck $OwnerCheck)) { return '' }
         $extra = @($FullControlSid | Where-Object { $_ } | ForEach-Object { , @($_, 'FullControl') })

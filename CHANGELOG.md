@@ -37,7 +37,7 @@
 - **Berichtskopie:** Das Öffnen im Browser eines anderen Kontos ist nicht am echten Gerät geprüft. Freigaben über Gruppen zählen nicht als lesbar, dann entsteht eine unnötige Kopie.
 - **Warnung zu VM-Dateien:** Sie erkennt nur das Systemlaufwerk, nicht als Ordner eingebundene Laufwerke.
 ### ✅ Qualität
-- **Tests:** 1160 bestanden.
+- **Tests:** 1167 bestanden.
 
 ## v2.1.34 - 2026-12-04
 ### 📁 Backup-Ordner

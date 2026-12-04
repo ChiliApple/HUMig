@@ -397,3 +397,27 @@ Describe 'Server-Backup: Nachbesserung - Ueberschriften, Mehrzahl, Sperrmerker, 
         Should -Invoke Write-HMSbLog -Times 1 -ParameterFilter { $Lvl -eq 'Debug' -and $Msg -match 'Grund \(VMs\) nicht ermittelt' }
     }
 }
+
+Describe 'Erinnerung aktuelle Platte: Aufrufer uebergeben die Platte des Laufs' {
+    It 'Zeitplan-Task und manuelle Meldung rufen Get-HMSbReminders mit -CurrentDisk auf (Verlauf nicht noetig)' {
+        $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+        $task = [System.IO.File]::ReadAllText((Join-Path $root 'Functions\ServerBackup-Task.ps1'))
+        $eng = [System.IO.File]::ReadAllText((Join-Path $root 'Functions\ServerBackup-Engine.ps1'))
+        $task | Should -Match 'Get-HMSbReminders \$prof \$localHist -CurrentDisk "\$\(\$d\.Label\)"'
+        $eng | Should -Match 'Get-HMSbReminders \$Ctx\.ProfileData "\$\(\$Ctx\.LocalHistory\)" -CurrentDisk "\$\(\$Ctx\.DiskLabel\)"'
+        ([regex]::Matches($eng, 'Get-HMSbReminders ')).Count | Should -Be 1   # ein Aufruf (die Definition hat eine Klammer dahinter)
+        ([regex]::Matches($task, 'Get-HMSbReminders ')).Count | Should -Be 1
+    }
+    It 'Schreiben des Verlaufs gescheitert: mit uebergebener Platte bekommt die Platte DIESES Laufs den Satz, nicht die des vorigen' {
+        # Verlauf kennt nur den vorigen Lauf auf DISK-A-1 (der neue Eintrag fehlt), aktueller Lauf ist DISK-A-3
+        $hf = Join-Path $TestDrive 'history-alt.json'
+        foreach ($e in @($script:HistA | Where-Object { "$($_.Disk)" -eq 'DISK-A-1' })) { Add-HMSbHistory $hf $e }
+        $abgeleitet = @(Get-HMSbReminders $script:PrfP $hf)
+        @($abgeleitet | Where-Object { $_ -match 'DISK-A-1 .*aktuelle Platte' }).Count | Should -Be 1
+        $r = @(Get-HMSbReminders $script:PrfP $hf -CurrentDisk 'DISK-A-3')
+        @($r | Where-Object { $_ -match 'DISK-A-1 .*aktuelle Platte' }).Count | Should -Be 0
+        @($r | Where-Object { $_ -match 'DISK-A-3 .*Platte wechseln' }).Count | Should -Be 0
+        # leere Platte: wie bisher aus dem Verlauf
+        @(Get-HMSbReminders $script:PrfP $hf -CurrentDisk '').Count | Should -Be $abgeleitet.Count
+    }
+}

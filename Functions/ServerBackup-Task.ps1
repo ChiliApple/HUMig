@@ -167,7 +167,7 @@ try {
 $st = "$($Job.Result.Status)"
 # Benachrichtigung (Teams, wenn auf diesem Server eingetragen): Fehler/Warnung, Plattenzustand, Erinnerungen Plattenwechsel/Archiv
 try {
-    $rem = @(Get-HMSbReminders $prof $localHist)
+    $rem = @(Get-HMSbReminders $prof $localHist -CurrentDisk "$($d.Label)")
     # eine Karte je Lauf aus den eingeschalteten Kategorien (Einstellungen > Allgemein > Teams-Benachrichtigung)
     # je Ziel (Chat/Kanal) mit dessen Kategorien - nicht jeder bekommt alles
     $nc = Get-HMNotifyConfig

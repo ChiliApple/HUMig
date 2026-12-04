@@ -1177,7 +1177,7 @@ function Send-HMSbRunNotify($Ctx, $Job, [string]$ErrText = '') {
         if (-not $nc.Configured) { if ($nc.Error) { Write-HMSbLog "Teams-Benachrichtigung: Webhook nicht lesbar: $($nc.Error)" 'Warning' }; return }
         $prof = "$($Ctx.Profile)"
         # Erinnerungen wie beim Zeitplan (Verlauf ist zu diesem Zeitpunkt schon um diesen Lauf ergaenzt)
-        $rem = @(Get-HMSbReminders $Ctx.ProfileData "$($Ctx.LocalHistory)")
+        $rem = @(Get-HMSbReminders $Ctx.ProfileData "$($Ctx.LocalHistory)" -CurrentDisk "$($Ctx.DiskLabel)")
         foreach ($tg in @($nc.Targets | Where-Object { $_ })) {
             if (-not (Test-HMNotifySbProfile $tg $prof)) { continue }
             if ($ErrText -or -not $Job.Result) {
