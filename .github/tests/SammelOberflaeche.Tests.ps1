@@ -23,7 +23,7 @@ BeforeAll {
     $script:MainAst = Get-SoAst 'HUMig.ps1'
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
-    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
     . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
@@ -599,5 +599,165 @@ Describe 'Ansichtskopie: Quelle am geoeffneten Handle pruefen' {
             $s = [System.IO.File]::Open((Join-Path $link 'B.html'), 'Open', 'Read', 'Read')
             try { Test-HMViewSource (Join-Path $link 'B.html') $null 52428800 $s | Should -BeFalse } finally { $s.Dispose() }
         } finally { [System.IO.Directory]::Delete($link, $false) }
+    }
+}
+Describe 'Ansichtskopie: Quelle nach Schutz der Datei pruefen (Get-HMSdRisk) und Gruende sichtbar' {
+    BeforeAll {
+        $script:Fremd = 'S-1-5-21-1111111111-2222222222-3333333333-1001'     # Konto des PCs, auf dem das Backup entstand
+        $script:FremdB = 'S-1-5-21-1111111111-2222222222-3333333333-1002'
+        $script:LocAuth = 'S-1-5-21-2000000001-2000000002-2000000003'        # Autoritaet dieses (Test-)PCs
+        $script:Desk = 'S-1-5-21-2000000001-2000000002-2000000003-1002'      # Desktop-Benutzer
+        $script:Own = 'S-1-5-21-2000000001-2000000002-2000000003-1003'       # eigenes Konto
+        function New-SoSddl([string]$Owner, [string[]]$Aces) { "O:${Owner}G:SYD:PAI" + (($Aces | ForEach-Object { "($_)" }) -join '') }
+        function Get-SoRisk([string]$Sddl, [bool]$Dom = $false, [string[]]$Auth = @($script:LocAuth)) { Get-HMSdRisk $Sddl $script:Desk $script:Own $Auth $Dom }
+    }
+    It 'Backup von einem anderen PC: Besitzer und Eintraege fremder Konten (nicht aufloesbar), Rest nur SYSTEM und Administratoren: geschuetzt' {
+        $s = New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;FA;;;$($script:Fremd)", "A;;0x1301bf;;;$($script:FremdB)")
+        Get-SoRisk $s | Should -Be ''
+    }
+    It 'Dasselbe auf einem Domaenen-PC (oder ohne bekannte Kennungen): Risiko, weil fremde Kennungen dort Domaenenkonten sein koennen' {
+        $s = New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;FA;;;$($script:Fremd)")
+        Get-SoRisk $s $true | Should -Match "darf von $($script:Fremd) geaendert werden"
+        Get-SoRisk $s $false @() | Should -Match 'geaendert werden'
+    }
+    It 'Eintrag mit Schreibrecht fuer ein Konto dieses PCs (gleiche Autoritaet), auch Gruppe S-1-5-21 mit anderem Rid: Risiko' {
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;0x1301bf;;;$($script:LocAuth)-1010")) | Should -Match 'geaendert werden'
+    }
+    It 'Schreibrecht fuer Benutzer, Authentifizierte Benutzer, Jeder, INTERAKTIV, Hauptbenutzer oder Desktop-Benutzer: Risiko; nur Lesen: kein Risiko' {
+        foreach ($sid in 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4', 'S-1-5-32-547', $script:Desk) {
+            Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;0x1301bf;;;$sid")) | Should -Match "darf von $([regex]::Escape($sid))" -Because $sid
+            Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;0x1200a9;;;$sid")) | Should -Be '' -Because "lesen $sid"
+        }
+    }
+    It 'Jedes der Schreibrechte einzeln zaehlt: Schreiben, Anhaengen, Loeschen, Rechte aendern, Besitz, GENERIC_WRITE, GENERIC_ALL' {
+        foreach ($m in '0x2', '0x4', '0x10', '0x40', '0x100', '0x10000', '0x40000', '0x80000', '0x40000000', '0x10000000') {
+            Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;${m};;;BU")) | Should -Match 'S-1-5-32-545' -Because $m
+        }
+    }
+    It 'SYSTEM, Administratoren, TrustedInstaller und das eigene Konto duerfen schreiben' {
+        $ti = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;FA;;;$ti", "A;;FA;;;$($script:Own)")) | Should -Be ''
+    }
+    It 'Nur vererbender Eintrag (InheritOnly) und Deny-Eintraege zaehlen nicht' {
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;OICIIO;FA;;;BU', 'D;;FA;;;WD')) | Should -Be ''
+    }
+    It 'Keine DACL, kaputter Text: kein Schutz erkennbar (Grund steht da)' {
+        Get-SoRisk "O:$($script:Fremd)G:SY" | Should -Match 'keine DACL'
+        Get-SoRisk 'das ist kein SDDL' | Should -Match 'keine DACL|nicht lesbar'
+        Get-SoRisk "O:SYG:SYD:PAI(A;;FA;;;SY)(Z;;FA;;;SY)" | Should -Match 'nicht lesbar'
+        Get-SoRisk '' | Should -Match 'keine DACL|nicht lesbar'
+    }
+    It 'Besitzer: ein fremder Besitzer ist keine Bedingung, der Desktop-Benutzer als Besitzer schon' {
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA')) | Should -Be ''
+        Get-SoRisk (New-SoSddl 'BA' @('A;;FA;;;SY', 'A;;FA;;;BA')) | Should -Be ''
+        Get-SoRisk (New-SoSddl $script:Desk @('A;;FA;;;SY', 'A;;FA;;;BA')) | Should -Match 'Besitzer ist der Desktop-Benutzer'
+    }
+}
+Describe 'Ansichtskopie: Gruende der Ablehnung stehen in HMViewWhy und in der Meldung' {
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $script:Dir)
+        $script:Src = Join-Path $script:Dir 'Bericht_G.html'
+        New-SoFile $script:Src '<html>g</html>' @(, @('S-1-5-18', 'FullControl', 'Allow'))
+        $script:Par = Join-Path $script:Dir 'Par'
+        New-HMLockedDir $script:Par @(, @($script:Me, 'FullControl'))
+        $script:Ans = Join-Path $script:Par 'Ansicht'
+        $script:HMViewAuthInfo = [pscustomobject]@{ DomainJoined = $false; Authorities = @('S-1-5-21-2000000001-2000000002-2000000003') }
+        $script:SddlFremd = "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1111111111-2222222222-3333333333-1001)"
+        $script:SddlUsers = "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;BU)"
+        $script:Con = New-Object System.Collections.Generic.List[string]
+        $script:HMViewSwept = $true; $script:HMViewCopies = New-Object System.Collections.Generic.List[string]
+    }
+    AfterEach { $script:HMViewAuthInfo = $null }
+    It 'Quelle mit Besitzer und Eintraegen eines fremden PCs (am geoeffneten Handle ausgewertet): Kopie entsteht' {
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) $script:SddlFremd }
+        $c | Should -Not -BeNullOrEmpty
+        $script:HMViewWhy | Should -Be ''
+        [System.IO.File]::ReadAllText($c) | Should -Be '<html>g</html>'
+    }
+    It 'Quelle fuer Benutzer beschreibbar: keine Kopie, Grund nennt SID' {
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) $script:SddlUsers } | Should -Be ''
+        $script:HMViewWhy | Should -Match '^Quelle: darf von S-1-5-32-545 geaendert werden'
+        @(Get-ChildItem -LiteralPath $script:Par -Recurse -Force | Where-Object { -not $_.PSIsContainer }).Count | Should -Be 0
+    }
+    It 'Quelle gehoert dem Desktop-Benutzer: keine Kopie' {
+        $s = "O:$($script:UserSid)G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)"
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) $s } | Should -Be ''
+        $script:HMViewWhy | Should -Match 'Besitzer ist der Desktop-Benutzer'
+    }
+    It 'Keine DACL oder nicht lesbare Rechte: keine Kopie' {
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) 'O:SYG:SY' } | Should -Be ''
+        $script:HMViewWhy | Should -Match 'keine DACL'
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) throw 'kein Zugriff' } | Should -Be ''
+        $script:HMViewWhy | Should -Match 'Pruefung nicht moeglich \(.*kein Zugriff'
+    }
+    It 'Echte Rechte vom Handle: Datei nur fuer SYSTEM und das eigene Konto: Kopie' {
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Not -BeNullOrEmpty
+    }
+    It 'Echte Rechte vom Handle: Datei mit Aendern-Recht fuer Benutzer: keine Kopie' {
+        $u = Join-Path $script:Dir 'U.html'
+        New-SoFile $u 'x' @(, @('S-1-5-32-545', 'Modify', 'Allow'))
+        New-HMViewCopy -Path $u -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+        $script:HMViewWhy | Should -Match 'S-1-5-32-545'
+    }
+    It 'Gruende: Endung, Hardlinks, Handle-Pfad, Groesse, Eingespeister Besitzer' {
+        $t = Join-Path $script:Dir 'x.txt'; [System.IO.File]::WriteAllText($t, 'x')
+        [void](Test-HMViewSource $t); $script:HMViewWhy | Should -Match 'Endung'
+        $s = [System.IO.File]::Open($script:Src, 'Open', 'Read', 'ReadWrite')
+        try {
+            [void](Test-HMViewSource $script:Src $null 5 $s); $script:HMViewWhy | Should -Match 'groesser als 5'
+            [void](Test-HMViewSource $script:Src { param($p) $false } 52428800 $s); $script:HMViewWhy | Should -Match 'Besitzer nicht vertrauenswuerdig'
+        } finally { $s.Dispose() }
+        $other = Join-Path $script:Dir 'andere.html'; [System.IO.File]::WriteAllText($other, 'x')
+        $s = [System.IO.File]::Open($other, 'Open', 'Read', 'ReadWrite')
+        try { [void](Test-HMViewSource $script:Src $null 52428800 $s); $script:HMViewWhy | Should -Match 'Pfad des Handles weicht ab \(.*andere\.html' } finally { $s.Dispose() }
+        $hl = Join-Path $script:Dir 'Link.html'
+        $made = $false
+        try { [void](New-Item -ItemType HardLink -Path $hl -Target $script:Src -ErrorAction Stop); $made = $true } catch { $made = $false }
+        if ($made) {
+            New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+            $script:HMViewWhy | Should -Match 'mehrere Hardlinks \(2\)'
+        }
+    }
+    It 'Ansichtsordner: Verknuepfung, fuer Benutzer beschreibbar, Ordner nicht anlegbar - je mit Grund' {
+        New-HMLockedDir $script:Ans @(@($script:Me, 'FullControl'), @('S-1-5-32-545', 'Modify'))
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -RequireTrustedOwner | Should -Be ''
+        $script:HMViewWhy | Should -Match 'Ansichtsordner: .*fuer Benutzer beschreibbar'
+        $real = Join-Path $script:Dir 'echt'; [void](New-Item -ItemType Directory -Path $real)
+        $link = Join-Path $script:Par 'weg'
+        [void](New-Item -ItemType Junction -Path $link -Target $real)
+        try {
+            New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $link -FullControlSid @($script:Me) | Should -Be ''
+            $script:HMViewWhy | Should -Match 'ist eine Verknuepfung'
+        } finally { [System.IO.Directory]::Delete($link, $false) }
+        $blocker = Join-Path $script:Dir 'datei'; [System.IO.File]::WriteAllText($blocker, 'x')
+        New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root (Join-Path $blocker 'Ansicht') -FullControlSid @($script:Me) | Should -Be ''
+        $script:HMViewWhy | Should -Match 'Ordner anlegen'
+    }
+    It 'Noch offener Schreiber (Mitschreiben erlaubt): Kopie; Schreiber mit Sperre: kein Absturz, Grund steht da' {
+        $w = [System.IO.File]::Open($script:Src, 'Open', 'Write', 'Read')
+        try { New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Not -BeNullOrEmpty } finally { $w.Dispose() }
+        $w = [System.IO.File]::Open($script:Src, 'Open', 'Write', 'None')
+        try {
+            New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) | Should -Be ''
+            $script:HMViewWhy | Should -Match '^Quelle oeffnen: '
+        } finally { $w.Dispose() }
+    }
+    It 'Meldung zeigt den Grund in Klammern vor dem Satzende; ohne Grund wie bisher' {
+        Mock Test-HMFileReadableBy { $false }
+        Mock New-HMViewCopy { $script:HMViewWhy = 'Quelle: Test-Grund'; '' }
+        Get-HMViewablePath $script:Src $script:UserSid | Should -Be $script:Src
+        $script:Con.Count | Should -Be 1
+        $script:Con[0] | Should -Match 'war nicht moeglich \(Quelle: Test-Grund\) - die Datei wird wie bisher geoeffnet\.$'
+        $script:Con.Clear()
+        Mock New-HMViewCopy { '' }
+        Get-HMViewablePath $script:Src $script:UserSid | Should -Be $script:Src
+        $script:Con[0] | Should -Match 'war nicht moeglich - die Datei wird wie bisher geoeffnet\.$'
+    }
+    It 'Unerwarteter Fehler in Get-HMViewablePath: Meldung mit Fehlertext, Original wird geoeffnet' {
+        Mock Test-HMFileReadableBy { $false }
+        Mock New-HMViewCopy { throw 'kaputt' }
+        Get-HMViewablePath $script:Src $script:UserSid | Should -Be $script:Src
+        $script:Con[0] | Should -Match 'Fehler: kaputt'
     }
 }
