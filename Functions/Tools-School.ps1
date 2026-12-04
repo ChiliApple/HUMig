@@ -110,7 +110,8 @@ function Start-HMInventory([bool]$WithSoftware, [string[]]$Hosts = @()) {
         try { Write-JsonFile (Join-Path $script:ConfigDir 'mac_cache.json') ([pscustomobject]$macs) } catch { }
         $file = $null
         try {
-            $dir = Join-Path (Get-BackupRoot) 'Inventar'
+            $blk = Get-HMBackupRootBlock -Create; if ($blk) { throw $blk }
+            $dir = [System.IO.Path]::Combine((Get-BackupRoot), 'Inventar')
             if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
             $file = Join-Path $dir ("Inventar_{0}.csv" -f (Get-Date -Format 'yyyy-MM-dd_HHmm'))
             $csv | Export-Csv -LiteralPath $file -NoTypeInformation -Delimiter ';' -Encoding UTF8
@@ -239,7 +240,8 @@ function Start-HMAutopilotHash {
         $x = @($r | Where-Object { $_ -and $_.Hash })[0]
         if (-not $x) { Write-HMToolResult $r; return }
         try {
-            $dir = Join-Path (Get-BackupRoot) 'Autopilot'
+            $blk = Get-HMBackupRootBlock -Create; if ($blk) { throw $blk }
+            $dir = [System.IO.Path]::Combine((Get-BackupRoot), 'Autopilot')
             if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
             $sn = ("$($x.Serial)" -replace '[\\/:*?"<>|\s]', '_').Trim('_'); if (-not $sn) { $sn = 'ohneSN' }
             $file = Join-Path $dir ("AutopilotHWID_{0}_{1}_{2}.csv" -f $x.Computer, $sn, (Get-Date -Format 'yyyyMMdd_HHmm'))

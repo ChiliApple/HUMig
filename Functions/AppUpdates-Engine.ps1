@@ -274,7 +274,7 @@ function Format-HMAuCliResult([int64]$Code, [string]$Out) {
         '0x8A150014' { 'kein installiertes Paket gefunden (nur fuer einen Benutzer installiert?)' }
         '0x8A15010A' { 'Neustart noetig, dann erneut versuchen' }
         '0x8A150101' { 'Programm laeuft noch - schliessen und erneut versuchen' }
-        '0x8A150102' { 'andere Installation laeuft gerade' }
+        '0x8A150102' { 'andere Installation laeuft gerade (HUMig hat bis zu 10 Minuten gewartet und mehrfach wiederholt) - spaeter erneut versuchen' }
         '0x8A150104' { 'Abhaengigkeit fehlt' }
         '0x8A150106' { 'zu wenig Speicher' }
         '0x8A150008' { 'Download fehlgeschlagen (Netz/Proxy oder Hersteller blockiert WinGet)' }
@@ -284,7 +284,7 @@ function Format-HMAuCliResult([int64]$Code, [string]$Out) {
         '0x8A150006' { 'Installer meldet Fehler (Programm offen, Neustart ausstehend oder Installer defekt)' }
         '0x8A150030' { 'Deinstallation der alten Version fehlgeschlagen (Installer will zuerst entfernen - am PC: alte Version per Apps und Features entfernen, dann erneut)' }
         '0x8A150049' { 'MSI-Installation fehlgeschlagen (Windows Installer meldet Fehler - oft alte Version blockiert oder Neustart ausstehend)' }
-        '0x8A150010' { 'kein passender Installer fuer alle Benutzer bzw. diesen PC (nur pro Benutzer installierbar?)' }
+        '0x8A150010' { 'kein passender Installer, auch ohne Festlegung auf alle Benutzer nicht (Hersteller bietet vermutlich nur eine Installation pro Benutzer) - bitte im Benutzerkonto von Hand installieren' }
         '0x8A150061' { 'schon installiert' }
         '0x8A15010D' { 'andere Version ist schon installiert' }
         '0x8A15010B' { 'PC startet neu, um die Installation abzuschliessen' }
@@ -293,7 +293,7 @@ function Format-HMAuCliResult([int64]$Code, [string]$Out) {
         '0x8A150105' { 'Datentraeger voll' }
         '0x8A150107' { 'Installer braucht eine Internetverbindung' }
         '0x8A150108' { 'Installer meldet Fehler (Hersteller kontaktieren)' }
-        '0x8A15005C' { 'Archiv des Installers konnte nicht entpackt werden (Download beschaedigt oder Paket fehlerhaft) - spaeter erneut versuchen' }
+        '0x8A15005C' { 'Archiv des Installers konnte nicht entpackt werden (HUMig versucht es als SYSTEM zusaetzlich mit dem Windows-Entpacker tar; scheitert auch das: Download beschaedigt oder Paket fehlerhaft) - spaeter erneut versuchen' }
         '0x8A15005B' { 'Installer im Archiv nicht gefunden (Paketbeschreibung fehlerhaft)' }
         '0x8A15005E' { 'Zertifikat des Download-Servers passt nicht (Proxy/Filter dazwischen?)' }
         '0x8A150003' { 'Befehl fehlgeschlagen (oft: Datei oder Programm in Benutzung - Programm schliessen und erneut versuchen)' }

@@ -190,7 +190,7 @@ function Get-HMRestorePreview {
     if (-not $Ctx.IsRemote) { $Ctx.Computer = $env:COMPUTERNAME }
     Write-HMLog $Job "RESTORE-VORSCHAU  $($Ctx.Backup.Name)  ->  $($Ctx.Computer) \ $($Ctx.UserFolder)" 'Header'
     $rows = New-Object System.Collections.Generic.List[object]
-    $cnt = @{ Neu = 0; Ueberschrieben = 0; ZielNeuer = 0; Gleich = 0; Nicht = 0; Offen = 0; BrowserNeuer = 0 }
+    $cnt = @{ Neu = 0; Ueberschrieben = 0; ZielNeuer = 0; Gleich = 0; Nicht = 0; Offen = 0; BrowserNeuer = 0; ShellNeuer = 0 }
     # Eintrag, der beim Restore NICHT zurueckgespielt wird (eigene Zeile - sonst zeigte die Vorschau "alles gleich")
     $skipRow = { param($m, $z, $why) $cnt.Nicht++; $rows.Add([pscustomobject]@{ Aktion = "nicht zurueckgespielt: $why"; Modul = $m; Ziel = $z; Groesse = $null; Backup = $null; Ziel_Datei = $null }) }
     $shareRoot = $null
@@ -287,8 +287,10 @@ function Get-HMRestorePreview {
                     if ($si.Length -eq $di.Length -and [Math]::Abs($d) -le 20000000) { $cnt.Gleich++; continue }
                     if ($d -lt -20000000) {
                         # Browser 1:1 am gleichen PC: Option "neuere behalten" gilt nicht - eigene Zahl, damit die Summe stimmt
-                        if ($browser11) { $cnt.BrowserNeuer++ } else { $cnt.ZielNeuer++ }
-                        $a = if ($Ctx.Options.KeepNewer -and -not $browser11) { 'Ziel neuer - bleibt' } else { 'UEBERSCHREIBT neuere Zieldatei' }
+                        # Eintrag mit IgnoreKeepNewer (Windows legt die Datei am Ziel selbst sofort an, z.B. Schnellzugriff): Option gilt nicht
+                        $ignKn = (-not $browser11) -and [bool]$it.IgnoreKeepNewer
+                        if ($browser11) { $cnt.BrowserNeuer++ } elseif ($ignKn) { $cnt.ShellNeuer++ } else { $cnt.ZielNeuer++ }
+                        $a = if ($Ctx.Options.KeepNewer -and -not $browser11 -and -not $ignKn) { 'Ziel neuer - bleibt' } else { 'UEBERSCHREIBT neuere Zieldatei' }
                         $rows.Add([pscustomobject]@{ Aktion = $a; Modul = $mod.Name; Ziel = $target; Groesse = $si.Length; Backup = $si.LastWriteTime; Ziel_Datei = $di.LastWriteTime })
                     } else {
                         $cnt.Ueberschrieben++
@@ -303,6 +305,7 @@ function Get-HMRestorePreview {
     }
     $sum = "{0} neu, {1} ueberschreiben aeltere Zieldateien, {2} Zieldatei NEUER{3}, {4} gleich (werden uebersprungen)" -f $cnt.Neu, $cnt.Ueberschrieben, $cnt.ZielNeuer, $(if ($Ctx.Options.KeepNewer) { ' (bleibt wegen Option)' } else { ' (wuerde ueberschrieben!)' }), $cnt.Gleich
     if ($cnt.BrowserNeuer) { $sum += ", $($cnt.BrowserNeuer) neuere Browser-Datei(en) werden trotzdem ueberschrieben (gleicher PC: Browser 1:1)" }
+    if ($cnt.ShellNeuer) { $sum += ", $($cnt.ShellNeuer) neuere Windows-Zustandsdatei(en) (Schnellzugriff, Taskleiste, Startmenue) werden trotzdem ersetzt (die alte wird vorher gesichert)" }
     if ($cnt.Nicht) { $sum += ", $($cnt.Nicht) Eintrag/Eintraege werden NICHT zurueckgespielt (siehe Aktion)" }
     if ($cnt.Offen) { $sum += ", fuer $($cnt.Offen) Modul(e) ist keine Vorschau moeglich (Profil entsteht erst durch USMT)" }
     Write-HMLog $Job "VORSCHAU: $sum" $(if (($cnt.ZielNeuer -and -not $Ctx.Options.KeepNewer) -or $cnt.Nicht -or $cnt.BrowserNeuer) { 'Warning' } else { 'Success' })
@@ -328,7 +331,21 @@ function Start-HMCatalogUpdate {
 # ============================================================================
 # Laeuft am Ziel-PC (lokal oder Invoke-Command). Ausgabe: Objekte Name/Version/Publisher/Scope
 $script:HMSoftwareScript = {
-    param($sid)
+    param($sid, $withAppx = $false)
+    # Appx/MSIX-Pakete (nur mit $withAppx, fuer die Katalog-Erkennung): die des ZIELbenutzers (Get-AppxPackage -User <SID>, braucht Adminrechte),
+    # im Benutzer-Modus die des eigenen Kontos. Ohne SID als Administrator keine (das waeren die Pakete des angehobenen Kontos).
+    # Fehler (Modul Appx nicht ladbar, kein Zugriff): ignorieren, die Liste bleibt wie bisher.
+    if ($withAppx) {
+        try {
+            $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $pk = $null
+            if ($sid -and $isAdm) { $pk = @(Get-AppxPackage -User "$sid" -ErrorAction Stop) }
+            elseif (-not $isAdm) { $pk = @(Get-AppxPackage -ErrorAction Stop) }
+            foreach ($x in @($pk | Where-Object { $_ -and -not $_.IsFramework -and -not $_.IsResourcePackage -and "$($_.SignatureKind)" -ne 'System' })) {
+                [pscustomobject]@{ Name = "$($x.Name)"; Version = "$($x.Version)"; Publisher = ''; Scope = 'Appx' }
+            }
+        } catch { }
+    }
     $roots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
     if ($sid) { $roots += "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Uninstall" }
     $seen = @{}
@@ -355,6 +372,10 @@ function Find-HMCatalogApps([object[]]$Software, [object[]]$Catalog) {
         if (-not $a -or -not "$($a.Detect)") { continue }
         $hit = $null
         foreach ($s in @($Software)) { try { if ("$($s.Name)" -match "$($a.Detect)") { $hit = $s; break } } catch { break } }
+        # optionales Feld AppxName (Katalog): Paketname eines Appx/MSIX-Pakets (Muster mit * ?), falls Detect ihn nicht trifft
+        if (-not $hit -and $a.PSObject.Properties['AppxName'] -and "$($a.AppxName)".Trim()) {
+            foreach ($s in @($Software)) { if ("$($s.Scope)" -eq 'Appx' -and "$($s.Name)" -like "$($a.AppxName)".Trim()) { $hit = $s; break } }
+        }
         if ($hit) { $out.Add([pscustomobject]@{ Id = "$($a.Id)"; Name = "$($a.Name)"; Version = "$($hit.Version)"; Found = "$($hit.Name)" }) }
     }
     return $out.ToArray()

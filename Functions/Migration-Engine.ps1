@@ -28,6 +28,228 @@ function Write-HMLog {
 
 function Test-HMCancel($Job) { return ($Job -and $Job.Cancel) }
 
+#region HMPaths
+# ============================================================================
+# APP-EIGENE PFADE (zentral): relativ speichern, gegen den Programmordner aufloesen, kopierte Installation erkennen
+# ============================================================================
+# Gilt fuer BackupRoot, UsmtPath, SoftwareFolder, DriverFolder und Restore.PostScript (settings.json und Standort-Profile).
+# Wird von HUMig.ps1, Backup-Task.ps1 und den Engine-Runspaces geladen (nur eingebaute Befehle, keine Oberflaeche).
+# Wert aus einem Feld/einer Datei: Leerzeichen und Anfuehrungszeichen am Rand entfernen ("E:\Backups" aus der Zwischenablage)
+function Get-HMCleanPath([string]$Value) {
+    return "$Value".Trim().Trim('"').Trim()
+}
+# Enthaelt der Pfad Zeichen, die Windows in Pfaden nicht erlaubt? (Anfuehrungszeichen, < > |, Steuerzeichen)
+function Test-HMPathBadChars([string]$Value) {
+    return ("$Value".IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0)
+}
+# Pfad absolut? (Laufwerk oder UNC) - alles andere gilt als relativ zum Programmordner
+function Test-HMPathAbsolute([string]$Value) {
+    $v = "$Value".Trim()
+    return ($v -match '^[A-Za-z]:' -or $v -match '^\\\\')
+}
+# Vollstaendiger Pfad ohne abschliessenden Backslash (Laufwerkswurzel behaelt ihn: F:\). '' = nicht berechenbar.
+function Get-HMNormPath([string]$Path) {
+    $p = "$Path".Trim()
+    if (-not $p) { return '' }
+    $f = ''
+    try { $f = [System.IO.Path]::GetFullPath($p) } catch { return '' }
+    if ($f.Length -gt 3) { $f = $f.TrimEnd('\') }
+    return $f
+}
+# Liegt $Path im Ordner $Root (oder ist er)? Ohne Beachtung von Gross-/Kleinschreibung und abschliessendem Backslash.
+function Test-HMPathInside([string]$Path, [string]$Root) {
+    $p = Get-HMNormPath $Path; $r = Get-HMNormPath $Root
+    if (-not $p -or -not $r) { return $false }
+    if ($p -ieq $r) { return $true }
+    return $p.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+# Lesen: relativ -> gegen den Programmordner, absolut bleibt absolut, leer bleibt leer
+function Resolve-HMAppPath([string]$Value, [string]$AppRoot) {
+    $v = Get-HMCleanPath $Value
+    if (-not $v) { return '' }
+    if (Test-HMPathAbsolute $v) { return $v }
+    # Combine wirft unter 5.1 bei ungueltigen Zeichen: dann bleibt der Wert unveraendert (Pruefung meldet "kein gueltiger Pfad")
+    if (Test-HMPathBadChars $v) { return $v }
+    $n = ''
+    try { $n = Get-HMNormPath ([System.IO.Path]::Combine($AppRoot, $v.TrimStart('\', '/'))) } catch { $n = '' }
+    if ($n) { return $n }
+    return $v
+}
+# Speichern: liegt der Pfad im Programmordner, wird er relativ gespeichert ('.' = der Programmordner selbst); leer bleibt leer,
+# externe Ziele (anderes Laufwerk, UNC) und schon relative Werte bleiben unveraendert
+function ConvertTo-HMStoredPath([string]$Path, [string]$AppRoot) {
+    $v = Get-HMCleanPath $Path
+    if (-not $v) { return '' }
+    if (-not (Test-HMPathAbsolute $v)) { return $v }
+    if (-not (Test-HMPathInside $v $AppRoot)) { return $v }
+    $p = Get-HMNormPath $v; $rn = Get-HMNormPath $AppRoot
+    if ($p -ieq $rn) { return '.' }   # der Programmordner selbst (auch eine Laufwerkswurzel wie D:\)
+    $r = $rn.TrimEnd('\')
+    if ($p.Length -le $r.Length) { return '.' }
+    return $p.Substring($r.Length + 1)
+}
+# Backup-Ordner speichern: wie ConvertTo-HMStoredPath, nur der Standardordner <Programmordner>\BACKUPS wird LEER gespeichert
+# (so bleibt die settings.json fuer das unveraenderte Pull.ps1 lesbar). -Profile: im Standort-Profil bedeutet leer "Grundwert", dort bleibt BACKUPS stehen.
+function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$Profile) {
+    $s = ConvertTo-HMStoredPath $Path $AppRoot
+    if ($Profile -or -not $s) { return $s }
+    $d = Get-HMNormPath (Resolve-HMAppPath $s $AppRoot)
+    $def = ''
+    try { $def = Get-HMNormPath ([System.IO.Path]::Combine($AppRoot, 'BACKUPS')) } catch { $def = '' }
+    if ($d -and $def -and $d -ieq $def) { return '' }
+    return $s
+}
+# Kopierte Installation? Ein absoluter Wert ausserhalb des Programmordners, der
+#  (a) in einen ANDEREN HUMig-Programmordner zeigt (im Pfad aufwaerts liegt ein Ordner mit HUMig.ps1) oder
+#  (b) auf einen nicht vorhandenen Pfad zeigt (Laufwerk fehlt: Kind Drive; Laufwerk da, der Pfad selbst nicht: Kind Missing) UND im Pfad
+#      einen Ordner enthaelt, der so heisst wie der Programmordner (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter
+#      relativ zum Programmordner es gibt (nur mit -AllowDefaultBackup, den nur der BackupRoot-Aufruf setzt: auch wenn der Rest genau BACKUPS ist
+#      und dieser Ordner im Programmordner noch fehlt). Existiert der gespeicherte Pfad, ist es KEIN Befund; liegt der Programmordner selbst im
+#      gespeicherten Ort, auch nicht (Standardfall C:\Tools\HUMig mit C:\Tools\HUMig\BACKUPS, BACKUPS darf noch fehlen).
+#      Normale externe Ziele (USB-Platte nicht angesteckt, Pfad ohne den Programmordner-Namen) sind KEIN Befund.
+# Rueckgabe: $null oder Old, Kind (Folder|Drive|Missing), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
+# OldRoot: alter Programmordner am Anfang des Werts (Ordner mit HUMig.ps1 bzw. Laufwerk + Pfad bis zum Programmordner-Namen).
+# Persist: $true = der Wert darf dauerhaft relativ gespeichert werden (der Wert haengt dann nicht mehr am Buchstaben). Fuer Befunde "Laufwerk fehlt" und "Ordner fehlt"
+# setzt Resolve-HMSettingPaths das bei allen Schluesseln ausser BackupRoot auf $false (nur Sitzung); dauerhaft nur nach Ja beim Backup-Ordner
+# mit demselben OldRoot (Invoke-HMPathCopyCheck in HUMig.ps1).
+function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot, [switch]$AllowDefaultBackup) {
+    $v = "$Value".Trim()
+    if (-not $v -or -not (Test-HMPathAbsolute $v)) { return $null }
+    $full = Get-HMNormPath $v; $root = Get-HMNormPath $AppRoot
+    if (-not $full -or -not $root) { return $null }
+    if (Test-HMPathInside $full $root) { return $null }
+    $rest = $null; $kind = ''; $other = ''; $oldRoot = ''
+    $c = $full
+    for ($i = 0; $i -le 5 -and $c; $i++) {
+        $hit = $false
+        try { $hit = Test-Path -LiteralPath ([System.IO.Path]::Combine($c, 'HUMig.ps1')) -PathType Leaf } catch { $hit = $false }
+        if ($hit) { $other = $c; $oldRoot = $c; $rest = $full.Substring($c.Length).TrimStart('\'); $kind = 'Folder'; break }
+        $par = ''
+        try { $par = [System.IO.Path]::GetDirectoryName($c) } catch { $par = '' }
+        if (-not $par -or $par -eq $c) { break }
+        $c = $par
+    }
+    if ($null -eq $rest -and $full -match '^([A-Za-z]):') {
+        $dl = $Matches[1].ToUpperInvariant()
+        $have = @([System.IO.DriveInfo]::GetDrives() | Where-Object { try { $_.IsReady } catch { $false } } | ForEach-Object { $_.Name.Substring(0, 1).ToUpperInvariant() })
+        # Laufwerk fehlt: Kind 'Drive'. Laufwerk da, aber der gespeicherte Pfad selbst nicht: Kind 'Missing' (gleiche Regel, siehe (b)).
+        # Existiert der gespeicherte Pfad, gibt es keinen Befund (auch nicht bei vorhandenem Laufwerk).
+        $driveMissing = ($have -notcontains $dl)
+        $pathMissing = $true
+        if (-not $driveMissing) { try { $pathMissing = -not (Test-Path -LiteralPath $full) } catch { $pathMissing = $false } }
+        if ($driveMissing -or $pathMissing) {
+            $segs = @($full.Substring(2).Split('\') | Where-Object { $_ })
+            $leaf = ''
+            try { $leaf = [System.IO.Path]::GetFileName($root.TrimEnd('\')) } catch { $leaf = '' }
+            for ($k = 0; $leaf -and $k -lt $segs.Count -and $null -eq $rest; $k++) {
+                if ($segs[$k] -ine $leaf) { continue }
+                $suf = $(if ($k + 1 -lt $segs.Count) { ($segs[($k + 1)..($segs.Count - 1)] -join '\') } else { '' })
+                $ex = $true
+                if ($suf) { try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false } }
+                # nur Backup-Ordner: der Standardordner BACKUPS darf im kopierten Programmordner noch fehlen (die App legt ihn selbst an)
+                if (-not $ex -and $AllowDefaultBackup -and $suf -ieq 'BACKUPS') { $ex = $true }
+                if ($ex) { $rest = $suf; $oldRoot = "${dl}:\" + ($segs[0..$k] -join '\') }
+            }
+            if ($null -ne $rest) {
+                if ($driveMissing) { $kind = 'Drive'; $other = "${dl}:" } else { $kind = 'Missing'; $other = $oldRoot }
+            }
+        }
+    }
+    if ($null -eq $rest) { return $null }
+    $sug = $(if ($rest) { $rest } else { '.' })
+    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; OldRoot = $oldRoot; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = $true }
+}
+# Wirksame Einstellungen: alle app-eigenen Pfade aufgeloest (Rueckgabe: neues Objekt, das Eingabeobjekt bleibt unveraendert).
+# -ProfileKeys: Schluessel, deren Wert aus dem Standort-Profil stammt (nur fuer die Zuordnung der Befunde).
+# -AutoRebase: kopierte Installation, Ziel (ausser BackupRoot) liegt im Programmordner -> ohne Frage dorthin umstellen.
+# BackupRoot wird nie umgestellt (Rueckfrage in der Oberflaeche). Befunde: Key, Scope, Old, Kind, Other, Suggest, Resolved, Persist, Applied, Ask.
+# -NoScan: keine Dateizugriffe, nur aufloesen; Befunde kommen aus -Known (Ergebnis des letzten Suchlaufs, Zuordnung ueber Key und Old).
+function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileKeys = @(), [switch]$AutoRebase, [switch]$NoScan, $Known = $null) {
+    $h = [ordered]@{}
+    foreach ($p in $Settings.PSObject.Properties) { $h[$p.Name] = $p.Value }
+    $finds = New-Object System.Collections.Generic.List[object]
+    $one = {
+        param([string]$Key, [string]$V)
+        $V = Get-HMCleanPath $V
+        $eff = Resolve-HMAppPath $V $AppRoot
+        if ($NoScan) {
+            $k = @($Known | Where-Object { $_ -and $_.Key -eq $Key -and $_.Old -eq $V })[0]
+            if ($k) { if ($k.Applied) { $eff = $k.Resolved }; $finds.Add($k) }
+            return $eff
+        }
+        $f = Get-HMPathCopyFinding $V $AppRoot -AllowDefaultBackup:($Key -eq 'BackupRoot')
+        $auto = $false
+        if ($f -and $Key -ne 'BackupRoot' -and $AutoRebase) {
+            $ok = $false; try { $ok = Test-Path -LiteralPath $f.Resolved } catch { $ok = $false }
+            if ($ok) { $eff = $f.Resolved; $auto = $true }
+        }
+        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; OldRoot = $f.OldRoot; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = ($f.Persist -and ($Key -eq 'BackupRoot' -or $f.Kind -eq 'Folder')); Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
+        return $eff
+    }
+    foreach ($key in @('BackupRoot', 'UsmtPath', 'SoftwareFolder', 'DriverFolder')) {
+        $v = "$($h[$key])".Trim()
+        if (-not $v) { continue }
+        $h[$key] = & $one $key $v
+    }
+    $rs = $Settings.Restore
+    if ($rs -and "$($rs.PostScript)".Trim()) {
+        $r2 = [ordered]@{}
+        foreach ($p in $rs.PSObject.Properties) { $r2[$p.Name] = $p.Value }
+        $r2['PostScript'] = & $one 'Restore.PostScript' "$($rs.PostScript)".Trim()
+        $h['Restore'] = [pscustomobject]$r2
+    }
+    return [pscustomobject]@{ Settings = [pscustomobject]$h; Findings = $finds.ToArray() }
+}
+# Backup-Ziel pruefen: Laufwerk vorhanden/bereit, Freigabe erreichbar, Ordner da bzw. (-Create) anlegbar.
+# Rueckgabe: Ok, Path, Reason (bei Ok = $false der Grund). Nie ein leerer Pfad, nie ein stilles Weiterlaufen.
+function Test-HMBackupTarget([string]$Root, [switch]$Create) {
+    $r = "$Root".Trim()
+    $res = [pscustomobject]@{ Ok = $false; Path = $r; Reason = '' }
+    if (-not $r) { $res.Reason = 'kein Backup-Ordner eingestellt'; return $res }
+    if (Test-HMPathBadChars $r) { $res.Reason = 'kein gueltiger Pfad (Anfuehrungszeichen oder eines der Zeichen < > | enthalten)'; return $res }
+    if ($r -match '^([A-Za-z]):') {
+        $dl = $Matches[1].ToUpperInvariant()
+        $ready = $false
+        try { $ready = (New-Object System.IO.DriveInfo $dl).IsReady } catch { $ready = $false }
+        if (-not $ready) { $res.Reason = "Laufwerk ${dl}: ist nicht vorhanden (oder nicht bereit)"; return $res }
+    } elseif ($r -match '^(\\\\[^\\/]+\\[^\\/]+)') {
+        $shr = $Matches[1]; $sok = $false
+        try { $sok = Test-Path -LiteralPath $shr } catch { $sok = $false }
+        if (-not $sok) { $res.Reason = "Freigabe $shr ist nicht erreichbar"; return $res }
+    } else { $res.Reason = 'kein vollstaendiger Pfad'; return $res }
+    $ex = $false
+    try { $ex = Test-Path -LiteralPath $r -PathType Container } catch { $ex = $false }
+    if (-not $ex -and $Create) {
+        try { New-Item -ItemType Directory -Path $r -Force -ErrorAction Stop | Out-Null } catch { $res.Reason = "Ordner nicht anlegbar ($($_.Exception.Message))"; return $res }
+    }
+    $res.Ok = $true
+    return $res
+}
+# Hat sich der Laufwerksbuchstabe geaendert? Gleicher Restpfad auf einem anderen bereiten Laufwerk. '' = nichts gefunden.
+function Find-HMMovedTarget([string]$Value) {
+    $full = Get-HMNormPath $Value
+    if ($full -notmatch '^([A-Za-z]):\\.') { return '' }
+    $dl = $Matches[1].ToUpperInvariant(); $rest = $full.Substring(3)
+    foreach ($d in @([System.IO.DriveInfo]::GetDrives())) {
+        try {
+            if (-not $d.IsReady -or $d.DriveType -eq 'Network') { continue }
+            if ($d.Name.Substring(0, 1).ToUpperInvariant() -eq $dl) { continue }
+            $c = [System.IO.Path]::Combine($d.Name, $rest)
+            if (Test-Path -LiteralPath $c -PathType Container) { return $c }
+        } catch { }
+    }
+    return ''
+}
+# Text fuer "Backup-Ordner nicht erreichbar": welcher Ordner, warum, was tun (und ein gefundener neuer Ort)
+function Get-HMBackupTargetText([string]$Root, [string]$Reason) {
+    $t = "Backup-Ordner nicht erreichbar: $Root - $Reason. Bitte einen Backup-Ordner waehlen (Knopf ... neben dem Backup-Ordner)."
+    $m = ''
+    try { $m = Find-HMMovedTarget $Root } catch { $m = '' }
+    if ($m) { $t += " Vorschlag: derselbe Ordner liegt jetzt unter $m." }
+    return $t
+}
+#endregion HMPaths
+
 # Gesamtstatus eines Laufs (Backup und Restore) aus der Ergebnisliste: Modul-Ergebnisse und Lauf-Eintraege (Add-HMRunResult).
 # Rein (keine Seiteneffekte). Abbruch geht vor; sonst Error vor Warning vor OK - Skip und andere Werte zaehlen nicht.
 function Get-HMOverallStatus([object[]]$Results, [bool]$Cancelled) {
@@ -221,9 +443,105 @@ namespace HMDesk
             }
             return done;
         }
+
+        // Wie Set, meldet zusaetzlich: wanted = Zahl der gewuenschten Namen, missing = Namen, die am Desktop nicht (oder nicht setzbar) waren.
+        // Rueckgabe: Anzahl gesetzter Symbole
+        public static int SetEx(string[] lines, out string[] missing, out int wanted)
+        {
+            Dictionary<string, POINT> want = new Dictionary<string, POINT>(StringComparer.OrdinalIgnoreCase);
+            foreach (string l in lines)
+            {
+                string[] f = l.Split('\t');
+                if (f.Length < 3) continue;
+                int x, y;
+                if (int.TryParse(f[1], out x) && int.TryParse(f[2], out y)) { POINT p; p.X = x; p.Y = y; want[f[0]] = p; }
+            }
+            wanted = want.Count;
+            HashSet<string> hit = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            IFolderView fv = GetDesktopView();
+            Guid iidSf = new Guid("000214E6-0000-0000-C000-000000000046");
+            object o; fv.GetFolder(ref iidSf, out o);
+            IShellFolder sf = (IShellFolder)o;
+            int n; fv.ItemCount(2, out n);
+            int done = 0;
+            for (int i = 0; i < n; i++)
+            {
+                IntPtr pidl;
+                if (fv.Item(i, out pidl) != 0) continue;
+                try
+                {
+                    string name = NameOf(sf, pidl, 0x8001);
+                    string disp = NameOf(sf, pidl, 0x1);
+                    string key = null;
+                    if (name != null && want.ContainsKey(name)) key = name;
+                    else if (disp != null && want.ContainsKey(disp)) key = disp;
+                    if (key != null && fv.SelectAndPositionItems(1, new IntPtr[] { pidl }, new POINT[] { want[key] }, 0x80) == 0) { done++; hit.Add(key); }
+                }
+                finally { Marshal.FreeCoTaskMem(pidl); }
+            }
+            List<string> miss = new List<string>();
+            foreach (string k in want.Keys) { if (!hit.Contains(k)) miss.Add(k); }
+            missing = miss.ToArray();
+            return done;
+        }
+
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
+        // Bildschirmdaten in echten Pixeln (der Prozess wird dafuer DPI-faehig gemacht, sonst meldet Windows bei Skalierung umgerechnete Werte):
+        // Breite und Hoehe des Hauptbildschirms, Zahl der Bildschirme
+        public static int[] ScreenInfo()
+        {
+            try { SetProcessDPIAware(); } catch { }
+            return new int[] { GetSystemMetrics(0), GetSystemMetrics(1), GetSystemMetrics(80) };
+        }
     }
 }
 '@
+
+# Rahmendaten des Desktops (laeuft in der Benutzersitzung, braucht den Add-Type-Block oben): Bildschirm, Skalierung, Symbolabstand, Desktop-Ordner, Zeit
+function Get-HMDeskMeta {
+    $si = @(0, 0, 0); try { $si = [HMDesk.Icons]::ScreenInfo() } catch { }
+    $dpi = $null; $isp = $null; $ivs = $null
+    try {
+        $wm = Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction Stop
+        if ($null -ne $wm.AppliedDPI) { $dpi = [int]$wm.AppliedDPI }
+        if ($null -ne $wm.IconSpacing) { $isp = [int]$wm.IconSpacing }
+        if ($null -ne $wm.IconVerticalSpacing) { $ivs = [int]$wm.IconVerticalSpacing }
+    } catch { }
+    if ($null -eq $dpi) { try { $dpi = [int](Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop' -ErrorAction Stop).LogPixels } catch { } }
+    $dp = ''; try { $dp = [Environment]::GetFolderPath('Desktop') } catch { }
+    return [ordered]@{ ScreenWidth = [int]$si[0]; ScreenHeight = [int]$si[1]; Monitors = [int]$si[2]; AppliedDPI = $dpi; IconSpacing = $isp; IconVerticalSpacing = $ivs; DesktopPath = "$dp"; Time = (Get-Date).ToString('s') }
+}
+# Kurztext zu den Rahmendaten (Objekt aus positions.meta.json oder Get-HMDeskMeta), z.B. "2560x1440, 2 Bildschirme, 144 DPI"
+function Format-HMDesktopMeta($Meta) {
+    if (-not $Meta) { return '' }
+    $p = @()
+    if ([int]$Meta.ScreenWidth -gt 0 -and [int]$Meta.ScreenHeight -gt 0) { $p += "$([int]$Meta.ScreenWidth)x$([int]$Meta.ScreenHeight)" }
+    if ([int]$Meta.Monitors -gt 0) { $p += "$([int]$Meta.Monitors) $(if ([int]$Meta.Monitors -eq 1) { 'Bildschirm' } else { 'Bildschirme' })" }
+    if ($null -ne $Meta.AppliedDPI -and "$($Meta.AppliedDPI)" -ne '') { $p += "$([int]$Meta.AppliedDPI) DPI" }
+    return ($p -join ', ')
+}
+# Weichen Aufloesung, Bildschirmzahl oder Skalierung ab? Rueckgabe: '' (gleich oder nicht vergleichbar) oder der ehrliche Hinweistext. Keine Umrechnung.
+function Compare-HMDesktopMeta($Old, $New) {
+    if (-not $Old -or -not $New) { return '' }
+    $diff = $false
+    foreach ($k in @('ScreenWidth', 'ScreenHeight', 'Monitors', 'AppliedDPI')) {
+        $a = $Old.$k; $b = $New.$k
+        if ($null -eq $a -or "$a" -eq '' -or $null -eq $b -or "$b" -eq '' -or [int]$a -le 0 -or [int]$b -le 0) { continue }
+        if ([int]$a -ne [int]$b) { $diff = $true }
+    }
+    if (-not $diff) { return '' }
+    return "Positionen stammen von $(Format-HMDesktopMeta $Old), Ziel hat $(Format-HMDesktopMeta $New), Anordnung kann abweichen"
+}
+# Rahmendaten aus einem Backup lesen (positions.meta.json neben positions.tsv); alte Backups ohne Datei: $null
+function Get-HMDesktopIconMeta([string]$Path) {
+    try {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return $null }
+        $f = Join-Path $Path 'positions.meta.json'
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        return (Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch { return $null }
+}
 
 # PowerShell-Code fuer die Benutzersitzung: Save = Positionen in $DataFile schreiben, Load = aus Zeilen setzen (mit Wartezeit nach Explorer-Start)
 function Get-HMDesktopIconsCode([string]$Mode, [string]$DataFile, [string]$ResultFile, [string[]]$Lines = @()) {
@@ -231,6 +549,8 @@ function Get-HMDesktopIconsCode([string]$Mode, [string]$DataFile, [string]$Resul
     $c = "`$ErrorActionPreference = 'Stop'`r`ntry {`r`nAdd-Type -TypeDefinition @'`r`n$script:HMDesktopIconsCs`r`n'@`r`n"
     if ($Mode -eq 'Save') {
         $c += "`$l = [HMDesk.Icons]::Get(); Set-Content -LiteralPath $(& $q $DataFile) -Value `$l -Encoding UTF8`r`n"
+        # Rahmendaten (Bildschirm, Skalierung ...) neben die Positionen: meta.json im selben Ordner (Fehler hier stoeren die Positionen nicht)
+        $c += (Get-HMFnText @('Get-HMDeskMeta')) + "try { `$mj = Get-HMDeskMeta | ConvertTo-Json; Set-Content -LiteralPath (Join-Path (Split-Path -Parent $(& $q $DataFile)) 'meta.json') -Value `$mj -Encoding UTF8 } catch { }`r`n"
         $c += "`$aa = if ([HMDesk.Icons]::AutoArrange()) { ' AUTO' } else { '' }`r`n"
         $c += "Set-Content -LiteralPath $(& $q $ResultFile) -Value (""OK `$(@(`$l).Count)`$aa"") -Encoding UTF8`r`n"
     } else {
@@ -245,7 +565,67 @@ function Get-HMDesktopIconsCode([string]$Mode, [string]$DataFile, [string]$Resul
     return $c
 }
 
-# Symbolpositionen des angemeldeten Zielbenutzers lesen. Rueckgabe: @{ Status = OK|SKIP|FEHLER; Lines; Msg }
+# Text von Funktionen dieses Skripts, damit sie in einem Skript fuer die Benutzersitzung mitlaufen
+function Get-HMFnText([string[]]$Names) {
+    return (@($Names | ForEach-Object { "function $_ {`r`n$((Get-Command $_ -CommandType Function).ScriptBlock.ToString())`r`n}`r`n" }) -join '')
+}
+
+# Skript fuer den abgekoppelten Hintergrundprozess in der Sitzung des Benutzers (Restore, Anmelde-Aktion): setzt die Symbolpositionen,
+# schreibt das Ergebnis ins Erstanmelde-Protokoll (%TEMP%\HUMig_FirstLogon.log) und versucht es erneut, solange weniger als MinPercent
+# der Objekte am Desktop sind (alle RetrySec Sekunden, hoechstens MaxMin Minuten, danach Meldung). Loescht das eigene Skript gleich beim Start.
+# SrcMeta = JSON der Rahmendaten aus dem Backup (leer = unbekannt).
+function Get-HMDesktopIconsChildCode([string[]]$Lines, [string]$SrcMeta = '', [int]$MinPercent = 80, [int]$RetrySec = 60, [int]$MaxMin = 30) {
+    $q = { param($s) "'" + ("$s" -replace "'", "''") + "'" }
+    $data = ($Lines | ForEach-Object { & $q $_ }) -join ",`r`n"
+    $c = "`$ErrorActionPreference = 'Stop'`r`n`$log = Join-Path `$env:TEMP 'HUMig_FirstLogon.log'`r`n"
+    $c += "function WL([string]`$m) { for (`$i = 0; `$i -lt 6; `$i++) { try { Add-Content -LiteralPath `$log -Value (""{0:yyyy-MM-dd HH:mm:ss} Symbolpositionen: {1}"" -f (Get-Date), `$m) -Encoding UTF8; return } catch { Start-Sleep -Milliseconds 500 } } }`r`n"
+    $c += "try { Remove-Item -LiteralPath `$PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }`r`n"
+    $c += "try {`r`nAdd-Type -TypeDefinition @'`r`n$script:HMDesktopIconsCs`r`n'@`r`n"
+    $c += (Get-HMFnText @('Get-HMDeskMeta', 'Format-HMDesktopMeta', 'Compare-HMDesktopMeta'))
+    $c += "`$lines = @(`r`n$data`r`n)`r`n`$srcMeta = `$null; `$sm = $(& $q $SrcMeta); if (`$sm) { try { `$srcMeta = `$sm | ConvertFrom-Json } catch { } }`r`n"
+    $c += "`$minPct = $MinPercent; `$retry = $RetrySec; `$maxMin = $MaxMin`r`n"
+    $c += @'
+$t0 = Get-Date; $fast = 0; $n = 0; $wanted = 0; $missing = $null; $err = ''; $announced = $false; $best = 0
+WL ("gestartet, {0} Positionen aus dem Backup" -f @($lines).Count)
+while ($true) {
+    $err = ''; $n = -1; $missing = $null; $wanted = 0
+    try { $n = [HMDesk.Icons]::SetEx($lines, [ref]$missing, [ref]$wanted) } catch { $err = $_.Exception.Message }
+    if ($n -gt $best) { $best = $n }
+    if ($n -ge 0 -and $wanted -eq 0) { WL 'keine gueltigen Positionen im Backup - nichts gesetzt'; break }
+    if ($n -ge 0 -and $n -ge [Math]::Ceiling($wanted * $minPct / 100.0)) {
+        Start-Sleep -Seconds 3
+        try { $n = [HMDesk.Icons]::SetEx($lines, [ref]$missing, [ref]$wanted) } catch { $err = $_.Exception.Message }
+        $mt = @($missing | Where-Object { $_ })
+        WL ("gesetzt {0} von {1}{2}" -f $n, $wanted, $(if ($mt.Count) { "; nicht gefunden: " + (($mt | Select-Object -First 10) -join ', ') + $(if ($mt.Count -gt 10) { " (und $($mt.Count - 10) weitere)" }) }))
+        if ($err) { WL "Fehler beim zweiten Durchgang: $err" }
+        break
+    }
+    if (((Get-Date) - $t0).TotalMinutes -ge $maxMin) {
+        $mt = @($missing | Where-Object { $_ })
+        WL ("nach {0} Minuten beendet: nur {1} von {2} Objekten am Desktop gefunden (Ziel mindestens {3} %); nicht gefunden: {4}{5}" -f $maxMin, $best, $wanted, $minPct, (($mt | Select-Object -First 10) -join ', '), $(if ($err) { " - letzter Fehler: $err" } else { '' }))
+        break
+    }
+    if (-not $announced -and ($n -gt 0 -or $fast -ge 25)) { WL ("Desktop noch unvollstaendig ({0} von {1} gefunden, Ursache oft: Dateien noch nicht synchronisiert), neuer Versuch alle {2} s bis {3} Minuten{4}" -f $n, $wanted, $retry, $maxMin, $(if ($err) { " - Fehler: $err" } else { '' })); $announced = $true }
+    if ($n -le 0 -and $fast -lt 25) { $fast++; Start-Sleep -Seconds 2 } else { Start-Sleep -Seconds $retry }
+}
+try { $cmp = Compare-HMDesktopMeta $srcMeta (Get-HMDeskMeta); if ($cmp) { WL $cmp } elseif ($srcMeta) { WL ("Bildschirm wie im Backup ({0})" -f (Format-HMDesktopMeta $srcMeta)) } else { WL 'keine Rahmendaten im Backup (altes Backup): Vergleich nicht moeglich' } } catch { WL "Vergleich nicht moeglich: $($_.Exception.Message)" }
+} catch { WL ("FEHLER: " + $_.Exception.Message) }
+'@
+    return $c
+}
+
+# Logon-Aktion: Start des abgekoppelten Hintergrundprozesses. Der Prozess ueberlebt das Ende der Aufgabe (auf Windows 11 26H2 geprueft), blockiert die
+# Anmeldung und die uebrigen Aktionen nicht und legt nur eine Skriptdatei im Temp-Ordner des Benutzers an, die er beim Start selbst loescht.
+function Get-HMDesktopIconsLogonCode([string[]]$Lines, [string]$SrcMeta = '') {
+    $child = Get-HMDesktopIconsChildCode $Lines $SrcMeta
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($child))
+    return ("`$b64 = '$b64'`r`n`$f = Join-Path `$env:TEMP ('HUMig_Icons_' + [guid]::NewGuid().ToString('N') + '.ps1')`r`n" +
+        "[System.IO.File]::WriteAllText(`$f, [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(`$b64)), (New-Object System.Text.UTF8Encoding(`$true)))`r`n" +
+        "Start-Process -FilePath powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('""' + `$f + '""')`r`n" +
+        "Write-Host 'Symbolpositionen: Hintergrundprozess gestartet, Ergebnis siehe HUMig_FirstLogon.log'")
+}
+
+# Symbolpositionen des angemeldeten Zielbenutzers lesen. Rueckgabe: @{ Status = OK|SKIP|FEHLER; Lines; Msg; Meta (JSON der Rahmendaten oder '') }
 function Read-HMDesktopIconPositions([hashtable]$Ctx) {
     if ($Ctx.UserMode) {
         # eigener, nicht erhoehter Prozess in der eigenen Sitzung
@@ -256,7 +636,9 @@ function Read-HMDesktopIconPositions([hashtable]$Ctx) {
             Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$sf`"") -WindowStyle Hidden -Wait
             $r = if (Test-Path -LiteralPath $rf) { "$(Get-Content -LiteralPath $rf -Raw)".Trim() } else { 'FEHLER kein Ergebnis' }
             $lines = if (Test-Path -LiteralPath $df) { @(Get-Content -LiteralPath $df -Encoding UTF8) } else { @() }
-            return @{ Status = $(if ($r -like 'OK*') { 'OK' } else { 'FEHLER' }); Lines = $lines; Msg = $r }
+            $mf = Join-Path $d 'meta.json'
+            $meta = if (Test-Path -LiteralPath $mf) { "$(Get-Content -LiteralPath $mf -Raw -Encoding UTF8)".Trim() } else { '' }
+            return @{ Status = $(if ($r -like 'OK*') { 'OK' } else { 'FEHLER' }); Lines = $lines; Msg = $r; Meta = $meta }
         } finally { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
     }
     if (-not $Ctx.Account) { return @{ Status = 'SKIP'; Lines = @(); Msg = 'Kontoname unbekannt' } }
@@ -281,7 +663,9 @@ function Read-HMDesktopIconPositions([hashtable]$Ctx) {
             Start-Sleep -Milliseconds 300
             $r = if (Test-Path -LiteralPath $rf) { "$(Get-Content -LiteralPath $rf -Raw)".Trim() } else { 'FEHLER keine Antwort aus der Benutzersitzung (Zeitueberschreitung)' }
             $lines = if (Test-Path -LiteralPath $df) { @(Get-Content -LiteralPath $df -Encoding UTF8) } else { @() }
-            return @{ Status = $(if ($r -like 'OK*') { 'OK' } else { 'FEHLER' }); Lines = $lines; Msg = $r }
+            $mf = Join-Path $d 'meta.json'
+            $meta = if (Test-Path -LiteralPath $mf) { "$(Get-Content -LiteralPath $mf -Raw -Encoding UTF8)".Trim() } else { '' }
+            return @{ Status = $(if ($r -like 'OK*') { 'OK' } else { 'FEHLER' }); Lines = $lines; Msg = $r; Meta = $meta }
         } finally {
             Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
@@ -629,7 +1013,10 @@ function Find-HMDeletedInBackup {
     if (-not $NoRecurse) { $a.Add('/E') }
     foreach ($o in @('/L', '/XO', '/XN', '/XC', '/XX', '/XJ', '/R:0', '/W:0', '/NP', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/FP')) { $a.Add($o) }
     if ($NoHidden) { $a.Add('/XA:SHO') } else { $a.Add('/XA:O') }
-    if (@($XD).Count) { $a.Add('/XD'); foreach ($x in $XD) { $a.Add('"' + "$x".TrimEnd('\') + '"') } }
+    # HUMig-vorher nie vergleichen (siehe Invoke-HMRobocopy)
+    $xdAll = @($XD | Where-Object { $_ })
+    if (@($xdAll | Where-Object { "$_".TrimEnd('\') -ieq 'HUMig-vorher' }).Count -eq 0) { $xdAll += 'HUMig-vorher' }
+    $a.Add('/XD'); foreach ($x in $xdAll) { $a.Add('"' + "$x".TrimEnd('\') + '"') }
     if (@($XF).Count) { $a.Add('/XF'); foreach ($x in $XF) { $a.Add('"' + $x + '"') } }
     $tmpLog = [System.IO.Path]::Combine($env:TEMP, "HMdel_$([guid]::NewGuid().ToString('N')).log")
     $a.Add("/UNILOG:`"$tmpLog`"")
@@ -1329,7 +1716,8 @@ function Invoke-HMRobocopy {
         $Job, [string]$Source, [string]$Dest, [string[]]$Files = @(), [string[]]$XD = @(), [string[]]$XF = @(),
         [switch]$NoHidden, [switch]$NoRecurse, [switch]$ListOnly, [int]$Threads = 16, [string]$LogFile,
         [switch]$ListFiles, $Stats, [string]$StatsRoot, [string]$StatsModule,  # ListFiles: Dateiliste fuer "Grosse Dateien" auswerten
-        [switch]$ExcludeOlder                                                    # /XO: neuere Zieldateien nicht ueberschreiben
+        [switch]$ExcludeOlder,                                                   # /XO: neuere Zieldateien nicht ueberschreiben
+        [switch]$BackupMode                                                      # /B: Sicherungsrecht (nur angehoben; nur fuer das Nachholen im Backup, nie fuer den Restore)
     )
     $q = { param($p) $p = $p.TrimEnd('\'); if ($p -match '^[A-Za-z]:$') { $p += '\.' }; '"' + $p + '"' }
     $a = New-Object System.Collections.Generic.List[string]
@@ -1343,7 +1731,11 @@ function Invoke-HMRobocopy {
     if ($NoHidden) { $a.Add('/XA:SHO') } else { $a.Add('/XA:O') }
     if ($ListOnly) { $a.Add('/L') }
     if ($ExcludeOlder) { $a.Add('/XO') }
-    if ($XD.Count) { $a.Add('/XD'); foreach ($x in $XD) { $a.Add('"' + $x.TrimEnd('\') + '"') } }
+    if ($BackupMode) { $a.Add('/B') }
+    # HUMig-vorher (Sicherung ueberschriebener Zieldateien beim Restore) gehoert nie zu Backup oder Restore: bei JEDEM Lauf als Ordnername ausschliessen
+    $xdAll = @($XD | Where-Object { $_ })
+    if (@($xdAll | Where-Object { "$_".TrimEnd('\') -ieq 'HUMig-vorher' }).Count -eq 0) { $xdAll += 'HUMig-vorher' }
+    $a.Add('/XD'); foreach ($x in $xdAll) { $a.Add('"' + "$x".TrimEnd('\') + '"') }
     if ($XF.Count) { $a.Add('/XF'); foreach ($x in $XF) { $a.Add('"' + $x + '"') } }
     $tmpLog = [System.IO.Path]::Combine($env:TEMP, "HMrc_$([guid]::NewGuid().ToString('N')).log")
     $a.Add("/UNILOG:`"$tmpLog`"")
@@ -1395,10 +1787,113 @@ function Invoke-HMRobocopy {
         }) | Select-Object -Unique | Select-Object -First 5
     }
     $errCodes = @(Get-HMRobocopyErrorCodes $text)
+    # je gescheiterter Datei (nicht je Zeile: /R:1 schreibt zwei Fehlerzeilen) Pfad und Win32-Code - fuer den Meldungstext (Get-HMCopyFailText)
+    $failDetail = @()
+    if ($sum.FilesFailed -gt 0) { $failDetail = @(Get-HMRobocopyFailDetail $text) }
     $lvl = if (Test-HMCancel $Job) { 'Cancel' } elseif ($code -ge 8) { 'Error' } elseif ($code -ge 4) { 'Warning' } else { 'OK' }
     return [pscustomobject]@{ ExitCode = $code; Level = $lvl; FilesTotal = $sum.FilesTotal; FilesCopied = $sum.FilesCopied
         FilesSkipped = $sum.FilesSkipped; FilesFailed = $sum.FilesFailed; BytesTotal = $sum.BytesTotal; BytesCopied = $sum.BytesCopied
-        BytesSkipped = $sum.BytesSkipped; FilesExtra = $sum.FilesExtra; DirsExtra = $sum.DirsExtra; HaveDirs = $sum.HaveDirs; Args = $psi.Arguments; FailedFiles = @($failed); ErrorCodes = $errCodes }
+        BytesSkipped = $sum.BytesSkipped; FilesExtra = $sum.FilesExtra; DirsExtra = $sum.DirsExtra; HaveDirs = $sum.HaveDirs; Args = $psi.Arguments; FailedFiles = @($failed); ErrorCodes = $errCodes; FailDetail = @($failDetail) }
+}
+
+# Angehobener Prozess? (Voraussetzung fuer robocopy /B). Eigene Funktion, damit Tests sie ersetzen koennen.
+function Test-HMElevated {
+    try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+
+# Zwei Robocopy-Ergebnisse zum ENDSTAND zusammenfuehren: $R1 = erster Durchlauf, $R2 = zweiter mit /B (gleiche Quelle, Ziel, Ausschluesse).
+# Gesamt, uebersprungen und Extras kommen vom ersten Lauf (der zweite sieht die schon kopierten Dateien als uebersprungen), kopiert ist die
+# Summe, FEHLGESCHLAGEN samt Fehlerliste kommt vom zweiten Lauf. Exitcode: Bits 1, 2, 4 aus beiden, Bit 8 (Fehler) nur aus dem zweiten, Bit 16 aus beiden.
+function Merge-HMRobocopyResult($R1, $R2) {
+    $m = $R1 | Select-Object *
+    $exit = (([int]$R1.ExitCode -band 7) -bor ([int]$R2.ExitCode -band 7)) -bor ([int]$R2.ExitCode -band 8) -bor (([int]$R1.ExitCode -bor [int]$R2.ExitCode) -band 16)
+    $m.ExitCode = $exit
+    $m.Level = if ($R1.Level -eq 'Cancel' -or $R2.Level -eq 'Cancel') { 'Cancel' } elseif ($exit -ge 8) { 'Error' } elseif ($exit -ge 4) { 'Warning' } else { 'OK' }
+    $m.FilesCopied = [int]$R1.FilesCopied + [int]$R2.FilesCopied
+    $m.BytesCopied = [long]$R1.BytesCopied + [long]$R2.BytesCopied
+    $m.FilesFailed = [int]$R2.FilesFailed
+    $m.FailedFiles = @($R2.FailedFiles)
+    $m.ErrorCodes = @($R2.ErrorCodes)
+    $m.FailDetail = @($R2.FailDetail)
+    return $m
+}
+
+# Backup-Kopie eines Eintrags: erster Durchlauf wie bisher. Meldet er Dateien mit Win32-Code 5 (Zugriff verweigert) und laeuft HUMig
+# angehoben (nicht Benutzer-Modus, Quelle nicht ueber das Netz), derselbe Aufruf noch einmal mit /B (Sicherungsrecht, liest auch Dateien,
+# die nur der Besitzer lesen darf). Schon kopierte Dateien werden uebersprungen. Danach noch Code 5: Attribut Encrypted (EFS) pruefen,
+# dafuer hilft /B nicht (kein /EFSRAW). Rueckgabe wie Invoke-HMRobocopy, ggf. mit BackupRetry (Tried, Skipped, Initial, Fixed, Remaining, Efs, Error).
+function Invoke-HMRobocopyBackup {
+    param([hashtable]$Params, [hashtable]$Ctx, $Job)
+    $r1 = Invoke-HMRobocopy @Params
+    $five1 = @(@($r1.FailDetail) | Where-Object { $_ -and [int64]$_.Code -eq 5 })
+    if ([bool]$Params.ListOnly -or [int]$r1.FilesFailed -le 0 -or $five1.Count -eq 0 -or $r1.Level -eq 'Cancel' -or (Test-HMCancel $Job)) { return $r1 }
+    if ($Ctx -and $Ctx.UserMode) { return $r1 }
+    if (-not (Test-HMElevated)) { return $r1 }
+    $info = [ordered]@{ Tried = $false; Skipped = ''; Initial = $five1.Count; Fixed = 0; Remaining = $five1.Count; Efs = 0; Error = '' }
+    if ($Ctx -and $Ctx.IsRemote) {
+        $info.Skipped = "$($five1.Count) Datei(en) mit Zugriff verweigert - Nachholen mit Backup-Recht bei Quelle ueber das Netz nicht versucht (ungeprueft, ob /B dort wirkt)"
+        return ($r1 | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+    }
+    $p2 = $Params.Clone(); $p2['BackupMode'] = $true
+    $r2 = Invoke-HMRobocopy @p2
+    $info.Tried = $true
+    # /B nicht nutzbar (z. B. Recht nicht verfuegbar): Robocopy bricht mit Code 16 ab, ohne etwas zu zaehlen - dann bleibt der erste Lauf der Endstand
+    if ([int]$r2.ExitCode -ge 16 -and [int]$r2.FilesTotal -eq 0) {
+        $info.Error = "Robocopy-Code $($r2.ExitCode)"
+        return ($r1 | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+    }
+    $m = Merge-HMRobocopyResult $r1 $r2
+    $still = @{}; foreach ($d in @($r2.FailDetail)) { if ($d) { $still["$($d.Path)"] = $true } }
+    $info.Fixed = @($five1 | Where-Object { -not $still.ContainsKey("$($_.Path)") }).Count
+    $rem5 = @(@($r2.FailDetail) | Where-Object { $_ -and [int64]$_.Code -eq 5 })
+    $info.Remaining = $rem5.Count
+    $efs = 0
+    foreach ($d in @($rem5 | Select-Object -First 200)) { try { if (([int][System.IO.File]::GetAttributes("$($d.Path)") -band 0x4000) -ne 0) { $efs++ } } catch { } }
+    $info.Efs = $efs
+    return ($m | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+}
+
+# Gescheiterte Dateien aus dem Robocopy-Protokoll: je Pfad der zuletzt genannte Win32-Code (sprachneutral, wie Get-HMRobocopyErrorCodes).
+# Rueckgabe: Objekte Path/Code (Code als Zahl, z.B. 5 = Zugriff verweigert, 32/33 = gesperrt)
+function Get-HMRobocopyFailDetail([string]$Text) {
+    $byPath = [ordered]@{}
+    foreach ($line in ("$Text" -split "`r?`n")) {
+        if ($line -match '\s\d+ \(0x([0-9A-Fa-f]{8})\)\s+.*?\s((?:[A-Za-z]:\\|\\\\).+?)\s*$') { $byPath[$Matches[2]] = [Convert]::ToInt64($Matches[1], 16) }
+    }
+    return @(foreach ($k in $byPath.Keys) { [pscustomobject]@{ Path = "$k"; Code = [int64]$byPath[$k] } })
+}
+
+# Text zu gescheiterten Dateien beim Backup-Kopieren: nach dem haeufigsten Win32-Code der gescheiterten Dateien.
+# 5 = Zugriff verweigert, 32/33 = gesperrt, sonst (unbekannt) der bisherige Text. Liegen alle im selben Ordner, wird er genannt.
+# Rc braucht FilesFailed und FailDetail (Path/Code). Rueckgabe: Text fuer die Klammer, ohne " - siehe Robocopy-Log"
+function Get-HMCopyFailText($Rc) {
+    $det = @(@($Rc.FailDetail) | Where-Object { $_ })
+    $code = $null
+    if ($det.Count) {
+        $g = @($det | Group-Object Code | Sort-Object @{ Expression = { $_.Count }; Descending = $true }, @{ Expression = { [int64]$_.Name } })[0]
+        $code = [int64]$g.Name
+    }
+    $what = 'gesperrt/keine Rechte'
+    $known = $true
+    $br = $null; try { if ($Rc.PSObject.Properties['BackupRetry']) { $br = $Rc.BackupRetry } } catch { }
+    if ($code -eq 5) {
+        $what = 'Zugriff verweigert (das Backup-Konto darf die Dateien nicht lesen - Rechte des Ordners pruefen oder als dieser Benutzer sichern)'
+        # nach dem Nachholen mit /B: EFS-verschluesselte Dateien kann nur der Besitzer sichern (/B hilft dort nicht, kein /EFSRAW)
+        if ($br -and [int]$br.Efs -gt 0) {
+            $efsTxt = 'verschluesselt (EFS) - nur der Besitzer kann sie sichern: als dieser Benutzer anmelden und sichern'
+            if ([int]$br.Efs -ge [int]$br.Remaining) { $what = $efsTxt } else { $what += "; $($br.Efs) davon $efsTxt" }
+        }
+    }
+    elseif ($code -eq 32 -or $code -eq 33) { $what = 'gesperrt (Programm schliessen)' }
+    else { $known = $false }
+    if ($known) {
+        $dirs = @($det | ForEach-Object { try { [System.IO.Path]::GetDirectoryName("$($_.Path)") } catch { '' } } | Select-Object -Unique)
+        if ($dirs.Count -eq 1 -and "$($dirs[0])") {
+            $n = [int]$Rc.FilesFailed; if ($n -lt $det.Count) { $n = $det.Count }
+            $what += " - $n $(if ($n -eq 1) { 'Datei' } else { 'Dateien' }) in $(ConvertFrom-HMPath "$($dirs[0])")"
+        }
+    }
+    return $what
 }
 
 # ============================================================================
@@ -2375,7 +2870,7 @@ function Backup-HMFolderItem {
     $fresh = $true
     if (-not $Ctx.ListOnly -and (Test-Path -LiteralPath $dst)) { $fresh = -not (Get-ChildItem -LiteralPath $dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1) }
     $exWhy = if ($Item.NoHidden) { 'versteckt/System, Nur-Cloud, Ausschlussmuster' } else { 'Nur-Cloud, Ausschlussmuster' }
-    $rc = Invoke-HMRobocopy @rp
+    $rc = Invoke-HMRobocopyBackup -Params $rp -Ctx $Ctx -Job $Job
     if (-not $Ctx.ListOnly -and $null -ne $Ctx.CopyMap) {
         $Ctx.CopyMap.Add([pscustomobject]@{ Module = $Module.Name; Name = $Item.Name; Src = $src; Dst = $dst; Files = $files; XD = $xd; XF = $xf; NoHidden = [bool]$Item.NoHidden; NoRecurse = $noRec })
     }
@@ -2391,6 +2886,13 @@ function Backup-HMFolderItem {
         if ($rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) neu/geaendert kopiert, $($rc.FilesSkipped) unveraendert oder ausgelassen: $exWhy)" }
     }
     $lockHint = $false
+    # Nachholen mit Backup-Recht (/B) bei Zugriff verweigert: was passiert ist
+    $brx = $null; try { if ($rc.PSObject.Properties['BackupRetry']) { $brx = $rc.BackupRetry } } catch { }
+    if ($brx) {
+        if ("$($brx.Skipped)") { $msg += " | $($brx.Skipped)" }
+        elseif ("$($brx.Error)") { $msg += " | $($brx.Initial) Datei(en) mit Zugriff verweigert - Nachholen mit Backup-Recht nicht moeglich ($($brx.Error))" }
+        elseif ($brx.Tried) { $msg += " | $($brx.Initial) $(if ([int]$brx.Initial -eq 1) { 'Datei war' } else { 'Dateien waren' }) fuer das Backup-Konto gesperrt (Zugriff verweigert) - mit Backup-Recht nachgeholt: $($brx.Fixed)" }
+    }
     if ($rc.FilesFailed -gt 0) {
         $fl = if (@($rc.FailedFiles).Count) { ': ' + (@($rc.FailedFiles | ForEach-Object { ConvertFrom-HMPath "$_" }) -join '; ') } else { '' }
         # nur Sperrfehler (32/33) und waehrend der Kopie verschwundene Dateien/Pfade (2/3, Browser raeumt Temp/Journal weg)
@@ -2404,7 +2906,7 @@ function Backup-HMFolderItem {
             # gesperrte PST (Outlook lief): oft die einzige Kopie der Mails - immer Warnung (gelb), nicht nur Hinweis
             if (@($rc.FailedFiles | Where-Object { "$_" -like '*.pst' }).Count) { $st = 'Warning'; $msg += ' - PST-Datei NICHT gesichert (Outlook lief) - bald von Hand nachsichern' }
         } else {
-            $msg += ", $($rc.FilesFailed) FEHLGESCHLAGEN (gesperrt/keine Rechte - siehe Robocopy-Log)$fl"
+            $msg += ", $($rc.FilesFailed) FEHLGESCHLAGEN ($(Get-HMCopyFailText $rc) - siehe Robocopy-Log)$fl"
             if ($st -ne 'Cancel') { $st = 'Error' }   # nicht gesicherte Dateien = Fehler (rot), nie nur Warnung
         }
     }
@@ -2589,7 +3091,15 @@ function Backup-HMBuiltin {
             if ($r.Status -eq 'SKIP') { return (& $res 'Skip' "Symbolpositionen: $($r.Msg) - nur Registry-Anordnung gesichert") }
             if ($r.Status -ne 'OK' -or -not @($r.Lines).Count) { return (& $res 'Warning' "Symbolpositionen: $($r.Msg) - nur Registry-Anordnung gesichert") }
             Set-Content -LiteralPath (Join-Path $dir 'positions.tsv') -Value @($r.Lines) -Encoding UTF8
-            $msg = "$(@($r.Lines).Count) Symbolpositionen vom Desktop gelesen"
+            # Rahmendaten (Bildschirm, Skalierung, Symbolabstand, Desktop-Ordner) als eigene Datei: alte Backups ohne sie bleiben lesbar
+            $metaTxt = ''
+            if ("$($r.Meta)".Trim()) {
+                try {
+                    Set-Content -LiteralPath (Join-Path $dir 'positions.meta.json') -Value "$($r.Meta)" -Encoding UTF8
+                    $metaTxt = " ($(Format-HMDesktopMeta ($r.Meta | ConvertFrom-Json)))"
+                } catch { Write-HMLog $Job "   Rahmendaten der Symbolpositionen nicht gespeichert: $($_.Exception.Message)" 'Debug' }
+            }
+            $msg = "$(@($r.Lines).Count) Symbolpositionen vom Desktop gelesen$metaTxt"
             if ("$($r.Msg)" -like '*AUTO*') { $msg += ' (Achtung: Symbole automatisch anordnen ist EIN - Positionen werden dann nicht verwendet)' }
             return (& $res 'OK' $msg)
         }
@@ -2842,8 +3352,19 @@ function Backup-HMBuiltin {
 
 # --- USMT ---
 # Bekannte Windows-Fehlercodes beim Start von ScanState/LoadState verstaendlich machen
-function Get-HMUsmtCodeText([int]$Code, [string]$Version) {
+function Get-HMUsmtCodeText([int]$Code, [string]$Version, [string]$Dir = '') {
+    # Codes 26 bis 72 laut Microsoft Learn "USMT return codes" (usmt-return-codes), abgeglichen am 04.12.2026
+    $where = if ($Dir) { " Verwendeter USMT-Ordner: $Dir" } else { '' }
     switch ($Code) {
+        26 { return " = Initialisierung fehlgeschlagen (USMT_INIT_ERROR): USMT-Ordner unvollstaendig oder eine XML-Datei fehlerhaft.$where - Ordner neu einrichten (Werkzeuge > USMT einrichten) bzw. die XML-Dateien in Config\USMT pruefen" }
+        27 { return " = Ablageort (Store) ungueltig: Pfad nicht erreichbar, schreibgeschuetzt oder enthaelt keinen gueltigen Stand - Pfad und Rechte pruefen" }
+        28 { return ' = XML-Datei fehlt oder ist ungueltig (/i) - die XML-Dateien in Config\USMT pruefen' }
+        29 { return " = Start der Migration fehlgeschlagen: XML-Fehler, zu wenig freier Platz (mindestens 250 MB fuer Temporaeres) oder ein anderes Migrationswerkzeug laeuft.$where Details im LoadState-Protokoll" }
+        36 { return ' = Plattform-/Pruefungsfehler (Compliance-Pruefung): zum Beispiel ist am PC ein temporaeres Profil aktiv - Benutzer ab- und neu anmelden bzw. Protokoll lesen' }
+        38 { return ' = Fehler beim Zugriff auf die Ablage (Store): Pfad erreichbar und Rechte gesetzt? Details im Protokoll' }
+        61 { return ' = Verarbeitung wegen eines E/A-Fehlers angehalten (nicht schwerwiegend, mit /c fortsetzbar) - Details im Protokoll' }
+        71 { return ' = Fehler in der Betriebsumgebung (Win32-API, Protokoll nicht initialisierbar oder USMT nicht mit erhoehten Rechten gestartet) - HUMig als Administrator starten, Details im Protokoll' }
+        72 { return ' = Fehler beim Sammeln bzw. Anwenden der Daten (zum Beispiel zu wenig Platz in der Ablage oder im Temp-Ordner) - Details im Protokoll' }
         -1073741511 { return " = Einsprungpunkt nicht gefunden: diese USMT-Version passt nicht zum Windows des PCs$(if ($Version) { " (USMT $Version)" }). USMT aus dem ADK 10.1.26100.x verwenden (Werkzeuge > USMT einrichten)" }
         -1073741515 { return ' = DLL fehlt: USMT-Ordner unvollstaendig - neu einrichten (Werkzeuge > USMT einrichten)' }
         -1073741701 { return ' = falsche Architektur (amd64/arm64/x86 passt nicht zum PC)' }
@@ -2861,8 +3382,43 @@ function Find-HMUsmt([hashtable]$Ctx) {
         (Join-Path $Ctx.ToolRoot 'BIN\USMT\amd64'), (Join-Path $Ctx.ToolRoot 'BIN\USMT'),
         "${env:ProgramFiles(x86)}\Windows Kits\10\Assessment and Deployment Kit\User State Migration Tool\amd64"
     )
-    foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath (Join-Path $c 'scanstate.exe'))) { return $c } }
+    $skipped = New-Object System.Collections.Generic.List[string]
+    $checked = New-Object System.Collections.Generic.List[string]   # alle geprueften Orte mit Grund - fuer die Meldung, wenn nichts gefunden wird
+    foreach ($c in $cands) {
+        if (-not $c) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $c 'scanstate.exe'))) {
+            if (-not $checked.Contains("$c (keine scanstate.exe)")) { $checked.Add("$c (keine scanstate.exe)") }
+            continue
+        }
+        $miss = @(Get-HMUsmtMissing $c)
+        if (-not $miss.Count) { $Ctx.UsmtSkipped = $skipped.ToArray(); $Ctx.UsmtChecked = @(); return $c }
+        $why = "$((@($miss | Select-Object -First 5)) -join ', ')$(if ($miss.Count -gt 5) { ' ...' })"
+        $skipped.Add("USMT-Ordner unvollstaendig, uebersprungen: $c - es fehlt: $why")
+        $checked.Add("$c (unvollstaendig, es fehlt: $why)")
+    }
+    $Ctx.UsmtSkipped = $skipped.ToArray()
+    $Ctx.UsmtChecked = $checked.ToArray()
     return $null
+}
+# Zusatz fuer die Meldung "USMT nicht gefunden": welche Orte geprueft wurden und was dort fehlt (nach Find-HMUsmt; leer, wenn nichts bekannt)
+function Get-HMUsmtNotFoundText([hashtable]$Ctx) {
+    $ck = @(@($Ctx.UsmtChecked) | Where-Object { $_ })
+    if (-not $ck.Count) { return '' }
+    return "Geprueft: $($ck -join '; ')"
+}
+
+# Ist ein USMT-Ordner vollstaendig? Rueckgabe: Namen der fehlenden Teile (leer = vollstaendig).
+# Pflicht (gilt fuer amd64 und arm64, gewaehlt nach dem beobachteten Fehler: LoadState Code 26 mit einer gekuerzten Kopie ohne SF*.DAT
+# und ohne Teile von ReplacementManifests): scanstate.exe, loadstate.exe, migcore.dll, mindestens eine SF*.DAT, ReplacementManifests* nicht leer.
+# Bewusst keine feste Namensliste der SF*.DAT: welche es je Architektur gibt, ist nicht belegt (kein ADK-Ordner zum Vergleich vorhanden).
+$script:HMUsmtRequiredFiles = @('scanstate.exe', 'loadstate.exe', 'migcore.dll')
+function Get-HMUsmtMissing([string]$Dir) {
+    $m = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $script:HMUsmtRequiredFiles) { if (-not (Test-Path -LiteralPath (Join-Path $Dir $f) -PathType Leaf)) { $m.Add($f) } }
+    if (-not @(Get-ChildItem -LiteralPath $Dir -Filter 'SF*.DAT' -File -ErrorAction SilentlyContinue).Count) { $m.Add('SF*.DAT') }
+    $rm = @(Get-ChildItem -LiteralPath $Dir -Directory -Filter 'ReplacementManifests*' -ErrorAction SilentlyContinue)
+    if (-not $rm.Count -or -not @($rm | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -File -Recurse -ErrorAction SilentlyContinue } | Select-Object -First 1).Count) { $m.Add('ReplacementManifests (fehlt oder leer)') }
+    return $m.ToArray()
 }
 
 # Version von USMT (Produktversion von scanstate.exe bzw. loadstate.exe); '' = nicht lesbar
@@ -2878,13 +3434,14 @@ function Get-HMUsmtXmlArgs([string]$XmlDir) {
 function Backup-HMUsmt {
     param([hashtable]$Ctx, $Job, $Module)
     $usmt = Find-HMUsmt $Ctx
-    if (-not $usmt) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = 'USMT nicht gefunden (Einstellungen > USMT-Pfad oder BIN\USMT\amd64, Windows ADK)'; Bytes = 0; Source = '' } }
+    if (-not $usmt) { $nf = Get-HMUsmtNotFoundText $Ctx; return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = "USMT nicht gefunden (Einstellungen > USMT-Pfad oder BIN\USMT\amd64, Windows ADK)$(if ($nf) { '. ' + $nf })"; Bytes = 0; Source = '' } }
     if (-not $Ctx.Account) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = 'Kontoname des Benutzers unbekannt (SID nicht aufloesbar)'; Bytes = 0; Source = '' } }
     $xmlDir = Join-Path $Ctx.ToolRoot 'Config\USMT'
     $store = Join-Path (Join-Path $Ctx.BackupPath $Module.Id) 'STORE'
     $uver = Get-HMUsmtVersion $usmt 'scanstate.exe'
     if ($Ctx.Manifest) { $Ctx.Manifest.UsmtVersion = $uver }
-    Write-HMLog $Job "   USMT: $usmt$(if ($uver) { " (Version $uver)" })" 'Debug'
+    foreach ($sk in @($Ctx.UsmtSkipped)) { if ($sk) { Write-HMLog $Job "   $sk" 'Warning' } }
+    Write-HMLog $Job "   USMT: $usmt$(if ($uver) { " (Version $uver)" })" 'Info'
     $remoteDir = $null
     # vorhandenes USMT.MIG eines frueheren Laufs merken (wird nicht geloescht) - als Ergebnis zaehlt nur ein neu geschriebenes
     $old = Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -2927,7 +3484,7 @@ function Backup-HMUsmt {
     $mig = Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     $newInfo = if ($mig) { [pscustomobject]@{ Path = $mig.FullName; Length = [long]$mig.Length; WriteUtc = $mig.LastWriteTimeUtc } } else { $null }
     $fresh = Test-HMUsmtMigFresh -Old $oldInfo -New $newInfo -Remote ([bool]$Ctx.IsRemote) -RemoteMig $remoteMig -CopyBack $copyBack
-    $why = Get-HMUsmtCodeText $code $uver
+    $why = Get-HMUsmtCodeText $code $uver $usmt
     if ($fresh.Fresh -and $code -eq 0) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'OK'; Msg = "ScanState OK, $(Format-HMSize $mig.Length)"; Bytes = $mig.Length; Source = $usmt } }
     if ($fresh.Fresh) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'Warning'; Msg = "ScanState Code $code$why (Details: $store\scanstate.log)"; Bytes = $mig.Length; Source = $usmt } }
     # liegt ein MIG vor, das weder neu noch der unveraenderte alte Stand ist (z. B. halbe Rueckkopie vom Ziel-PC): nicht verwendbar -> Fehler
@@ -2970,6 +3527,10 @@ function Test-HMUsmtMigFresh {
 # ----------------------------------------------------------------------------
 function Start-HMBackup {
     param([hashtable]$Ctx, $Job)
+    # Ziel leer (z.B. fehlendes Laufwerk, Join-Path lieferte nichts): sofort abbrechen, bevor irgendetwas anderes laeuft
+    if (-not "$($Ctx.BackupPath)".Trim()) {
+        throw 'Backup nicht gestartet: Das Backup-Ziel ist leer (kein Ordner). Meist fehlt das Laufwerk des Backup-Ordners - bitte einen Backup-Ordner waehlen (Knopf ... neben dem Backup-Ordner).'
+    }
     $start = Get-Date
     $Ctx.PlanBytes = $null
     $Ctx.IsRemote = -not (Test-HMIsLocal $Ctx.Computer)
@@ -4384,6 +4945,119 @@ function Add-HMLinkSkipped([hashtable]$Ctx, [string]$Name) {
 function Find-HMUnsafeLinks([hashtable]$Ctx, [string]$DstLocal, [string]$RootLocal, [string[]]$RelDirs = $null) {
     try { return @(Invoke-HMTarget $Ctx $script:HMUnsafeLinkScript @($DstLocal, $RootLocal, 50, $RelDirs)) } catch { return @([pscustomobject]@{ Path = $DstLocal; Target = '?'; Dir = $true; Error = "$($_.Exception.Message)" }) }
 }
+# Baum ohne Verknuepfungen aufzaehlen (nie in einen Reparse-Punkt hinein): Files (Info, Rel = relativer Pfad), Dirs (voller Pfad, ohne $Root),
+# Links (Reparse-Punkte, Dateien wie Ordner, nicht betreten). -SkipDirNames: Ordner mit diesem Namen werden auf jeder Ebene weder betreten noch aufgelistet.
+# -NoRecurse: nur die Ebene von $Root. Fehler beim Lesen werden NICHT verschluckt (der Aufrufer behandelt sie als gescheitert).
+function Get-HMPlainTree {
+    param([string]$Root, [switch]$NoRecurse, [string[]]$SkipDirNames = @())
+    $reparse = [int][System.IO.FileAttributes]::ReparsePoint
+    $files = New-Object System.Collections.Generic.List[object]
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $links = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $stack.Push([pscustomobject]@{ P = $Root; R = '' })
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        foreach ($i in @((New-Object System.IO.DirectoryInfo($cur.P)).GetFileSystemInfos())) {
+            if ((([int]$i.Attributes) -band $reparse) -ne 0) { $links.Add($i.FullName); continue }
+            $rel = $(if ($cur.R) { "$($cur.R)\$($i.Name)" } else { $i.Name })
+            if ($i -is [System.IO.DirectoryInfo]) {
+                if ($SkipDirNames -contains $i.Name) { continue }
+                $dirs.Add($i.FullName)
+                if (-not $NoRecurse) { $stack.Push([pscustomobject]@{ P = $i.FullName; R = $rel }) }
+            } else { $files.Add([pscustomobject]@{ Info = $i; Rel = $rel }) }
+        }
+    }
+    return [pscustomobject]@{ Files = $files.ToArray(); Dirs = $dirs.ToArray(); Links = $links.ToArray() }
+}
+# Ordner aus HUMig-vorher loeschen, ohne einem Reparse-Punkt zu folgen: Staende mit Unterordnern werden ganz entfernt (Dateien, dann Ordner
+# von unten nach oben, nie rekursiv). Ist der Ordner selbst oder etwas darin ein Reparse-Punkt, bleibt der ganze Stand unangetastet liegen.
+# Rueckgabe: geloescht ja/nein
+function Remove-HMBeforeDir {
+    param([string]$Path)
+    try {
+        $reparse = [System.IO.FileAttributes]::ReparsePoint
+        $it = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (($it.Attributes -band $reparse) -or -not $it.PSIsContainer) { return $false }
+        $t = Get-HMPlainTree -Root $Path
+        if (@($t.Links).Count) { return $false }
+        foreach ($f in @($t.Files)) {
+            if ($f.Info.IsReadOnly) { $f.Info.IsReadOnly = $false }
+            [System.IO.File]::Delete($f.Info.FullName)
+        }
+        foreach ($d in @($t.Dirs | Sort-Object -Property Length -Descending)) { [System.IO.Directory]::Delete($d) }
+        [System.IO.Directory]::Delete($Path)
+        return $true
+    } catch { return $false }
+}
+# Vorhandene Zieldateien eines Eintrags mit IgnoreKeepNewer vor dem Ersetzen sichern: je Restore-Lauf ein eigener Unterordner
+# HUMig-vorher\<yyyyMMdd-HHmmss> im selben Verzeichnis, die $Keep neuesten bleiben (nur dort wird aufgeraeumt, nie ueber einen Reparse-Punkt).
+# Gesichert werden die Dateien des Ordners samt Unterordnern (Files = Dateimuster des Eintrags, leer = alle Dateien; -NoRecurse = nur die
+# Ebene des Ordners, wie ein Restore ohne Unterordner). Verknuepfungen (Attribut ReparsePoint, Dateien wie Ordner) werden weder betreten noch
+# kopiert; ein Ordner HUMig-vorher wird auf keiner Ebene mitgesichert.
+# Atomar: erst in <Zeit>.tmp, nach Erfolg umbenannt; ein halber Hilfsordner wird geloescht. Ein alter flacher Stand (Dateien direkt in
+# HUMig-vorher aus einem Teststand) bleibt unangetastet. Fehler stoppen den Restore nicht, der Aufrufer ueberschreibt dann aber nichts.
+# Rueckgabe: Saved (Anzahl), Dir (neuer Unterordner), Removed (aelter als $Keep geloescht), Error
+function Save-HMShellStateBefore {
+    param([string]$Dst, [string[]]$Files = @(), [int]$Keep = 3, [switch]$NoRecurse)
+    $bdir = Join-Path $Dst 'HUMig-vorher'
+    $res = [pscustomobject]@{ Saved = 0; Dir = $bdir; Removed = 0; Error = '' }
+    $tmp = $null
+    $reparse = [System.IO.FileAttributes]::ReparsePoint
+    try {
+        if (-not (Test-Path -LiteralPath $Dst -PathType Container)) { return $res }
+        $tree = Get-HMPlainTree -Root $Dst -NoRecurse:$NoRecurse -SkipDirNames @('HUMig-vorher')
+        $pats = @($Files | Where-Object { "$_" })
+        $all = @($tree.Files | Where-Object { $n = $_.Info.Name; (-not $pats.Count) -or (@($pats | Where-Object { $n -like $_ }).Count -gt 0) })
+        if ($all.Count -eq 0) { return $res }
+        if (Test-Path -LiteralPath $bdir) {
+            if ((Get-Item -LiteralPath $bdir -Force).Attributes -band $reparse) { throw 'HUMig-vorher ist eine Verknuepfung' }
+        }
+        # Name: aktuelle Zeit, bei Gleichheit oder rueckwaerts gelaufener Uhr mit hochgezaehltem Suffix - der neue Stand sortiert immer ueber allen vorhandenen
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss'); $idx = 1
+        if (Test-Path -LiteralPath $bdir -PathType Container) {
+            foreach ($en in @(Get-ChildItem -LiteralPath $bdir -Directory -Force -ErrorAction Stop | ForEach-Object { $_.Name -replace '\.tmp$', '' } | Where-Object { $_ -match '^\d{8}-\d{6}(-\d+)?$' })) {
+                $es = $en.Substring(0, 15); $ei = $(if ($en.Length -gt 16) { [int]$en.Substring(16) } else { 1 })
+                $cmp = [string]::CompareOrdinal($es, $stamp)
+                if ($cmp -gt 0 -or ($cmp -eq 0 -and $ei -ge $idx)) { $stamp = $es; $idx = $ei + 1 }
+            }
+        }
+        $name = $(if ($idx -le 1) { $stamp } else { "$stamp-$idx" })
+        $tmp = Join-Path $bdir "$name.tmp"
+        New-Item -ItemType Directory -Path $tmp -Force -ErrorAction Stop | Out-Null
+        foreach ($f in $all) {
+            $to = Join-Path $tmp $f.Rel
+            $tp = Split-Path -Parent $to
+            if (-not (Test-Path -LiteralPath $tp -PathType Container)) { New-Item -ItemType Directory -Path $tp -Force -ErrorAction Stop | Out-Null }
+            Copy-Item -LiteralPath $f.Info.FullName -Destination $to -ErrorAction Stop
+            $res.Saved++
+        }
+        Rename-Item -LiteralPath $tmp -NewName $name -ErrorAction Stop
+        $tmp = $null
+        $res.Dir = Join-Path $bdir $name
+    } catch {
+        $res.Error = "$($_.Exception.Message)"; $res.Saved = 0
+        # nur aufraeumen, wenn HUMig-vorher selbst kein Reparse-Punkt ist (sonst wuerde durch die Verknuepfung hindurch geloescht)
+        $bi = $null; try { $bi = Get-Item -LiteralPath $bdir -Force -ErrorAction Stop } catch { $bi = $null }
+        if ($bi -and -not ($bi.Attributes -band $reparse)) {
+            if ($tmp) { [void](Remove-HMBeforeDir $tmp) }
+            try { if ((Test-Path -LiteralPath $bdir -PathType Container) -and -not (Get-ChildItem -LiteralPath $bdir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $bdir -Force } } catch { }
+        }
+        return $res
+    }
+    # Aufraeumen: nur fertige Staende (Zeitname) und liegengebliebene Hilfsordner; die $Keep neuesten Staende bleiben. Fehler hier aendern das Ergebnis nicht.
+    # HUMig-vorher wird vorher erneut geprueft: ist es inzwischen ein Reparse-Punkt, wird nichts geloescht.
+    try {
+        $bi2 = Get-Item -LiteralPath $bdir -Force -ErrorAction Stop
+        if ($bi2.Attributes -band $reparse) { return $res }
+        $dirs = @(Get-ChildItem -LiteralPath $bdir -Directory -Force -ErrorAction Stop | Where-Object { -not ($_.Attributes -band $reparse) })
+        $done = @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?$' } |
+            Sort-Object -Descending -Property @{ Expression = { $_.Name.Substring(0, 15) } }, @{ Expression = { if ($_.Name.Length -gt 16) { [int]$_.Name.Substring(16) } else { 1 } } })
+        foreach ($d in @($done | Select-Object -Skip ([Math]::Max(1, $Keep)))) { if (Remove-HMBeforeDir $d.FullName) { $res.Removed++ } }
+        foreach ($d in @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?\.tmp$' })) { [void](Remove-HMBeforeDir $d.FullName) }
+    } catch { }
+    return $res
+}
 function Restore-HMFolderItem {
     param([hashtable]$Ctx, $Job, $Module, $Item, [hashtable]$TEnv, [string]$SourceOverride, [string]$DestOverride)
     $src = if ($SourceOverride) { $SourceOverride } else { Get-HMRestoreSource $Ctx $Module $Item }
@@ -4434,7 +5108,23 @@ function Restore-HMFolderItem {
         }
         if ($links.Count) { Add-HMLinkSkipped $Ctx "$($Item.Name)"; $linkNote = " | ACHTUNG: $($links.Count) Verknuepfung(en) im Ziel ausgelassen (z.B. $($links[0].Path) -> $($links[0].Target)) - pruefen" }
     }
-    $rc = Invoke-HMRobocopy -Job $Job -Source $src -Dest $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -ExcludeOlder:([bool]$Ctx.Options.KeepNewer) -Threads $Ctx.Threads -LogFile $Ctx.RoboLog
+    # Eintrag mit IgnoreKeepNewer (Config\modules.default.json): Windows legt diese Zustandsdateien am Ziel beim ersten Start selbst an und sie sind
+    # dann neuer (z.B. Schnellzugriff) - "Neuere am Ziel behalten" gilt hier nicht. Die vorhandene Zieldatei wird vorher einmal gesichert.
+    $keepNewer = [bool]$Ctx.Options.KeepNewer
+    $shellNote = ''; $shellWarn = $false
+    if ($Item.PSObject.Properties['IgnoreKeepNewer'] -and [bool]$Item.IgnoreKeepNewer) {
+        $keepNewer = $false
+        $sv = Save-HMShellStateBefore -Dst $dst -Files $files -NoRecurse:$noRec
+        if ($sv.Error) {
+            # Sicherung gescheitert: der Eintrag wird ganz ausgelassen (kein Robocopy-Lauf), damit nichts ohne Sicherung ersetzt wird
+            $skipMsg = "$($Item.Name): nicht zurueckgespielt, weil die Sicherung der vorhandenen Dateien in $dstLocal scheiterte ($($sv.Error)) - nichts ueberschrieben, die Daten liegen im Backup: $src"
+            Write-HMLog $Job "   $skipMsg" 'Warning'
+            return [pscustomobject]@{ Name = $Item.Name; Status = 'Warning'; Msg = $skipMsg }
+        }
+        elseif ($sv.Saved -gt 0) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt, alte gesichert ($($sv.Saved) in $($sv.Dir), die 3 neuesten Staende bleiben)" }
+        if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" 'Info' }
+    }
+    $rc = Invoke-HMRobocopy -Job $Job -Source $src -Dest $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -ExcludeOlder:$keepNewer -Threads $Ctx.Threads -LogFile $Ctx.RoboLog
     # Nachpruefung: waehrend des Kopierens im Ziel angelegte Verknuepfung? (Robocopy /XJ wirkt nur auf die Quelle)
     if ($null -ne $links) {
         $known = @($links | ForEach-Object { "$($_.Path)" })
@@ -4445,7 +5135,9 @@ function Restore-HMFolderItem {
     if ($null -ne $Ctx.RestoredUserDirs -and $Ctx.ProfilePath -and "$dstLocal".StartsWith("$($Ctx.ProfilePath)".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$Ctx.RestoredUserDirs.Add("$dstLocal") }
     $st = switch ($rc.Level) { 'OK' { 'OK' } 'Warning' { 'Warning' } 'Cancel' { 'Cancel' } default { 'Error' } }
     $msg = "{0} Dateien, {1} -> {2}" -f $rc.FilesTotal, (Format-HMSize $rc.BytesTotal), $dstLocal
-    if ($Ctx.Options.KeepNewer -and $rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) kopiert, neuere/gleiche am Ziel behalten)" }
+    if ($keepNewer -and $rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) kopiert, neuere/gleiche am Ziel behalten)" }
+    if ($shellNote) { $msg += $shellNote }
+    if ($shellWarn -and $st -eq 'OK') { $st = 'Warning' }
     if ($rc.FilesFailed -gt 0) { $msg += ", $($rc.FilesFailed) FEHLGESCHLAGEN (Datei geoeffnet? siehe Robocopy-Log)"; if ($st -ne 'Cancel') { $st = 'Error' } }
     if ($linkNote) { $msg += $linkNote; if ($st -eq 'OK') { $st = 'Warning' } }
     foreach ($s in $syncs) {
@@ -4595,8 +5287,13 @@ function Restore-HMBuiltin {
             $lines = @(Get-HMDesktopIconLines $dir)
             if (-not $lines.Count) { return (& $res 'Skip' 'keine Symbolpositionen im Backup') }
             $Ctx.DesktopIconLines = $lines
+            $meta = Get-HMDesktopIconMeta $dir
+            $Ctx.DesktopIconMeta = if ($meta) { ($meta | ConvertTo-Json -Compress) } else { '' }
             $Ctx.LogonDependents = @($Ctx.LogonDependents) + @("$($Module.Id)")
-            return (& $res 'OK' "$($lines.Count) Symbolpositionen werden nach dem Explorer-Neustart gesetzt")
+            # Vergleich mit dem Ziel erst in der Benutzersitzung moeglich (Bildschirm des Benutzers): Ergebnis steht im Erstanmelde-Protokoll,
+            # der Restore-Bericht ist dann schon geschrieben
+            $from = if ($meta) { " (Positionen vom Quell-PC: $(Format-HMDesktopMeta $meta); Ergebnis und Abweichung zum Ziel: Erstanmelde-Protokoll HUMig_FirstLogon.log des Benutzers)" } else { ' (altes Backup ohne Rahmendaten: kein Vergleich der Bildschirmgroesse; Ergebnis: Erstanmelde-Protokoll HUMig_FirstLogon.log)' }
+            return (& $res 'OK' "$($lines.Count) Symbolpositionen werden nach dem Explorer-Neustart gesetzt$from")
         }
 
         'ExtraFolders' {
@@ -4852,7 +5549,7 @@ function Restore-HMUsmt {
     param([hashtable]$Ctx, $Job)
     $mk = { param($st, $msg) [pscustomobject]@{ Status = $st; Msg = $msg } }
     $usmt = Find-HMUsmt $Ctx
-    if (-not $usmt) { return (& $mk 'Error' 'USMT nicht gefunden - Windows-Einstellungen nicht uebernommen (Einstellungen > USMT-Pfad oder Werkzeuge > USMT einrichten, dann Restore nur mit diesem Modul wiederholen)') }
+    if (-not $usmt) { $nf = Get-HMUsmtNotFoundText $Ctx; return (& $mk 'Error' ("USMT nicht gefunden$(if ($nf) { '. ' + $nf }) - Windows-Einstellungen nicht uebernommen (Einstellungen > USMT-Pfad oder Werkzeuge > USMT einrichten, dann Restore nur mit diesem Modul wiederholen)")) }
     $store = if ($Ctx.Backup.Legacy) { $Ctx.Backup.Path } else { Join-Path (Join-Path $Ctx.Backup.Path 'Usmt') 'STORE' }
     if (-not (Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) { return (& $mk 'Error' "Kein USMT.MIG im Backup ($store) - Windows-Einstellungen nicht uebernommen") }
     $srcAcct = if ($Ctx.Backup.Account) { $Ctx.Backup.Account } else { $null }
@@ -4871,7 +5568,13 @@ function Restore-HMUsmt {
         }
         $exeDir = Join-Path $rl 'BIN'; $xDir = Join-Path $rl 'XML'; $sDir = Join-Path $rl 'STORE'
     } else { $exeDir = $usmt; $xDir = $xmlDir; $sDir = $store }
-    $a = @('"' + $sDir + '"') + (Get-HMUsmtXmlArgs $xDir) + @('/c', '/ue:*\*', '/v:5', ('/l:"' + (Join-Path $env:TEMP 'HUMig_loadstate.log') + '"'))
+    # Protokoll: lokal im Temp-Ordner des Kontos, unter dem HUMig laeuft (voll aufgeloest, nicht %TEMP%); am Ziel-PC im Arbeitsordner (wird geholt, bevor er geloescht wird)
+    $lsLog = if ($Ctx.IsRemote) { Join-Path $rl 'LoadState.log' } else { Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) 'HUMig_loadstate.log' }
+    $lsRead = if ($Ctx.IsRemote) { Join-Path $rr 'LoadState.log' } else { $lsLog }
+    foreach ($sk in @($Ctx.UsmtSkipped)) { if ($sk) { Write-HMLog $Job "   $sk" 'Warning' } }
+    $lsVer = "$($Ctx.UsmtVersion)"
+    Write-HMLog $Job "   USMT: $usmt$(if ($lsVer) { " (Version $lsVer)" })" 'Info'
+    $a = @('"' + $sDir + '"') + (Get-HMUsmtXmlArgs $xDir) + @('/c', '/ue:*\*', '/v:5', ('/l:"' + $lsLog + '"'))
     if ($srcAcct -and $Ctx.Account -and ($srcAcct -ne $Ctx.Account)) { $a += ('/mu:"' + $srcAcct + ':' + $Ctx.Account + '"'); $a += ('/ui:"' + $srcAcct + '"') }
     else { $a += ('/ui:"' + $(if ($Ctx.Account) { $Ctx.Account } else { $srcAcct }) + '"') }
     Write-HMLog $Job 'Windows-Einstellungen (USMT LoadState) ...' 'Info'
@@ -4879,16 +5582,68 @@ function Restore-HMUsmt {
         param($exe, $argString)
         (Start-Process -FilePath (Join-Path $exe 'loadstate.exe') -ArgumentList $argString -WorkingDirectory $exe -WindowStyle Hidden -Wait -PassThru).ExitCode
     } @($exeDir, ($a -join ' '))
+    # Bei Code ungleich 0: Fehlerzeilen aus dem Protokoll in Konsole und Restore-Log, Protokoll neben das Restore-Log kopieren (ein spaeterer Lauf ueberschreibt das Original)
+    $excerpt = @(); $copy = ''
+    $n0 = 0
+    $failed = -not ([int]::TryParse("$(@($code)[-1])".Trim(), [ref]$n0) -and $n0 -eq 0)
+    if ($failed) {
+        try {
+            $excerpt = @(Get-HMLoadStateLogExcerpt $lsRead $n0)
+            if (Test-Path -LiteralPath $lsRead) {
+                $copy = Join-Path "$($Ctx.Backup.Path)" (Get-HMLoadStateLogName $Job $Ctx)
+                Copy-Item -LiteralPath $lsRead -Destination $copy -Force -ErrorAction Stop
+            }
+        } catch { $copy = ''; Write-HMLog $Job "   LoadState-Protokoll nicht kopierbar: $($_.Exception.Message)" 'Debug' }
+        if ($excerpt.Count) {
+            Write-HMLog $Job "   LoadState-Protokoll, letzte Zeilen mit $(if ($n0 -eq 3) { 'Warning/Error' } else { 'Error/Fatal' }):" 'Warning'
+            foreach ($l in $excerpt) { Write-HMLog $Job "     $l" 'Warning' }
+        }
+    }
     if ($Ctx.IsRemote) { Remove-Item -LiteralPath $rr -Recurse -Force -ErrorAction SilentlyContinue }
-    return (ConvertFrom-HMLoadStateCode $code)
+    $res = ConvertFrom-HMLoadStateCode $code -UsmtDir $usmt -LogPath $(if ($Ctx.IsRemote) { '' } else { $lsLog }) -LogCopy $copy
+    $res | Add-Member -NotePropertyName LogExcerpt -NotePropertyValue @($excerpt) -Force
+    return $res
+}
+# Name der Protokollkopie im Backup-Ordner: wie das Restore-Log (Restore_<PC>_<Zeit>.log), mit _LoadState vor der Endung
+function Get-HMLoadStateLogName($Job, $Ctx) {
+    $lf = if ($Job) { "$($Job.LogFile)" } else { '' }
+    if ($lf) { return ([System.IO.Path]::GetFileNameWithoutExtension($lf) + '_LoadState.log') }
+    return ('Restore_LoadState_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+}
+# Textdatei lesen mit Erkennung der Kodierung (BOM; ohne BOM mit NUL-Bytes = UTF-16 LE, sonst ANSI). Grenze 64 MB, darueber ''.
+function Read-HMTextAuto([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    if ((Get-Item -LiteralPath $Path).Length -gt 64MB) { return '' }
+    $b = [System.IO.File]::ReadAllBytes($Path)
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [System.Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return [System.Text.Encoding]::BigEndianUnicode.GetString($b, 2, $b.Length - 2) }
+    if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { return [System.Text.Encoding]::UTF8.GetString($b, 3, $b.Length - 3) }
+    if ($b.Length -ge 4 -and $b[1] -eq 0 -and $b[3] -eq 0) { return [System.Text.Encoding]::Unicode.GetString($b) }
+    return [System.Text.Encoding]::Default.GetString($b)
+}
+# Letzte (bis zu 8) Zeilen mit Error/Fatal (bei Code 3: Warning/Error) aus einem USMT-Protokoll, ohne Zeitstempel, auf 220 Zeichen gekuerzt
+function Get-HMLoadStateLogExcerpt([string]$Path, [int]$Code = 0, [int]$Max = 8) {
+    $txt = Read-HMTextAuto $Path
+    if (-not $txt) { return @() }
+    $rx = if ($Code -eq 3) { '(?i)warning|error' } else { '(?i)error|fatal' }
+    $hits = @(foreach ($l in ($txt -split "`r?`n")) {
+        if ($l -match $rx) {
+            $t = ($l -replace '^\s*\d{4}[-/.]\d{2}[-/.]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?,?\s*', '' -replace '\s+', ' ').Trim()
+            if ($t.Length -gt 220) { $t = $t.Substring(0, 217) + '...' }
+            if ($t) { $t }
+        }
+    })
+    return @($hits | Select-Object -Last $Max)
 }
 # LoadState-Exitcode -> Ergebnis: 0 = OK, 3 = Warnung (Teil uebersprungen, Rest uebernommen), sonst Fehler (mit Erklaerung)
-function ConvertFrom-HMLoadStateCode($Code) {
+# LogPath = voll aufgeloester Pfad des Protokolls (leer = unbekannt/am Ziel-PC geloescht), LogCopy = Kopie im Backup-Ordner
+function ConvertFrom-HMLoadStateCode($Code, [string]$UsmtDir = '', [string]$LogPath = '', [string]$LogCopy = '') {
     $n = 0
-    if (-not [int]::TryParse("$(@($Code)[-1])".Trim(), [ref]$n)) { return [pscustomobject]@{ Status = 'Error'; Msg = "LoadState lieferte keinen Exitcode ('$Code') - Log am Ziel-PC pruefen: %TEMP%\HUMig_loadstate.log" } }
+    $logTxt = if ($LogPath -or $LogCopy) { "Protokoll: $(if ($LogPath) { $LogPath } else { 'am Ziel-PC nicht mehr vorhanden' })$(if ($LogCopy) { "; Kopie: $LogCopy" })" } else { 'Log am Ziel-PC: %TEMP%\HUMig_loadstate.log' }
+    if (-not [int]::TryParse("$(@($Code)[-1])".Trim(), [ref]$n)) { return [pscustomobject]@{ Status = 'Error'; Msg = "LoadState lieferte keinen Exitcode ('$Code') - $logTxt" } }
     if ($n -eq 0) { return [pscustomobject]@{ Status = 'OK'; Msg = 'LoadState OK' } }
     $st = if ($n -eq 3) { 'Warning' } else { 'Error' }
-    return [pscustomobject]@{ Status = $st; Msg = "LoadState Code $n$(Get-HMUsmtCodeText $n '') (Log am Ziel-PC: %TEMP%\HUMig_loadstate.log)" }
+    return [pscustomobject]@{ Status = $st; Msg = "LoadState Code $n$(Get-HMUsmtCodeText $n '' $UsmtDir) ($logTxt)" }
 }
 
 function Invoke-HMPostRestore {
@@ -5231,7 +5986,7 @@ function Start-HMRestore {
             Add-HMLogonAction $Ctx "# Explorer neu starten, damit Taskleiste/Symbole uebernommen werden`r`nStart-Sleep -Seconds 5; Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue"
         }
         if (@($Ctx.DesktopIconLines).Count) {
-            Add-HMLogonAction $Ctx ("# Desktop-Symbolpositionen setzen (wartet, bis der Desktop wieder da ist)`r`nStart-Sleep -Seconds 4; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }`r`n" + (Get-HMDesktopIconsCode 'Load' '' '' $Ctx.DesktopIconLines))
+            Add-HMLogonAction $Ctx ("# Desktop-Symbolpositionen setzen (wartet, bis der Desktop wieder da ist)`r`nStart-Sleep -Seconds 4; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }`r`n" + (Get-HMDesktopIconsLogonCode $Ctx.DesktopIconLines "$($Ctx.DesktopIconMeta)"))
         }
         # Besitzer der wiederhergestellten Profil-Ordner = Zielbenutzer (auch nach Abbruch fuer das bereits Kopierte)
         try { Repair-HMRestoredOwner $Ctx $Job $tenv } catch { Write-HMLog $Job "Besitzer/Rechte: $($_.Exception.Message)" 'Warning' }

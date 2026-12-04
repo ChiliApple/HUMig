@@ -182,6 +182,7 @@ function New-HMBackupSchedule {
         $mods = @($mods | Where-Object { Test-HMModuleUserOk $_ })
         if (-not $mods.Count) { Out-Console 'Zeitplan: keine Module, die ohne Administratorrechte sicherbar sind.' 'Warning'; return }
     }
+    if ($script:HMBackupRootPending) { Out-Console 'Zeitplan: Der Backup-Ordner ist noch nicht entschieden (HUMig wurde kopiert) - bitte zuerst die Frage zum Backup-Ordner beantworten (HUMig neu starten) oder einen Backup-Ordner waehlen.' 'Error'; return }
     $tg = ConvertTo-HMBsTarget (Get-BackupRoot)
     if ($tg -is [string]) { Out-Console "Zeitplan: $tg" 'Error'; return }
     if ($tg.Type -eq 'Drive' -and $tg.Letter -eq $env:SystemDrive.Substring(0, 1).ToUpper()) {

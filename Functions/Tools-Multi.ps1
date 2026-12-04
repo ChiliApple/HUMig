@@ -481,7 +481,8 @@ function Start-HMAutopilotMulti([string[]]$Hosts) {
         }
         if ($lines.Count -le 1) { return }
         try {
-            $dir = Join-Path (Get-BackupRoot) 'Autopilot'
+            $blk = Get-HMBackupRootBlock -Create; if ($blk) { throw $blk }
+            $dir = [System.IO.Path]::Combine((Get-BackupRoot), 'Autopilot')
             if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
             $file = Join-Path $dir ("AutopilotHWID_{0}PCs_{1}.csv" -f ($lines.Count - 1), (Get-Date -Format 'yyyyMMdd_HHmm'))
             [System.IO.File]::WriteAllLines($file, $lines.ToArray(), (New-Object System.Text.UTF8Encoding $false))

@@ -75,6 +75,27 @@ function Update-HMExtraTargetsUi {
         $ui.lblExtraTargets.Foreground = Get-ConsoleBrush $(if ($sh) { '#FF89B4FA' } else { '#FF6C7086' })
     } catch { }
 }
+# Alle/Keine im Reiter Restore: haekt nur die Module an bzw. ab, die gerade waehlbar sind (Zeile sichtbar und Haken nicht gesperrt),
+# also nicht die ausgeblendeten, nicht die im Backup fehlenden. Module "mit Fehlern gesichert" sind waehlbar und werden mitgeschaltet.
+# Optionen und Nacharbeiten (Neuere behalten usw.) sind keine Module und stehen nicht in $Store.
+# $AfterChange (optional) laeuft genau einmal am Ende, nicht je Haken. Rueckgabe: Zahl der geaenderten Haken.
+function Set-HMModuleChecks([hashtable]$Store, [bool]$Checked, [scriptblock]$AfterChange = $null) {
+    $n = 0
+    foreach ($k in @($Store.Keys)) {
+        $c = $Store[$k]
+        if (-not $c -or -not $c.IsEnabled) { continue }
+        $row = $c.Parent
+        if ($row -is [System.Windows.UIElement] -and "$($row.Visibility)" -ne 'Visible') { continue }
+        if ($c.IsChecked -ne $Checked) { $c.IsChecked = $Checked; $n++ }
+    }
+    if ($AfterChange) { & $AfterChange }
+    return $n
+}
+# Alle/Keine im Restore sind nur bedienbar, wenn genau ein Backup markiert ist (nur dann gelten die Module)
+function Update-HMRestoreSelButtons {
+    $on = (@($ui.dgBackups.SelectedItems).Count -eq 1)
+    foreach ($bn in 'btnRestoreAllOn', 'btnRestoreAllOff') { if ($ui[$bn]) { $ui[$bn].IsEnabled = $on } }
+}
 # Laufwerk am Ziel-PC vorhanden? (lokal direkt, sonst ueber die Admin-Freigabe) - $null = nicht pruefbar
 function Test-HMTargetDrive([string]$Computer, [string]$Letter, [hashtable]$Cache) {
     $l = "$Letter".ToUpper()
@@ -601,6 +622,7 @@ function Format-HMBackupStatus($b) {
 }
 function Start-HMRetentionCleanup {
     if ($script:MultiDelBusy) { Out-Console 'Waehrend Backups geloescht werden, nicht moeglich - bitte nach Abschluss.' 'Warning'; return }
+    $blk = Get-HMBackupRootBlock; if ($blk) { Out-Console $blk 'Warning'; return }
     Update-BackupList
     $days = [int]$script:Settings.RetentionDays
     $keep = [int]$script:Settings.RetentionKeepPerUser
@@ -625,6 +647,11 @@ function Remove-HMBackupFolders($Win, [string]$Root, [string[]]$Names) {
     }
     $Names = @($Names | Where-Object { $_ -and $_ -notmatch '[\\/]' -and $_ -ne '..' })
     if (-not $Names.Count) { return }
+    # Rueckfrage nach dem Kopieren von HUMig offen: nichts loeschen
+    if ($script:HMBackupRootPending) {
+        [void](Show-HMDialogBox -Owner $Win -Text "Der Backup-Ordner ist noch nicht entschieden (HUMig wurde kopiert).`n`nEs wurde nichts geloescht." -Title 'Backups loeschen' -Mode 'OK' -Icon 'Warning')
+        return
+    }
     # Fenster ist nicht modal: inzwischen kann der Backup-Ordner gewechselt worden sein (Liste und Namen gehoeren zum alten)
     if ("$(Get-BackupRoot)".TrimEnd('\') -ne "$Root".TrimEnd('\')) {
         [void](Show-HMDialogBox -Owner $Win -Text "Der Backup-Ordner wurde gewechselt, seit dieses Fenster offen ist.`n`nBitte 'Alte loeschen' neu oeffnen." -Title 'Backups loeschen' -Mode 'OK' -Icon 'Information')
@@ -669,7 +696,7 @@ function Remove-HMBackupFolders($Win, [string]$Root, [string[]]$Names) {
 # ----------------------------------------------------------------------------
 function Update-HMBackupOverview([switch]$Open, [switch]$Quiet) {
     $root = Get-BackupRoot
-    if (-not (Test-Path -LiteralPath $root)) { return }
+    if ($script:HMBackupRootPending -or -not (Test-Path -LiteralPath $root)) { return }
     try {
         $list = @(Get-HMBackupList -Root $root -Modules $script:Modules)
         $enc = { param($s) [System.Net.WebUtility]::HtmlEncode("$s") }
