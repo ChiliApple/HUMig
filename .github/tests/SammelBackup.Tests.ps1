@@ -117,16 +117,61 @@ Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
     }
 }
 
-Describe 'Enter-HMModule: KillWindowless nur bei "Schliessen" ohne Force und nicht fuer Outlook' {
+Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeichen, ohne Force, nicht fuer Outlook' {
     BeforeEach {
         Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'PowerToys'; Id = 77 }) }
         Mock Close-HMProcs { @() }
         $script:J = @{ Log = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue)); Cancel = $false }
         $script:M = [pscustomobject]@{ Id = 'App_PowerToys'; Name = 'PowerToys'; Group = 'Apps'; CloseProcess = @('PowerToys'); CloseDefault = 'Close'; Items = @() }
     }
-    It 'Entscheidung Close: KillWindowless = true' {
-        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1' } $script:J $script:M @{} 'Backup')
+    It 'Entscheidung Close, Katalog erlaubt es (CloseNoWindow): KillWindowless = true' {
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
         Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true -and $TimeoutSec -eq 20 }
+    }
+    It 'Entscheidung Close ohne Kennzeichen im Katalog: KillWindowless = false' {
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys' })
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false }
+    }
+    It 'ohne Katalog im Ctx wird Config\apps.default.json gelesen: nur PowerToys hat das Kennzeichen' {
+        Test-HMCloseNoWindow @{ ToolRoot = $script:Root } $script:M | Should -BeTrue
+        $names = @((Get-Content -LiteralPath (Join-Path $script:Root 'Config\apps.default.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Apps | Where-Object { $_.CloseNoWindow -eq $true } | ForEach-Object { "$($_.Id)" })
+        $names | Should -Be @('App_PowerToys')
+        Test-HMCloseNoWindow @{ ToolRoot = $script:Root } ([pscustomobject]@{ Id = 'App_Everything'; CloseProcess = @('Everything') }) | Should -BeFalse
+        Test-HMCloseNoWindow @{ } ([pscustomobject]@{ Id = 'Unbekannt' }) | Should -BeFalse
+    }
+    It 'eigener Eintrag in apps.json ohne Kennzeichen ueberschreibt den Standard (spaeter gewinnt)' {
+        $tr = Join-Path $TestDrive 'tr'; New-Item -ItemType Directory -Path (Join-Path $tr 'Config') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $tr 'Config\apps.default.json') -Value '{"Apps":[{"Id":"App_X","CloseNoWindow":true}]}'
+        Test-HMCloseNoWindow @{ ToolRoot = $tr } ([pscustomobject]@{ Id = 'App_X' }) | Should -BeTrue
+        Set-Content -LiteralPath (Join-Path $tr 'Config\apps.json') -Value '{"Apps":[{"Id":"App_X"}]}'
+        Test-HMCloseNoWindow @{ ToolRoot = $tr } ([pscustomobject]@{ Id = 'App_X' }) | Should -BeFalse
+    }
+    It 'Katalog-Editor behaelt CloseNoWindow beim Speichern (Extra), UI-AppEditor.ps1 unveraendert' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\UI-AppEditor.ps1'), [ref]$null, [ref]$null)
+        foreach ($n in 'Get-HMAeList', 'ConvertTo-HMAeItem', 'ConvertTo-HMAeEntry', 'ConvertFrom-HMAeEntry') {
+            $fd = @($ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true))[0]
+            . ([scriptblock]::Create($fd.Extent.Text))
+        }
+        $a = (Get-Content -LiteralPath (Join-Path $script:Root 'Config\apps.default.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Apps | Where-Object { $_.Id -eq 'App_PowerToys' }
+        $back = ConvertFrom-HMAeEntry (ConvertTo-HMAeEntry $a)
+        $back.CloseNoWindow | Should -BeTrue
+    }
+    It 'ohne Kennzeichen: ein Programm ohne Fenster bleibt offen, klare Warnung mit dem Namen der Auswahl, nichts wird beendet' {
+        Mock Close-HMProcs { @(77) }
+        Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $false }) }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @([pscustomobject]@{ Id = 'App_PowerToys' }) } $script:J $script:M @{} 'Backup'
+        $r.Skip | Should -BeTrue
+        @($r.Warn).Count | Should -Be 1
+        $r.Warn[0] | Should -Be "PowerToys laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen."
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $KillWindowless -eq $false }
+    }
+    It 'Programm mit Fenster, das offen bleibt: bisherige Warnung' {
+        Mock Close-HMProcs { @(77) }
+        Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $true }) }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup'
+        $r.Warn[0] | Should -Be 'PowerToys liess sich nicht schliessen - Modul uebersprungen'
     }
     It 'Entscheidung CloseForce: KillWindowless = false, Force wie bisher' {
         [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'CloseForce' }; UserSid = 'S-1-5-21-1' } $script:J $script:M @{} 'Backup')

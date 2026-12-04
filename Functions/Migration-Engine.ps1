@@ -1520,6 +1520,26 @@ $script:HMKillWindowlessScript = {
         catch { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Failed'; Msg = "$($_.Exception.Message)" } }
     }
 }
+# Darf ein Programm ohne Fenster bei "Schliessen" (ohne Force) hart beendet werden? Nur wenn der Katalogeintrag es ausdruecklich erlaubt
+# (Feld CloseNoWindow = true, bisher nur PowerToys). Quelle: Modul-Feld, sonst Katalog im Ctx, sonst Config\apps.default.json + apps.json
+# (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra) beim Speichern.
+function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
+    if ($Module.CloseNoWindow -eq $true) { return $true }
+    $id = $(if ("$($Module.AppId)") { "$($Module.AppId)" } else { "$($Module.Id)" })
+    if (-not $id) { return $false }
+    $cat = @($Ctx.AppCatalog | Where-Object { $_ })
+    if (-not $cat.Count -and $Ctx.ToolRoot) {
+        $all = New-Object System.Collections.Generic.List[object]
+        foreach ($f in @('apps.default.json', 'apps.json')) {
+            $p = Join-Path (Join-Path "$($Ctx.ToolRoot)" 'Config') $f
+            try { if (Test-Path -LiteralPath $p) { foreach ($a in @((Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json).Apps)) { if ($a -and $a.Id) { $all.Add($a) } } } } catch { }
+        }
+        $cat = @($all.ToArray())
+    }
+    $hit = @($cat | Where-Object { "$($_.Id)" -eq $id })
+    if (-not $hit.Count) { return $false }
+    return ($hit[-1].CloseNoWindow -eq $true)
+}
 # KillWindowless: Programme ohne Fenster (Infobereich) koennen keine Speichern-Rueckfrage zeigen und lassen sich nur beenden - nach dem hoeflichen
 # Versuch (ca. 2 s) gezielt beenden und melden. Programme mit Fenster werden ohne Force nie hart beendet. Mit Force gilt das alte Verhalten.
 function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [int]$TimeoutSec = 20, [bool]$KillWindowless = $false) {
@@ -1604,11 +1624,16 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                 { $_ -in @('Close', 'CloseForce') } {
                     Write-HMLog $Job "   $pn wird geschlossen ..." 'Info'
                     # Outlook (RestoreClose) braucht laenger zum sauberen Beenden (PST/OST schliessen) als ein Browser
-                    # 'Close' (ohne Force): Programme ohne Fenster (Infobereich, z.B. PowerToys) werden nach dem hoeflichen Versuch beendet; Outlook (RestoreClose) nie
-                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($dec -eq 'Close' -and $Module.RestoreClose -ne $true))
+                    # 'Close' (ohne Force): ein Programm ohne Fenster (Infobereich) wird nach dem hoeflichen Versuch NUR beendet, wenn sein
+                    # Katalogeintrag es ausdruecklich erlaubt (CloseNoWindow: true, nur PowerToys); Outlook (RestoreClose) nie
+                    $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true)
+                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($plain -and (Test-HMCloseNoWindow $Ctx $Module)))
                     if ($left.Count) {
                         $st.Skip = $true; $st.ProcAction = 'uebersprungen (liess sich nicht schliessen)'
-                        $st.Warn += "$pn liess sich nicht schliessen - Modul uebersprungen"
+                        $noWin = @()
+                        if ($plain) { try { $noWin = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($left | ForEach-Object { [int]$_ })))) } catch { $noWin = @() } }
+                        if ($noWin.Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen." }
+                        else { $st.Warn += "$pn liess sich nicht schliessen - Modul uebersprungen" }
                     } else {
                         $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } else { 'geschlossen' })
                         Write-HMLog $Job "   $pn geschlossen" 'Success'
