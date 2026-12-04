@@ -27,7 +27,8 @@ BeforeAll {
     . ([scriptblock]::Create((Get-PfFnText $script:MainAst @('Get-BackupRoot', 'Merge-Config', 'Read-JsonFile', 'Write-JsonFile', 'Test-HMJsonBroken', 'Write-HMConfigWarning', 'Import-AppConfig', 'Save-LocalSetting',
         'Get-HMAppBackupRoot'))))
     # gibt es erst im neuen Stand (der alte Stand soll fuer die Gegenprobe trotzdem laden)
-    . ([scriptblock]::Create((Get-PfFnText $script:MainAst @('Get-HMBackupRootBlock', 'Test-HMSettingsWritable', 'Set-HMStoredPathValue', 'Invoke-HMPathCopyCheck') -Optional)))
+    . ([scriptblock]::Create((Get-PfFnText $script:MainAst @('Get-HMBackupRootBlock', 'Test-HMSettingsWritable', 'Set-HMStoredPathValue', 'Invoke-HMPathCopyCheck', 'Set-BackupRootSetting', 'Set-SiteSetting') -Optional)))
+    . ([scriptblock]::Create((Get-PfFnText ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\UI-Quality.ps1'), [ref]$null, [ref]$null)) @('Remove-HMBackupFolders') -Optional)))
     . ([scriptblock]::Create((Get-PfFnText $script:MainAst @('Get-HMAppEffectiveBackupRoot') -Optional)))
     . ([scriptblock]::Create((Get-PfFnText $script:TaskAst @('Import-TaskConfig'))))
     function Get-PfHandler([string]$Name) {
@@ -54,8 +55,12 @@ BeforeAll {
         $script:AppRoot = $Dir; $script:ConfigDir = Join-Path $Dir 'Config'
         $script:ConfigErrors = @(); $script:Con = New-Object System.Collections.Generic.List[string]
         $script:PathOverrides = @{}; $script:PathKeptSession = ''; $script:Settings = $null; $script:SettingsBase = $null
+        $script:PathRescan = $true; $script:PathFindings = @(); $script:ActiveSchool = $null
         Import-AppConfig
     }
+    # Stand der Antwort fuer die Rueckfrage (HU-Dialog mit Ja/Nein/Abbrechen): $script:Ans = 'Yes' | 'No' | 'Cancel'
+    function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $Labels) $script:Dlg = @{ Text = $Text; Mode = $Mode; Default = $Default; Labels = $Labels; Title = $Title }; return $script:Ans }
+    function Get-PfSettings($Dir) { return (Get-Content -LiteralPath (Join-Path $Dir 'Config\settings.json') -Raw | ConvertFrom-Json) }
 }
 
 Describe 'Pfade: relativ speichern und lesen' {
@@ -137,16 +142,24 @@ Describe 'Pfade: kopierte Installation erkennen' {
         Get-HMPathCopyFinding $ext $script:B | Should -BeNullOrEmpty
         Get-HMPathCopyFinding '\\server\freigabe\Backups' $script:B | Should -BeNullOrEmpty
     }
-    It 'Laufwerk fehlt und derselbe Restpfad liegt im Programmordner (auch nur gleicher Ordnername): Befund' {
-        New-Item -ItemType Directory -Path (Join-Path $script:B 'Software') -Force | Out-Null
-        $f = Get-HMPathCopyFinding "$($script:ND):\HUMig\BIN\USMT" $script:B
-        $f.Kind | Should -Be 'Drive'; $f.Suggest | Should -Be 'BIN\USMT'
-        # gleicher Ordnername wie der Programmordner, BACKUPS gibt es noch nicht
+    It 'Laufwerk fehlt, Pfad enthaelt den Namen des Programmordners und der Rest dahinter existiert hier: Befund (nur fuer die Sitzung)' {
         $leaf = Split-Path $script:B -Leaf
+        $f = Get-HMPathCopyFinding "$($script:ND):\$leaf\BIN\USMT" $script:B
+        $f.Kind | Should -Be 'Drive'; $f.Suggest | Should -Be 'BIN\USMT'; $f.Persist | Should -BeFalse
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
         $g = Get-HMPathCopyFinding "$($script:ND):\$leaf\BACKUPS" $script:B
-        $g.Kind | Should -Be 'Drive'; $g.Suggest | Should -Be 'BACKUPS'
-        # fehlendes Laufwerk, nichts Passendes: kein Befund (nur "nicht erreichbar")
+        $g.Kind | Should -Be 'Drive'; $g.Suggest | Should -Be 'BACKUPS'; $g.Persist | Should -BeFalse
+        (Get-HMPathCopyFinding (Join-Path $script:A 'BACKUPS') $script:B).Persist | Should -BeTrue
+    }
+    It 'Fehltreffer: normales externes Ziel mit fehlendem Laufwerk ist KEIN Befund, auch wenn der Endteil im Programmordner existiert' {
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'Softwareverteilung') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        Get-HMPathCopyFinding "$($script:ND):\Softwareverteilung" $script:B | Should -BeNullOrEmpty
+        Get-HMPathCopyFinding "$($script:ND):\BACKUPS" $script:B | Should -BeNullOrEmpty
         Get-HMPathCopyFinding "$($script:ND):\Irgendwas\Backups" $script:B | Should -BeNullOrEmpty
+        # Programmordner-Name nur als Endstueck, der Rest dahinter fehlt hier
+        $leaf = Split-Path $script:B -Leaf
+        Get-HMPathCopyFinding "$($script:ND):\$leaf\GibtEsNicht" $script:B | Should -BeNullOrEmpty
     }
 }
 
@@ -174,14 +187,20 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
         $u = @($script:PathFindings | Where-Object { $_.Key -eq 'UsmtPath' })[0]
         $u.Applied | Should -BeTrue; $u.Ask | Should -BeFalse
     }
-    It 'Ja: Wert wird relativ gespeichert, danach kein Rueckfrage-Bedarf mehr, Ziel liegt im Programmordner' {
-        function Confirm-Action { param($Message, $Title, $Labels) $script:Q = $Message; return $true }
+    It 'Ja: Standardordner wird LEER gespeichert (Pull.ps1), danach kein Rueckfrage-Bedarf mehr, Ziel liegt im Programmordner' {
+        $script:Ans = 'Yes'
         Invoke-HMPathCopyCheck
+        $script:Q = $script:Dlg.Text
+        $script:Dlg.Mode | Should -Be 'YesNoCancel'
+        $script:Dlg.Default | Should -Be 'Yes'
+        $script:Dlg.Labels.Yes | Should -Be 'Im Programmordner speichern'
+        $script:Dlg.Labels.No | Should -Be 'Alten Ordner behalten'
+        $script:Dlg.Labels.Cancel | Should -Be 'Spaeter entscheiden'
         $script:Q | Should -Match 'HUMig wurde kopiert'
         $script:Q | Should -Match ([regex]::Escape((Join-Path $script:A 'BACKUPS')))
         $script:Q | Should -Match ([regex]::Escape((Join-Path $script:B 'BACKUPS')))
         $j = Get-Content -LiteralPath (Join-Path $script:B 'Config\settings.json') -Raw | ConvertFrom-Json
-        $j.BackupRoot | Should -Be 'BACKUPS'
+        $j.BackupRoot | Should -Be ''
         $j.UsmtPath | Should -Be 'BIN'
         $script:HMBackupRootPending | Should -BeFalse
         Get-BackupRoot | Should -Be (Join-Path $script:B 'BACKUPS')
@@ -189,8 +208,8 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
         Test-Path -LiteralPath (Join-Path $script:B 'BACKUPS') | Should -BeTrue
         @($script:Con | Where-Object { $_ -like 'Success|Backup-Ordner:*' }).Count | Should -Be 1
     }
-    It 'Nein: alter Wert bleibt, Entscheidung wird gemerkt, die Frage kommt nicht noch einmal (aber bei erneutem Kopieren an einen dritten Ort)' {
-        function Confirm-Action { param($Message, $Title, $Labels) return $false }
+    It 'Nein (ausdruecklicher Klick): alter Wert bleibt, Entscheidung wird gemerkt, die Frage kommt nicht noch einmal (aber bei erneutem Kopieren an einen dritten Ort)' {
+        $script:Ans = 'No'
         Invoke-HMPathCopyCheck
         $j = Get-Content -LiteralPath (Join-Path $script:B 'Config\settings.json') -Raw | ConvertFrom-Json
         $j.BackupRoot | Should -Be (Join-Path $script:A 'BACKUPS')
@@ -207,14 +226,105 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
     It 'Nein mit nicht erreichbarem altem Ziel: kein Backup (klare Meldung), Standardordner nicht beruehrt' {
         # Kopie liegt in einem Ordner namens HUMig, das alte Laufwerk gibt es hier nicht
         $x = New-PfInst 'Z\HUMig' @{ BackupRoot = "$($script:ND):\HUMig\BACKUPS" }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
         Use-PfInst $x
         $script:HMBackupRootPending | Should -BeTrue
-        function Confirm-Action { param($Message, $Title, $Labels) return $false }
+        $script:Ans = 'No'
         Invoke-HMPathCopyCheck
         $script:HMBackupRootPending | Should -BeFalse
         $b = Get-HMBackupRootBlock -Create
         $b | Should -Match "Laufwerk $($script:ND): ist nicht vorhanden"
-        Test-Path -LiteralPath (Join-Path $x 'BACKUPS') | Should -BeFalse
+    }
+    It 'Schliessen/Esc/"Spaeter entscheiden" (Cancel): nichts wird gemerkt, settings.json unveraendert, Sperre bleibt, Frage kommt beim naechsten Start wieder' {
+        $script:Ans = 'Cancel'
+        Invoke-HMPathCopyCheck
+        $script:HMBackupRootPending | Should -BeTrue
+        # der Backup-Ordner-Wert bleibt, kein Merker (der UsmtPath wurde schon vorher ohne Frage relativ gespeichert)
+        (Get-PfSettings $script:B).BackupRoot | Should -Be (Join-Path $script:A 'BACKUPS')
+        (Get-PfSettings $script:B).PSObject.Properties.Name | Should -Not -Contain 'BackupRootKeptFor'
+        Get-HMBackupRootBlock -Create | Should -Match 'noch nicht entschieden'
+        @($script:Con | Where-Object { $_ -like 'Warning|Backup-Ordner noch nicht entschieden*naechsten Start wieder*' }).Count | Should -Be 1
+        # naechster Start: wieder Rueckfrage-Bedarf
+        Use-PfInst $script:B
+        $script:HMBackupRootPending | Should -BeTrue
+    }
+    It 'Vorfall am echten Handler: bei offener oder mit Cancel beantworteter Rueckfrage bleibt der alte Backup-Ordner samt Inhalt erhalten (Loeschen, Aufraeumen)' {
+        $bk = Join-Path $script:A 'BACKUPS\PC1_u_2026-01-01'
+        New-Item -ItemType Directory -Path $bk -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $bk 'daten.txt') -Value 'x'
+        $script:HMBackupRootPending | Should -BeTrue
+        function Confirm-Action { throw 'unerwartete Rueckfrage' }
+        function Test-HMBackupMulti { $false }
+        $script:SelectedBackup = [pscustomobject]@{ Name = 'PC1_u_2026-01-01'; Path = $bk; Status = 'OK' }
+        $ui = @{ dgBackups = [pscustomobject]@{ SelectedItem = $null; SelectedItems = @() } }
+        & (Get-PfHandler 'btnDeleteBackup')
+        Test-Path -LiteralPath (Join-Path $bk 'daten.txt') | Should -BeTrue
+        @($script:Con | Where-Object { $_ -like 'Warning|Backup-Ordner noch nicht entschieden*' }).Count | Should -Be 1
+        # echte Aufraeum-Funktion (Fenster "Alte loeschen")
+        $script:Ans = 'Cancel'; $script:Dlg = $null
+        function Get-HMRetentionCandidates { throw 'darf nicht erreicht werden' }
+        Remove-HMBackupFolders $null (Join-Path $script:A 'BACKUPS') @('PC1_u_2026-01-01')
+        Test-Path -LiteralPath (Join-Path $bk 'daten.txt') | Should -BeTrue
+        $script:Dlg.Text | Should -Match 'nicht entschieden'
+        # und nach der Antwort "Cancel" bleibt es gesperrt
+        Invoke-HMPathCopyCheck
+        & (Get-PfHandler 'btnDeleteBackup')
+        Test-Path -LiteralPath (Join-Path $bk 'daten.txt') | Should -BeTrue
+    }
+    It 'Ja bei "Laufwerk fehlt" (Kind Drive): gilt nur fuer die Sitzung, NICHTS wird dauerhaft gespeichert' {
+        $leaf = 'HUMig'
+        $x = New-PfInst 'Y\HUMig' @{ BackupRoot = "$($script:ND):\$leaf\BACKUPS"; UsmtPath = "$($script:ND):\$leaf\BIN" }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $x 'BIN\USMT') -Force | Out-Null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeTrue
+        $before = Get-Content -LiteralPath (Join-Path $x 'Config\settings.json') -Raw
+        $script:Ans = 'Yes'
+        Invoke-HMPathCopyCheck
+        $script:Dlg.Text | Should -Match 'in dieser Sitzung'
+        $script:HMBackupRootPending | Should -BeFalse
+        Get-BackupRoot | Should -Be (Join-Path $x 'BACKUPS')
+        $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
+        (Get-Content -LiteralPath (Join-Path $x 'Config\settings.json') -Raw) | Should -Be $before
+        @($script:Con | Where-Object { $_ -like '*gilt bis zum Beenden; dauerhaft*' }).Count | Should -BeGreaterOrEqual 2
+        # naechster Start: Frage kommt wieder (nichts gespeichert)
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeTrue
+    }
+    It 'aktive Wahl des Anwenders (Knopf, Eintippen, Standort): Merker gesetzt, keine Frage, keine Sperre, auch in einem anderen HUMig-Ordner' {
+        $other = New-PfInst 'Wahl\Fremd'; New-Item -ItemType Directory -Path (Join-Path $other 'Daten') -Force | Out-Null
+        Set-BackupRootSetting (Join-Path $other 'Daten')
+        $script:HMBackupRootPending | Should -BeFalse
+        Get-BackupRoot | Should -Be (Join-Path $other 'Daten')
+        Get-HMBackupRootBlock -Create | Should -Be ''
+        (Get-PfSettings $script:B).BackupRootKeptFor | Should -Be (Get-HMNormPath $script:B)
+        # neuer Start aus derselben Kopie: weiterhin keine Frage
+        Use-PfInst $script:B
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:Settings.BackupRoot | Should -Be (Join-Path $other 'Daten')
+    }
+    It 'aktive Wahl bei aktivem Standort-Profil: im Profil gespeichert, keine Sperre' {
+        $pa = New-PfInst 'PW\A'
+        $d = New-PfInst 'PW\B' @{ ActiveProfile = 'P1'; Profiles = @(@{ Name = 'P1'; BackupRoot = (Join-Path $pa 'BACKUPS') }) }
+        Use-PfInst $d
+        $script:HMBackupRootPending | Should -BeTrue
+        $script:ActiveSchool | Should -Not -BeNullOrEmpty
+        $neu = Join-Path $TestDrive 'ProfilWahl'; New-Item -ItemType Directory -Path $neu -Force | Out-Null
+        Set-BackupRootSetting $neu
+        $script:HMBackupRootPending | Should -BeFalse
+        (Get-PfSettings $d).Profiles[0].BackupRoot | Should -Be $neu
+        Get-BackupRoot | Should -Be $neu
+    }
+    It 'Befunde werden nur beim Start und beim Standortwechsel gesucht: Speichern einer Einstellung macht keine Dateizugriffe der Suche' {
+        $script:HMBackupRootPending | Should -BeTrue
+        function Get-HMPathCopyFinding { throw 'Suche darf hier nicht laufen' }
+        { Save-LocalSetting 'Threads' 16 } | Should -Not -Throw
+        $script:HMBackupRootPending | Should -BeTrue
+        $script:Settings.UsmtPath | Should -Be (Join-Path $script:B 'BIN')
+        $script:Settings.Threads | Should -Be 16
+        # Standortwechsel setzt die Neusuche
+        $script:PathRescan = $true
+        { Import-AppConfig } | Should -Throw '*Suche darf hier nicht laufen*'
     }
     It 'nicht interaktiv (Zeitplan): nichts wird umgelenkt, nur deutlich gewarnt (Protokoll)' {
         $script:AppRoot = $script:B; $script:ConfigDir = Join-Path $script:B 'Config'; $script:Con = New-Object System.Collections.Generic.List[string]
@@ -231,7 +341,6 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
 Describe 'Pfade: Einstellungen aufloesen (Standort-Profil, bestehender Wert auf den eigenen Ordner)' {
     It 'bestehende settings.json mit absolutem Wert auf den eigenen Programmordner: kein Befund, gleicher Pfad' {
         $d = New-PfInst 'Own'
-        $d2 = New-PfInst 'Own2' @{ BackupRoot = (Join-Path $d 'BACKUPS') }
         Use-PfInst $d
         $d3 = New-PfInst 'Own3'; Set-Content -LiteralPath (Join-Path $d3 'Config\settings.json') -Value (@{ BackupRoot = (Join-Path $d3 'BACKUPS') } | ConvertTo-Json) -Encoding UTF8
         Use-PfInst $d3
@@ -267,7 +376,7 @@ Describe 'Pfade: Einstellungen aufloesen (Standort-Profil, bestehender Wert auf 
         $d = New-PfInst 'UB' @{ BackupRoot = (Join-Path $a 'BACKUPS') }
         Use-PfInst $d
         function Test-HMSettingsWritable { return $false }
-        function Confirm-Action { param($Message, $Title, $Labels) return $true }
+        $script:Ans = 'Yes'
         $before = Get-Content -LiteralPath (Join-Path $d 'Config\settings.json') -Raw
         Invoke-HMPathCopyCheck
         $script:HMBackupRootPending | Should -BeFalse
@@ -286,6 +395,56 @@ Describe 'Pfade: fehlendes Laufwerk' {
         $ok = Test-HMBackupTarget (Join-Path $TestDrive 'neu\BACKUPS') -Create
         $ok.Ok | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $TestDrive 'neu\BACKUPS') | Should -BeTrue
+    }
+    It 'Fehltreffer-Szenario am echten Start: fehlendes Laufwerk (USB-Platte), gleichnamiger Ordner im Programmordner - keine Frage, nichts umgestellt, nichts gespeichert' {
+        $d = New-PfInst 'Usb' @{ BackupRoot = "$($script:ND):\BACKUPS"; SoftwareFolder = "$($script:ND):\Softwareverteilung" }
+        New-Item -ItemType Directory -Path (Join-Path $d 'BACKUPS') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $d 'Softwareverteilung') -Force | Out-Null
+        Use-PfInst $d
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:PathFindings.Count | Should -Be 0
+        Get-BackupRoot | Should -Be "$($script:ND):\BACKUPS"
+        $script:Settings.SoftwareFolder | Should -Be "$($script:ND):\Softwareverteilung"
+        $before = Get-Content -LiteralPath (Join-Path $d 'Config\settings.json') -Raw
+        $script:Dlg = $null
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        (Get-Content -LiteralPath (Join-Path $d 'Config\settings.json') -Raw) | Should -Be $before
+        Get-HMBackupRootBlock | Should -Match 'Backup-Ordner nicht erreichbar:.*Laufwerk'
+    }
+    It 'Wurzel-Fall: Programmordner = Laufwerkswurzel, Wert = dieselbe Wurzel wird zu "." (nicht leer, nicht BACKUPS)' {
+        $dr = "$($script:ND):\"
+        ConvertTo-HMStoredPath $dr $dr | Should -Be '.'
+        ConvertTo-HMStoredPath "$($script:ND):" $dr | Should -Be '.'
+        Resolve-HMAppPath '.' $dr | Should -Be $dr
+        ConvertTo-HMStoredPath (Resolve-HMAppPath '.' $dr) $dr | Should -Be '.'
+        ConvertTo-HMStoredBackupRoot (Resolve-HMAppPath '.' $dr) $dr | Should -Be '.'
+    }
+    It 'Anfuehrungszeichen am Rand werden entfernt, ungueltige Zeichen geben eine verstaendliche Meldung statt Abbruch' {
+        $script:AppRoot = Join-Path $TestDrive 'App'
+        $ext = "$($script:ND):\Backups"
+        ConvertTo-HMStoredPath "`"$ext`"" $script:AppRoot | Should -Be $ext
+        Resolve-HMAppPath "`"$ext`"" $script:AppRoot | Should -Be $ext
+        Resolve-HMAppPath ' "BACKUPS" ' $script:AppRoot | Should -Be (Join-Path $script:AppRoot 'BACKUPS')
+        { Resolve-HMAppPath 'a<b|c' $script:AppRoot } | Should -Not -Throw
+        (Test-HMBackupTarget "$($script:ND):\a|b").Reason | Should -Match 'kein gueltiger Pfad'
+        $d = New-PfInst 'Bad' @{ BackupRoot = 'x<y"z' }
+        { Use-PfInst $d } | Should -Not -Throw
+        Get-HMBackupRootBlock | Should -Match 'kein gueltiger Pfad'
+    }
+    It 'Standardordner BACKUPS wird leer gespeichert, andere Ordner im Programmordner bleiben relativ, im Standort-Profil bleibt BACKUPS' {
+        $a = Join-Path $TestDrive 'AppX'
+        ConvertTo-HMStoredBackupRoot (Join-Path $a 'BACKUPS') $a | Should -Be ''
+        ConvertTo-HMStoredBackupRoot (Join-Path $a 'backups\') $a | Should -Be ''
+        ConvertTo-HMStoredBackupRoot 'BACKUPS' $a | Should -Be ''
+        ConvertTo-HMStoredBackupRoot (Join-Path $a 'Sicherung\BACKUPS') $a | Should -Be 'Sicherung\BACKUPS'
+        ConvertTo-HMStoredBackupRoot (Join-Path $TestDrive 'Extern') $a | Should -Be (Join-Path $TestDrive 'Extern')
+        ConvertTo-HMStoredBackupRoot (Join-Path $a 'BACKUPS') $a -Profile | Should -Be 'BACKUPS'
+        $d = New-PfInst 'Std' @{ BackupRoot = 'Sub\Alt' }
+        Use-PfInst $d
+        Set-BackupRootSetting (Join-Path $d 'BACKUPS')
+        (Get-PfSettings $d).BackupRoot | Should -Be ''
+        Get-BackupRoot | Should -Be (Join-Path $d 'BACKUPS')
     }
     It 'Meldung nennt Ordner, Grund und was zu tun ist' {
         $m = Get-HMBackupTargetText "$($script:ND):\HUMig\BACKUPS" "Laufwerk $($script:ND): ist nicht vorhanden"

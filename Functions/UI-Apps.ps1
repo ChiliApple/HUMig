@@ -247,7 +247,7 @@ function Show-HMCatalogStats {
     Show-DataGridWindow -Title "Katalog-Statistik - $root" -Columns @('Programm', 'Geprueft', 'gefunden', 'teilweise', 'nicht_vorhanden', 'zuletzt', 'Id') -Rows $rows.ToArray() `
         -Sort 'nicht_vorhanden DESC, gefunden DESC' -CountText "$($rows.Count) Katalog-Programme mit Backup-Ergebnis (je PC + Benutzer das letzte Backup) - nur lokal, nichts wird gesendet" -Width 1100 -Height 600 `
         -Actions @(
-            @{ Text = 'Aus vorhandenen Backups einlesen'; Color = '#FF94E2D5'; NoSelection = $true; Handler = { param($sel, $w, $c) $n = Import-HMCatalogStatsFromBackups (Get-BackupRoot); Out-Console "Katalog-Statistik: $n Backup(s) eingelesen - Fenster neu oeffnen." 'Success'; $w.Close(); Show-HMCatalogStats } }
+            @{ Text = 'Aus vorhandenen Backups einlesen'; Color = '#FF94E2D5'; NoSelection = $true; Handler = { param($sel, $w, $c) $blk = Get-HMBackupRootBlock; if ($blk) { Out-Console $blk 'Warning'; return }; $n = Import-HMCatalogStatsFromBackups (Get-BackupRoot); Out-Console "Katalog-Statistik: $n Backup(s) eingelesen - Fenster neu oeffnen." 'Success'; $w.Close(); Show-HMCatalogStats } }
             @{ Text = 'Markierte als geprueft ...'; Color = '#FFA6E3A1'; Handler = { param($sel, $w, $c) Set-HMAppsVerifiedFromStats @($sel) } }
             @{ Text = 'Rueckmeldung geben ...'; Color = '#FFF9E2AF'; NoSelection = $true; Handler = { param($sel, $w, $c) Start-HMAppFeedback -Rows @($sel) } }
         )

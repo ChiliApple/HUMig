@@ -34,6 +34,14 @@ function Test-HMCancel($Job) { return ($Job -and $Job.Cancel) }
 # ============================================================================
 # Gilt fuer BackupRoot, UsmtPath, SoftwareFolder, DriverFolder und Restore.PostScript (settings.json und Standort-Profile).
 # Wird von HUMig.ps1, Backup-Task.ps1 und den Engine-Runspaces geladen (nur eingebaute Befehle, keine Oberflaeche).
+# Wert aus einem Feld/einer Datei: Leerzeichen und Anfuehrungszeichen am Rand entfernen ("E:\Backups" aus der Zwischenablage)
+function Get-HMCleanPath([string]$Value) {
+    return "$Value".Trim().Trim('"').Trim()
+}
+# Enthaelt der Pfad Zeichen, die Windows in Pfaden nicht erlaubt? (Anfuehrungszeichen, < > |, Steuerzeichen)
+function Test-HMPathBadChars([string]$Value) {
+    return ("$Value".IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0)
+}
 # Pfad absolut? (Laufwerk oder UNC) - alles andere gilt als relativ zum Programmordner
 function Test-HMPathAbsolute([string]$Value) {
     $v = "$Value".Trim()
@@ -57,28 +65,47 @@ function Test-HMPathInside([string]$Path, [string]$Root) {
 }
 # Lesen: relativ -> gegen den Programmordner, absolut bleibt absolut, leer bleibt leer
 function Resolve-HMAppPath([string]$Value, [string]$AppRoot) {
-    $v = "$Value".Trim()
+    $v = Get-HMCleanPath $Value
     if (-not $v) { return '' }
     if (Test-HMPathAbsolute $v) { return $v }
-    $n = Get-HMNormPath ([System.IO.Path]::Combine($AppRoot, $v.TrimStart('\', '/')))
+    # Combine wirft unter 5.1 bei ungueltigen Zeichen: dann bleibt der Wert unveraendert (Pruefung meldet "kein gueltiger Pfad")
+    if (Test-HMPathBadChars $v) { return $v }
+    $n = ''
+    try { $n = Get-HMNormPath ([System.IO.Path]::Combine($AppRoot, $v.TrimStart('\', '/'))) } catch { $n = '' }
     if ($n) { return $n }
     return $v
 }
 # Speichern: liegt der Pfad im Programmordner, wird er relativ gespeichert ('.' = der Programmordner selbst); leer bleibt leer,
 # externe Ziele (anderes Laufwerk, UNC) und schon relative Werte bleiben unveraendert
 function ConvertTo-HMStoredPath([string]$Path, [string]$AppRoot) {
-    $v = "$Path".Trim()
+    $v = Get-HMCleanPath $Path
     if (-not $v) { return '' }
     if (-not (Test-HMPathAbsolute $v)) { return $v }
     if (-not (Test-HMPathInside $v $AppRoot)) { return $v }
-    $p = Get-HMNormPath $v; $r = (Get-HMNormPath $AppRoot).TrimEnd('\')
+    $p = Get-HMNormPath $v; $rn = Get-HMNormPath $AppRoot
+    if ($p -ieq $rn) { return '.' }   # der Programmordner selbst (auch eine Laufwerkswurzel wie D:\)
+    $r = $rn.TrimEnd('\')
     if ($p.Length -le $r.Length) { return '.' }
     return $p.Substring($r.Length + 1)
 }
+# Backup-Ordner speichern: wie ConvertTo-HMStoredPath, nur der Standardordner <Programmordner>\BACKUPS wird LEER gespeichert
+# (so bleibt die settings.json fuer das unveraenderte Pull.ps1 lesbar). -Profile: im Standort-Profil bedeutet leer "Grundwert", dort bleibt BACKUPS stehen.
+function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$Profile) {
+    $s = ConvertTo-HMStoredPath $Path $AppRoot
+    if ($Profile -or -not $s) { return $s }
+    $d = Get-HMNormPath (Resolve-HMAppPath $s $AppRoot)
+    $def = ''
+    try { $def = Get-HMNormPath ([System.IO.Path]::Combine($AppRoot, 'BACKUPS')) } catch { $def = '' }
+    if ($d -and $def -and $d -ieq $def) { return '' }
+    return $s
+}
 # Kopierte Installation? Ein absoluter Wert ausserhalb des Programmordners, der
 #  (a) in einen ANDEREN HUMig-Programmordner zeigt (im Pfad aufwaerts liegt ein Ordner mit HUMig.ps1) oder
-#  (b) auf ein nicht vorhandenes Laufwerk zeigt, dessen Restpfad es relativ zum Programmordner gibt
-# Rueckgabe: $null oder Old, Kind (Folder|Drive), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner)
+#  (b) auf ein nicht vorhandenes Laufwerk zeigt UND im Pfad einen Ordner enthaelt, der so heisst wie der Programmordner
+#      (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter relativ zum Programmordner es gibt.
+#      Normale externe Ziele mit fehlendem Laufwerk (USB-Platte nicht angesteckt) sind KEIN Befund.
+# Rueckgabe: $null oder Old, Kind (Folder|Drive), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
+# Persist (nur bei Folder: dauerhaft speichern; bei Drive gilt die Umstellung nur fuer die Sitzung)
 function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
     $v = "$Value".Trim()
     if (-not $v -or -not (Test-HMPathAbsolute $v)) { return $null }
@@ -101,39 +128,47 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
         $have = @([System.IO.DriveInfo]::GetDrives() | Where-Object { try { $_.IsReady } catch { $false } } | ForEach-Object { $_.Name.Substring(0, 1).ToUpperInvariant() })
         if ($have -notcontains $dl) {
             $segs = @($full.Substring(2).Split('\') | Where-Object { $_ })
-            for ($k = 0; $k -lt $segs.Count -and $null -eq $rest; $k++) {
-                $suf = ($segs[$k..($segs.Count - 1)] -join '\')
-                $ex = $false
-                try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false }
+            $leaf = ''
+            try { $leaf = [System.IO.Path]::GetFileName($root.TrimEnd('\')) } catch { $leaf = '' }
+            for ($k = 0; $leaf -and $k -lt $segs.Count -and $null -eq $rest; $k++) {
+                if ($segs[$k] -ine $leaf) { continue }
+                $suf = $(if ($k + 1 -lt $segs.Count) { ($segs[($k + 1)..($segs.Count - 1)] -join '\') } else { '' })
+                $ex = $true
+                if ($suf) { try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false } }
                 if ($ex) { $rest = $suf }
             }
-            # gleicher Ordnername wie der Programmordner (z.B. F:\HUMig\BACKUPS -> D:\HUMig\BACKUPS, auch wenn BACKUPS noch fehlt)
-            if ($null -eq $rest -and $segs.Count -and $segs[0] -ieq (Split-Path $root -Leaf)) { $rest = $(if ($segs.Count -gt 1) { ($segs[1..($segs.Count - 1)] -join '\') } else { '' }) }
             if ($null -ne $rest) { $kind = 'Drive'; $other = "${dl}:" }
         }
     }
     if ($null -eq $rest) { return $null }
     $sug = $(if ($rest) { $rest } else { '.' })
-    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot) }
+    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = ($kind -eq 'Folder') }
 }
 # Wirksame Einstellungen: alle app-eigenen Pfade aufgeloest (Rueckgabe: neues Objekt, das Eingabeobjekt bleibt unveraendert).
 # -ProfileKeys: Schluessel, deren Wert aus dem Standort-Profil stammt (nur fuer die Zuordnung der Befunde).
 # -AutoRebase: kopierte Installation, Ziel (ausser BackupRoot) liegt im Programmordner -> ohne Frage dorthin umstellen.
-# BackupRoot wird nie umgestellt (Rueckfrage in der Oberflaeche). Befunde: Key, Scope, Old, Kind, Other, Suggest, Resolved, Applied, Ask.
-function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileKeys = @(), [switch]$AutoRebase) {
+# BackupRoot wird nie umgestellt (Rueckfrage in der Oberflaeche). Befunde: Key, Scope, Old, Kind, Other, Suggest, Resolved, Persist, Applied, Ask.
+# -NoScan: keine Dateizugriffe, nur aufloesen; Befunde kommen aus -Known (Ergebnis des letzten Suchlaufs, Zuordnung ueber Key und Old).
+function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileKeys = @(), [switch]$AutoRebase, [switch]$NoScan, $Known = $null) {
     $h = [ordered]@{}
     foreach ($p in $Settings.PSObject.Properties) { $h[$p.Name] = $p.Value }
     $finds = New-Object System.Collections.Generic.List[object]
     $one = {
         param([string]$Key, [string]$V)
-        $f = Get-HMPathCopyFinding $V $AppRoot
+        $V = Get-HMCleanPath $V
         $eff = Resolve-HMAppPath $V $AppRoot
+        if ($NoScan) {
+            $k = @($Known | Where-Object { $_ -and $_.Key -eq $Key -and $_.Old -eq $V })[0]
+            if ($k) { if ($k.Applied) { $eff = $k.Resolved }; $finds.Add($k) }
+            return $eff
+        }
+        $f = Get-HMPathCopyFinding $V $AppRoot
         $auto = $false
         if ($f -and $Key -ne 'BackupRoot' -and $AutoRebase) {
             $ok = $false; try { $ok = Test-Path -LiteralPath $f.Resolved } catch { $ok = $false }
             if ($ok) { $eff = $f.Resolved; $auto = $true }
         }
-        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; Suggest = $f.Suggest; Resolved = $f.Resolved; Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
+        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = $f.Persist; Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
         return $eff
     }
     foreach ($key in @('BackupRoot', 'UsmtPath', 'SoftwareFolder', 'DriverFolder')) {
@@ -156,6 +191,7 @@ function Test-HMBackupTarget([string]$Root, [switch]$Create) {
     $r = "$Root".Trim()
     $res = [pscustomobject]@{ Ok = $false; Path = $r; Reason = '' }
     if (-not $r) { $res.Reason = 'kein Backup-Ordner eingestellt'; return $res }
+    if (Test-HMPathBadChars $r) { $res.Reason = 'kein gueltiger Pfad (Anfuehrungszeichen oder eines der Zeichen < > | enthalten)'; return $res }
     if ($r -match '^([A-Za-z]):') {
         $dl = $Matches[1].ToUpperInvariant()
         $ready = $false

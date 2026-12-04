@@ -52,7 +52,8 @@ $script:SelectedBackup = $null
 # App-eigene Pfade (Core: Migration-Engine.ps1, Bereich HMPaths): Befunde "kopierte Installation", Rueckfrage-Stand, Sitzungs-Merker
 $script:PathFindings = @()
 $script:HMBackupRootPending = $false   # Rueckfrage zum Backup-Ordner offen: bis zur Antwort kein Backup, kein Loeschen
-$script:PathOverrides = @{}            # Antwort "Ja", aber settings.json nicht beschreibbar: gilt bis zum Beenden
+$script:PathOverrides = @{}            # Antwort "Ja" nur fuer diese Sitzung (Laufwerk fehlt oder settings.json nicht beschreibbar): gilt bis zum Beenden
+$script:PathRescan = $true             # Befunde suchen (Dateizugriffe): beim Start und beim Standortwechsel, sonst gemerktes Ergebnis verwenden
 $script:PathKeptSession = ''           # Antwort "Nein", aber settings.json nicht beschreibbar: gilt bis zum Beenden
 $script:ProfilePathKeys = @()
 # Update-Quelle und Kanal (Config\update.json, Einstellungen > Update): Releases Stabil/Test, Pruefsumme, optional Signatur
@@ -680,15 +681,21 @@ function Import-AppConfig {
     # App-eigene Pfade (BackupRoot, UsmtPath, SoftwareFolder, DriverFolder, Restore.PostScript): relativ -> Programmordner aufloesen.
     # Alle Lesestellen sehen danach nur aufgeloeste Werte; SettingsBase bleibt in der gespeicherten Form (fuer Speichern/Einstellungsfenster).
     # Kopierte Installation (Wert zeigt in einen anderen HUMig-Ordner): Befunde in PathFindings, Rueckfrage beim Start (Invoke-HMPathCopyCheck)
-    $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot @($script:ProfilePathKeys) -AutoRebase
+    # Suchen (Test-Path, evtl. auf nicht erreichbaren Freigaben) nur beim Start und beim Standortwechsel ($script:PathRescan); bei jedem
+    # weiteren Laden nur aufloesen (ohne Dateizugriff) und das gemerkte Ergebnis ($script:PathFindings, Zuordnung ueber Key und alten Wert) verwenden.
+    # Ein vom Anwender neu gewaehlter Wert hat einen anderen alten Wert: er bekommt keinen Befund (aktive Wahl = Entscheidung).
+    $doScan = ($script:PathRescan -ne $false); $script:PathRescan = $false
+    if ($doScan) { $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot @($script:ProfilePathKeys) -AutoRebase }
+    else { $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot @($script:ProfilePathKeys) -AutoRebase -NoScan -Known @($script:PathFindings) }
     $script:Settings = $rp.Settings
     $script:PathFindings = @($rp.Findings)
     $script:HMBackupRootPending = $false
-    if (@($script:PathFindings | Where-Object { $_.Ask }).Count) {
-        if ($script:PathOverrides -and $script:PathOverrides.ContainsKey('BackupRoot')) {
-            # Antwort "Ja" ohne Schreibrecht auf settings.json: gilt bis zum Beenden
-            $script:Settings.BackupRoot = Resolve-HMAppPath "$($script:PathOverrides['BackupRoot'])" $script:AppRoot
-            $script:PathFindings = @($script:PathFindings | Where-Object { -not $_.Ask })
+    $askF = @($script:PathFindings | Where-Object { $_.Ask })[0]
+    if ($askF) {
+        $ovr = $null; if ($script:PathOverrides -and $script:PathOverrides.ContainsKey('BackupRoot')) { $ovr = $script:PathOverrides['BackupRoot'] }
+        if ($ovr -and "$($ovr.Old)" -eq "$($askF.Old)") {
+            # Antwort "Ja" nur fuer diese Sitzung (Laufwerk fehlt oder settings.json nicht beschreibbar)
+            $script:Settings.BackupRoot = Resolve-HMAppPath "$($ovr.Suggest)" $script:AppRoot
         } else {
             $kept = "$($script:Settings.BackupRootKeptFor)"; if ($script:PathKeptSession) { $kept = "$($script:PathKeptSession)" }
             $script:HMBackupRootPending = -not ($kept -and (Get-HMNormPath $kept) -ieq (Get-HMNormPath $script:AppRoot))
@@ -879,8 +886,15 @@ function Set-SiteSetting([string]$Key, [string]$Value) {
         Save-LocalSetting 'Profiles' $list
     } else { Save-LocalSetting $Key $Value }
 }
-# liegt der Ordner im Programmordner, wird er relativ gespeichert (HUMig laesst sich dann kopieren); sonst absolut
-function Set-BackupRootSetting([string]$Path) { Set-SiteSetting 'BackupRoot' (ConvertTo-HMStoredPath $Path $script:AppRoot) }
+# liegt der Ordner im Programmordner, wird er relativ gespeichert (HUMig laesst sich dann kopieren); sonst absolut.
+# Der Standardordner <Programmordner>\BACKUPS wird leer gespeichert (Pull.ps1). Der Anwender waehlt den Ordner selbst: das ist die Entscheidung,
+# es gibt danach keine Rueckfrage "HUMig wurde kopiert" und keine Sperre (Merker BackupRootKeptFor).
+function Set-BackupRootSetting([string]$Path) {
+    $stored = ConvertTo-HMStoredBackupRoot $Path $script:AppRoot -Profile:([bool]$script:ActiveSchool)
+    [void]$script:PathOverrides.Remove('BackupRoot'); $script:PathKeptSession = ''
+    Set-SiteSetting 'BackupRoot' $stored
+    Save-LocalSetting 'BackupRootKeptFor' (Get-HMNormPath $script:AppRoot)
+}
 # ----------------------------------------------------------------------------
 # KOPIERTE INSTALLATION: Pfade, die noch in einen anderen HUMig-Ordner zeigen (Befunde aus Import-AppConfig)
 # ----------------------------------------------------------------------------
@@ -922,28 +936,40 @@ function Invoke-HMPathCopyCheck {
     $fs = @($script:PathFindings)
     if (-not $fs.Count) { return }
     $canSave = Test-HMSettingsWritable
+    # Befund "Laufwerk fehlt" (Kind Drive) wird NIE dauerhaft gespeichert: die Umstellung gilt nur fuer diese Sitzung
+    $sessNote = 'gilt bis zum Beenden; dauerhaft: Ordner in den Einstellungen waehlen'
     foreach ($f in @($fs | Where-Object { -not $_.Ask })) {
+        $why = $(if ($f.Kind -eq 'Folder') { 'anderer HUMig-Ordner' } else { "Laufwerk $($f.Other) nicht vorhanden" })
         if ($f.Applied) {
-            Out-Console "HUMig wurde kopiert: $($f.Key) zeigte auf $($f.Old) (anderer HUMig-Ordner) - jetzt $($f.Resolved) im Programmordner$(if (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' })." 'Info'
-            if ($canSave) { Set-HMStoredPathValue $f.Key $f.Scope $f.Suggest }
+            $note = $(if (-not $f.Persist) { " ($sessNote)" } elseif (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' } else { '' })
+            Out-Console "HUMig wurde kopiert: $($f.Key) zeigte auf $($f.Old) ($why) - jetzt $($f.Resolved) im Programmordner$note." 'Info'
+            if ($f.Persist -and $canSave) { Set-HMStoredPathValue $f.Key $f.Scope $f.Suggest }
         } else {
-            Out-Console "HUMig wurde kopiert: $($f.Key) zeigt noch auf $($f.Old) (anderer HUMig-Ordner), im Programmordner gibt es $($f.Resolved) aber nicht - unveraendert." 'Warning'
+            Out-Console "HUMig wurde kopiert: $($f.Key) zeigt noch auf $($f.Old) ($why), im Programmordner gibt es $($f.Resolved) aber nicht - unveraendert." 'Warning'
         }
     }
     $bf = @($script:PathFindings | Where-Object { $_.Ask })[0]
     if (-not $bf -or -not $script:HMBackupRootPending) { return }
     $old = "$($bf.Old)"; $new = "$($bf.Resolved)"
     $ot = Test-HMBackupTarget $old
-    $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`nJa = ab jetzt im Programmordner speichern (bisherige Backups bleiben, wo sie sind)`nNein = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)"
-    $yes = Confirm-Action $q 'HUMig - Backup-Ordner' @{ Yes = 'Im Programmordner speichern'; No = 'Alten Ordner behalten' }
-    if ($yes) {
-        if ($canSave) { Set-HMStoredPathValue 'BackupRoot' $bf.Scope $bf.Suggest }
-        else { $script:PathOverrides['BackupRoot'] = "$($bf.Suggest)"; Import-AppConfig; Out-Console 'Hinweis: settings.json ist nicht beschreibbar - die Umstellung gilt nur bis zum Beenden, die Frage kommt beim naechsten Start wieder.' 'Warning' }
-        Out-Console "Backup-Ordner: $(Get-BackupRoot) (im Programmordner, relativ gespeichert)" 'Success'
-    } else {
+    $dauer = [bool]($bf.Persist -and $canSave)
+    $jaText = $(if ($dauer) { 'Ja = ab jetzt im Programmordner speichern (bisherige Backups bleiben, wo sie sind)' } else { 'Ja = in dieser Sitzung im Programmordner speichern (gilt bis zum Beenden; dauerhaft: Backup-Ordner in den Einstellungen waehlen)' })
+    $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`n$jaText`nAlten Ordner behalten = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)`nSpaeter entscheiden (oder Fenster schliessen) = nichts speichern, bis dahin kein Backup und kein Loeschen, die Frage kommt beim naechsten Start wieder"
+    $ans = "$(Show-HMDialogBox -Owner $script:Window -Text $q -Title 'HUMig - Backup-Ordner' -Mode 'YesNoCancel' -Icon 'Question' -Default 'Yes' -Labels @{ Yes = 'Im Programmordner speichern'; No = 'Alten Ordner behalten'; Cancel = 'Spaeter entscheiden' })"
+    if ($ans -eq 'Yes') {
+        if ($dauer) { Set-HMStoredPathValue 'BackupRoot' $bf.Scope (ConvertTo-HMStoredBackupRoot "$($bf.Resolved)" $script:AppRoot -Profile:($bf.Scope -eq 'Profile')) }
+        else {
+            $script:PathOverrides['BackupRoot'] = [pscustomobject]@{ Old = "$($bf.Old)"; Suggest = "$($bf.Suggest)" }; Import-AppConfig
+            Out-Console $(if ($bf.Persist) { 'Hinweis: settings.json ist nicht beschreibbar - die Umstellung gilt nur bis zum Beenden, die Frage kommt beim naechsten Start wieder.' } else { 'Hinweis: Die Umstellung gilt bis zum Beenden; dauerhaft: Backup-Ordner in den Einstellungen waehlen (die Frage kommt beim naechsten Start wieder).' }) 'Warning'
+        }
+        Out-Console "Backup-Ordner: $(Get-BackupRoot)$(if ($dauer) { ' (im Programmordner, relativ gespeichert)' } else { ' (nur diese Sitzung)' })" 'Success'
+    } elseif ($ans -eq 'No') {
         if ($canSave) { Save-LocalSetting 'BackupRootKeptFor' (Get-HMNormPath $script:AppRoot) }
         else { $script:PathKeptSession = (Get-HMNormPath $script:AppRoot); Import-AppConfig; Out-Console 'Hinweis: settings.json ist nicht beschreibbar - die Entscheidung gilt nur bis zum Beenden.' 'Warning' }
         Out-Console "Backup-Ordner bleibt $old$(if (-not $ot.Ok) { " - dort nicht erreichbar ($($ot.Reason)): kein Backup, bis ein Backup-Ordner gewaehlt ist" })" $(if ($ot.Ok) { 'Info' } else { 'Warning' })
+    } else {
+        # Schliessen, Esc oder "Spaeter entscheiden": nichts merken, die Sperre bleibt bis zum Beenden
+        Out-Console "Backup-Ordner noch nicht entschieden (zeigt auf $old): bis zur Antwort wird nichts gesichert oder geloescht. Die Frage kommt beim naechsten Start wieder; oder in den Einstellungen einen Backup-Ordner waehlen." 'Warning'
     }
     Update-BackupRootInfo; Update-BackupList
 }
@@ -970,6 +996,7 @@ function Set-HMBackupRootTyped([string]$Path) {
     if ($p -match '^[A-Za-z]:$') { $p += '\' }
     $back = { $ui.txtBackupRoot.Text = Get-BackupRoot }
     if (-not $p -or $p -ieq "$(Get-BackupRoot)".TrimEnd('\')) { & $back; return }
+    if (Test-HMPathBadChars $p) { Out-Console "Backup-Ordner: '$p' ist kein gueltiger Pfad (Anfuehrungszeichen oder eines der Zeichen < > | enthalten)." 'Warning'; & $back; return }
     if ($p -notmatch '^([A-Za-z]:\\|\\\\[^\\/]+\\[^\\/]+)') { Out-Console "Backup-Ordner: '$p' ist kein vollstaendiger Pfad (z. B. E:\Backups oder \\server\freigabe\Backups)." 'Warning'; & $back; return }
     if (-not (Test-Path -LiteralPath $p)) {
         $shr = if ($p -match '^(\\\\[^\\/]+\\[^\\/]+)') { $Matches[1] } else { '' }
@@ -2901,6 +2928,7 @@ $ui.cmbSchool.Add_SelectionChanged({
     $n = "$($ui.cmbSchool.SelectedItem)"; if ($n -eq '(keine)') { $n = '' }
     if ($n -eq "$($script:SettingsBase.ActiveProfile)") { return }
     if ($script:JobRunning) { Out-Console 'Waehrend eines Vorgangs kann der Standort nicht gewechselt werden.' 'Warning'; Update-SchoolUi; return }
+    $script:PathRescan = $true   # anderer Standort: Befunde neu suchen
     Save-LocalSetting 'ActiveProfile' $n
     $script:SelectedBackup = $null
     Update-UiFromConfig

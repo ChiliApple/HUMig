@@ -442,7 +442,8 @@ function Show-SettingsDialog {
         })
         $dup = @($schools | Group-Object { $_.Name.ToUpperInvariant() } | Where-Object { $_.Count -gt 1 })
         if ($dup.Count) { [void](Show-HMDialogBox -Owner $W -Text ("Standort-Name doppelt: $($dup[0].Group[0].Name)") -Title 'Einstellungen' -Mode 'OK' -Icon 'Warning'); return }
-        $root = Resolve-HMAppPath "$($F.txtRoot.Text)".Trim() $script:AppRoot
+        $root = Resolve-HMAppPath "$($F.txtRoot.Text)" $script:AppRoot   # entfernt auch Anfuehrungszeichen am Rand
+        if ($root -and (Test-HMPathBadChars $root)) { [void](Show-HMDialogBox -Owner $W -Text "Backup-Ordner '$root' ist kein gueltiger Pfad (Anfuehrungszeichen oder eines der Zeichen < > | enthalten) - nichts gespeichert." -Title 'Einstellungen' -Mode 'OK' -Icon 'Warning'); return }
         if ($root -and -not (Test-Path -LiteralPath $root)) {
             # Freigabe selbst nicht erreichbar (gibt es nicht - z. B. keine Admin-Freigabe C$/D$ - oder kein Zugriff): klare Meldung statt "ungueltiges Format"
             $shr = Get-HMShareRoot $root
@@ -464,7 +465,13 @@ function Show-SettingsDialog {
         $cur = if ($bad) { $null } else { Read-JsonFile $p }
         $h = [ordered]@{}
         if ($cur) { foreach ($x in $cur.PSObject.Properties) { if ($x.Name -ne '_Info') { $h[$x.Name] = $x.Value } } }
-        $h.BackupRoot = ConvertTo-HMStoredPath $root $script:AppRoot   # im Programmordner: relativ speichern
+        $h.BackupRoot = ConvertTo-HMStoredBackupRoot $root $script:AppRoot   # im Programmordner: relativ speichern, der Standardordner BACKUPS leer (Pull.ps1)
+        # Waehlt der Anwender hier selbst einen anderen Backup-Ordner (Grundwert oder aktives Standort-Profil), ist das die Entscheidung:
+        # keine Rueckfrage "HUMig wurde kopiert" und keine Sperre. Ein unveraendert gelassener (veralteter) Wert zaehlt nicht.
+        $actN = "$($h.ActiveProfile)"
+        $newAct = @($schools | Where-Object { $_.Name -eq $actN })[0]; $oldAct = @(@($s.Profiles) | Where-Object { $_ -and "$($_.Name)" -eq $actN })[0]
+        $bChanged = ("$($h.BackupRoot)" -ine "$($s.BackupRoot)".Trim()) -or ($actN -and $newAct -and ("$($newAct.BackupRoot)" -ine "$($oldAct.BackupRoot)".Trim()))
+        if ($bChanged) { $h.BackupRootKeptFor = Get-HMNormPath $script:AppRoot; [void]$script:PathOverrides.Remove('BackupRoot'); $script:PathKeptSession = '' }
         $h.Threads = if ($F.cmbThreads.SelectedItem) { [int]$F.cmbThreads.SelectedItem } else { 32 }
         $h.RetentionDays = $ret
         $h.RetentionKeepPerUser = $keep
