@@ -831,7 +831,7 @@ function Read-HMViewBytes($Stream, [long]$MaxBytes) {
 # Der Text wird als Latin-1 behandelt (jedes Byte bleibt, wie es ist; die Verweise selbst sind ASCII). Fehler gehen nie nach aussen:
 # dann kommen die unveraenderten Bytes zurueck. Zahlen stehen in $script:HMViewLinked (Copied, Failed).
 function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [string]$Sid, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [int]$MaxLinks = 500, [long]$MaxTotal = 209715200) {
-    $res = [pscustomobject]@{ Copied = 0; Failed = 0 }
+    $res = [pscustomobject]@{ Copied = 0; Direct = 0; Failed = 0 }
     $script:HMViewLinked = $res
     $whyBefore = $script:HMViewWhy
     try {
@@ -861,6 +861,14 @@ function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [strin
             $key = $full.ToLowerInvariant()
             if ($done.ContainsKey($key)) { $map[$h] = $done[$key]; continue }
             $done[$key] = ''
+            # Darf der Desktop-Benutzer den Bericht selbst lesen (z.B. Backup, das auf diesem PC wiederhergestellt wurde), braucht es keine
+            # Kopie: der Verweis zeigt dann auf das Original (legt nichts offen, der Browser liest mit den Rechten des Benutzers)
+            $direct = $false
+            try { $direct = ([System.IO.File]::Exists($full) -and (Test-HMFileReadableBy $full $Sid)) } catch { $direct = $false }
+            if ($direct) {
+                $new = ''; try { $new = ([System.Uri]$full).AbsoluteUri } catch { $new = '' }
+                if ($new -and ($new -match '^file:///[\x21-\x7E]+$') -and ($new -notmatch '["<>]')) { $done[$key] = $new; $map[$h] = $new; $res.Direct++; continue }
+            }
             if ($res.Copied -ge $MaxLinks) { $res.Failed++; continue }
             $in = $null
             try {
@@ -878,7 +886,7 @@ function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [strin
                 $done[$key] = $new; $map[$h] = $new
             } catch { $res.Failed++ } finally { if ($in) { $in.Dispose() } }
         }
-        if ($res.Copied -eq 0) { return , $Bytes }
+        if (($res.Copied + $res.Direct) -eq 0) { return , $Bytes }
         $sb = New-Object System.Text.StringBuilder
         $pos = 0
         foreach ($m in $ms) {
@@ -899,7 +907,7 @@ function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [strin
 function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch]$RequireTrustedOwner, [string[]]$FullControlSid = @(), [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [switch]$NoLinks) {
     $in = $null
     $script:HMViewWhy = ''
-    $script:HMViewLinked = [pscustomobject]@{ Copied = 0; Failed = 0 }
+    $script:HMViewLinked = [pscustomobject]@{ Copied = 0; Direct = 0; Failed = 0 }
     $step = 'Kopie'
     try {
         if (-not $Path -or -not $Sid) { [void](Set-HMViewWhy 'Quelle: Pfad oder Benutzer fehlt'); return '' }
@@ -1015,12 +1023,13 @@ function Get-HMViewUserSid([string]$DesktopSid, [int]$ElevationType = -1) {
 }
 # Satzteil der Konsolenmeldung zu den Verweisen in der Kopie (rein): mitkopierte Berichte, nicht mitkopierte, sonst der allgemeine Hinweis
 function Get-HMViewLinkNote($Linked) {
-    $c = 0; $f = 0
-    if ($Linked) { $c = [int]$Linked.Copied; $f = [int]$Linked.Failed }
+    $c = 0; $f = 0; $d = 0
+    if ($Linked) { $c = [int]$Linked.Copied; $f = [int]$Linked.Failed; $d = [int]$Linked.Direct }
     $t = ''
     if ($c -eq 1) { $t += ' 1 verlinkter Bericht ist mitkopiert.' } elseif ($c -gt 1) { $t += " $c verlinkte Berichte sind mitkopiert." }
+    if ($d -eq 1) { $t += ' 1 verlinkten Bericht darf der Browser selbst lesen, der Verweis zeigt auf das Original.' } elseif ($d -gt 1) { $t += " $d verlinkte Berichte darf der Browser selbst lesen, die Verweise zeigen auf das Original." }
     if ($f -eq 1) { $t += ' 1 verlinkter Bericht liess sich nicht mitkopieren, der Verweis darauf funktioniert in der Kopie nicht.' } elseif ($f -gt 1) { $t += " $f verlinkte Berichte liessen sich nicht mitkopieren, die Verweise darauf funktionieren in der Kopie nicht." }
-    if ($c -gt 0) { return $t + ' Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.' }
+    if (($c + $d) -gt 0) { return $t + ' Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.' }
     return $t + ' Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.'
 }
 # Pfad, den der Browser oeffnen soll: Original, oder bei nicht lesbarer Datei eine Kopie in %ProgramData%\HUMig\Ansicht

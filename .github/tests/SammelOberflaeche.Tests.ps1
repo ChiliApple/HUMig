@@ -869,6 +869,23 @@ Describe 'Ansichtskopie: verlinkte Berichte gehen mit (Copy-HMViewLinks)' {
         $t | Should -Match 'HREF="v002_Bericht_B%20C\.html"'
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 3
     }
+    It 'Bericht, den der Desktop-Benutzer selbst lesen darf (und aendern koennte): keine Kopie, der Verweis zeigt auf das Original' {
+        $a = Join-Path $script:Sub 'Bericht_A.html'
+        New-SoFile (Join-Path $script:Sub 'Bericht_D E.html') '<html>D</html>' @(@('S-1-5-18', 'FullControl', 'Allow'), @($script:UserSid, 'FullControl', 'Allow'))
+        $h = '<html><a href="2026-01-01_PC_Test/Bericht_A.html">A</a><a href="2026-01-01_PC_Test/Bericht_D%20E.html">D</a></html>'
+        [System.IO.File]::WriteAllText($script:Src, $h)
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me)
+        $c | Should -Not -BeNullOrEmpty
+        $script:HMViewLinked.Copied | Should -Be 1
+        $script:HMViewLinked.Direct | Should -Be 1
+        $script:HMViewLinked.Failed | Should -Be 0
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 2
+        $uri = ([System.Uri](Join-Path $script:Sub 'Bericht_D E.html')).AbsoluteUri
+        $uri | Should -Match '^file:///.*Bericht_D%20E\.html$'
+        [System.IO.File]::ReadAllText($c) | Should -BeExactly ('<html><a href="v001_Bericht_A.html">A</a><a href="' + $uri + '">D</a></html>')
+        Get-HMViewLinkNote $script:HMViewLinked | Should -Match '1 verlinkter Bericht ist mitkopiert\. 1 verlinkten Bericht darf der Browser selbst lesen, der Verweis zeigt auf das Original\. Andere Verweise'
+        Get-HMViewLinkNote ([pscustomobject]@{ Copied = 0; Direct = 4; Failed = 0 }) | Should -Match '^ 4 verlinkte Berichte darf der Browser selbst lesen, die Verweise zeigen auf das Original\. Andere'
+    }
     It 'Meldung nennt mitkopierte und nicht mitkopierte Berichte' {
         Get-HMViewLinkNote ([pscustomobject]@{ Copied = 0; Failed = 0 }) | Should -Be ' Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.'
         Get-HMViewLinkNote ([pscustomobject]@{ Copied = 3; Failed = 0 }) | Should -Be ' 3 verlinkte Berichte sind mitkopiert. Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.'
