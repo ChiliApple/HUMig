@@ -54,33 +54,166 @@ function Get-WWingetExe {
     if ($g) { return $g.Source }
     return ''
 }
-# Reaktion je winget-Rueckgabecode (Hex). Action: Wait = auf das Ende der anderen Installation warten und wiederholen.
-# Weitere Codes (z.B. 0x8A150010, 0x8A15005C) kommen hier ohne Umbau dazu (Action zum Beispiel Scope oder GiveUp, dann in Invoke-WRetry auswerten).
-$WBusyAttempts = 3                # Versuche insgesamt
-$WBusyDelays = @(30, 60, 120)     # Pause in Sekunden vor Versuch 2, 3, ... (Tests: ueber request.json RetryDelays auf 0 setzbar)
+# Reaktion je winget-Rueckgabecode (Hex). Action:
+#   Wait     = auf das Ende der anderen Installation warten und wiederholen (mehrfach, mit Pausen)
+#   Settings = winget-Einstellung setzen (Entpacker tar, nur als SYSTEM) und EINMAL wiederholen
+#   NoScope  = EINMAL ohne --scope wiederholen (nur Installation, dort setzt HUMig --scope machine)
+# Weitere Codes kommen hier ohne Umbau dazu (Eintrag in $WRetryTable, Reaktion in Invoke-WAction).
+$WBusyAttempts = 3                # kurze Grundwerte (Standard von Invoke-WRetry)
+$WBusyDelays = @(30, 60, 120)
+# Werte, mit denen der Worker wirklich wartet: bis zu 6 Laeufe, Pausen 30+60+120+180+210 s = 10 Minuten; endet frueher, sobald die MSI-Sperre frei ist
+$WWaitAttempts = 6
+$WWaitDelays = @(30, 60, 120, 180, 210)
 $WRetryTable = @{
-    '0x8A150102' = @{ Action = 'Wait'; Why = 'andere Installation laeuft' }   # APPINSTALLER_CLI_ERROR_INSTALL_INSTALL_IN_PROGRESS
+    '0x8A150102' = @{ Action = 'Wait'; Why = 'andere Installation laeuft' }                   # APPINSTALLER_CLI_ERROR_INSTALL_INSTALL_IN_PROGRESS
+    '0x8A15005C' = @{ Action = 'Settings'; Why = 'Archiv nicht entpackbar' }                  # APPINSTALLER_CLI_ERROR_EXTRACT_ARCHIVE_FAILED
+    '0x8A150010' = @{ Action = 'NoScope'; Why = 'kein Installer fuer alle Benutzer' }         # APPINSTALLER_CLI_ERROR_NO_APPLICABLE_INSTALLER
 }
 function ConvertTo-WHex($Code) { try { return ('0x{0:X8}' -f [uint32]([int64]$Code -band 4294967295)) } catch { return '' } }
 function Get-WRetryRule($Code) { $h = ConvertTo-WHex $Code; if ($h -and $WRetryTable.ContainsKey($h)) { return $WRetryTable[$h] }; return $null }
-# Fuehrt $Run (liefert Objekt mit Code) aus und wiederholt es nach der Tabelle. Die Pause prueft jede Sekunde $Cancelled (Abbruch wirkt sofort).
-# Rueckgabe: Result (letzter Lauf), Attempts, Cancelled
+# Ist der Windows Installer gerade belegt? (benannter Mutex Global\_MSIExecute, so sperrt msiexec andere MSI-Installationen)
+function Test-WMsiBusy {
+    try { $m = [System.Threading.Mutex]::OpenExisting('Global\_MSIExecute'); $m.Dispose(); return $true }
+    catch [System.UnauthorizedAccessException] { return $true }   # existiert, ist nur nicht zu oeffnen
+    catch { return $false }
+}
+# Fuehrt $Run (liefert Objekt mit Code) aus und reagiert nach der Tabelle. $Run bekommt $Ctx (Argumente u. a.).
+# Wait: bis $Attempts Laeufe, davor Pause laut $Delays; war die MSI-Sperre ($MsiBusy) zu Beginn der Pause belegt, endet die Pause
+# sofort, sobald sie frei ist (Abfrage alle 5 s). Die Pause prueft jede Sekunde $Cancelled (Abbruch wirkt sofort).
+# Settings/NoScope: je Code genau einmal, $OnAction($Rule, $Result) liefert $true, wenn die Wiederholung sinnvoll ist.
+# Rueckgabe: Result (letzter Lauf), Attempts (Laeufe insgesamt), Cancelled
 function Invoke-WRetry {
-    param([scriptblock]$Run, [int[]]$Delays, [int]$Attempts, [scriptblock]$Cancelled, [scriptblock]$OnWait, [scriptblock]$Sleep)
-    $n = 0
+    param([scriptblock]$Run, [int[]]$Delays = $WBusyDelays, [int]$Attempts = $WBusyAttempts, [scriptblock]$Cancelled, [scriptblock]$OnWait, [scriptblock]$Sleep,
+          [scriptblock]$OnAction = $null, [scriptblock]$MsiBusy = $null, $Ctx = $null)
+    $n = 0; $w = 0; $done = @{}
     while ($true) {
         $n++
-        $r = & $Run
+        $r = & $Run $Ctx
         $rule = Get-WRetryRule $r.Code
-        if (-not $rule -or "$($rule.Action)" -ne 'Wait' -or $n -ge $Attempts) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
-        $d = if (@($Delays).Count -ge $n) { [int]$Delays[$n - 1] } elseif (@($Delays).Count) { [int]$Delays[-1] } else { 0 }
-        if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
-        & $OnWait ($n + 1) $Attempts $d
-        for ($s = 0; $s -lt $d; $s++) {
+        if (-not $rule) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+        if ("$($rule.Action)" -eq 'Wait') {
+            $w++
+            if ($w -ge $Attempts) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+            $d = if (@($Delays).Count -ge $w) { [int]$Delays[$w - 1] } elseif (@($Delays).Count) { [int]$Delays[-1] } else { 0 }
             if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
-            & $Sleep 1
+            & $OnWait ($w + 1) $Attempts $d
+            $watch = $false
+            if ($MsiBusy) { try { $watch = [bool](& $MsiBusy) } catch { $watch = $false } }
+            for ($s = 0; $s -lt $d; $s++) {
+                if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+                if ($watch -and $s -gt 0 -and ($s % 5) -eq 0) { $busy = $true; try { $busy = [bool](& $MsiBusy) } catch { }; if (-not $busy) { break } }
+                & $Sleep 1
+            }
+        } else {
+            $hex = ConvertTo-WHex $r.Code
+            if ($done.ContainsKey($hex) -or -not $OnAction) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+            $done[$hex] = $true
+            $go = $false; try { $go = [bool](& $OnAction $rule $r) } catch { $go = $false }
+            if (-not $go) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
         }
     }
+}
+# --- Reaktion Settings: winget-Einstellung archiveExtractionMethod = tar (nur SYSTEM, nie die Einstellungen eines Benutzers) ---
+# Steht ausserhalb von Zeichenketten ein Kommentar (// oder /* */)? winget erlaubt JSONC, ein Neuschreiben wuerde ihn verlieren.
+function Test-WJsonComment([string]$Text) {
+    $inStr = $false; $i = 0; $len = $Text.Length
+    while ($i -lt $len) {
+        $c = $Text[$i]
+        if ($inStr) { if ($c -eq '\') { $i++ } elseif ($c -eq '"') { $inStr = $false } }
+        elseif ($c -eq '"') { $inStr = $true }
+        elseif ($c -eq '/' -and ($i + 1) -lt $len -and ($Text[$i + 1] -eq '/' -or $Text[$i + 1] -eq '*')) { return $true }
+        $i++
+    }
+    return $false
+}
+# Eine Einstellungsdatei bearbeiten. Rueckgabe @{ Status = Written|Created|AlreadySet|Unreadable|Error; Backup = ''; Text = '' }
+function Set-WArchiveTarInFile([string]$Path, [bool]$Create) {
+    $new = '{ "$schema": "https://aka.ms/winget-settings.schema.json", "installBehavior": { "archiveExtractionMethod": "tar" } }'
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    try {
+        $exists = Test-Path -LiteralPath $Path -PathType Leaf
+        $raw = ''
+        if ($exists) { $raw = [System.IO.File]::ReadAllText($Path) }
+        if (-not $exists -or -not "$raw".Trim()) {
+            if (-not $exists -and -not $Create) { return @{ Status = 'Unreadable'; Backup = ''; Text = 'Datei fehlt' } }
+            $dir = [System.IO.Path]::GetDirectoryName($Path)
+            if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            [System.IO.File]::WriteAllText($Path, $new, $enc)
+            return @{ Status = 'Created'; Backup = ''; Text = '' }
+        }
+        if (Test-WJsonComment $raw) { return @{ Status = 'Unreadable'; Backup = ''; Text = 'enthaelt Kommentare' } }
+        $o = $null; try { $o = $raw | ConvertFrom-Json -ErrorAction Stop } catch { return @{ Status = 'Unreadable'; Backup = ''; Text = 'kein gueltiges JSON' } }
+        if ($o -isnot [pscustomobject]) { return @{ Status = 'Unreadable'; Backup = ''; Text = 'unerwarteter Aufbau' } }
+        $ib = $o.PSObject.Properties['installBehavior']
+        if ($ib -and $null -ne $ib.Value -and $ib.Value -isnot [pscustomobject]) { return @{ Status = 'Unreadable'; Backup = ''; Text = 'installBehavior hat unerwarteten Aufbau' } }
+        if ($ib -and $null -ne $ib.Value) {
+            $am = $ib.Value.PSObject.Properties['archiveExtractionMethod']
+            if ($am -and "$($am.Value)" -eq 'tar') { return @{ Status = 'AlreadySet'; Backup = ''; Text = '' } }
+            if ($am) { $am.Value = 'tar' } else { $ib.Value | Add-Member -NotePropertyName 'archiveExtractionMethod' -NotePropertyValue 'tar' }
+        } elseif ($ib) { $ib.Value = [pscustomobject]@{ archiveExtractionMethod = 'tar' } }
+        else { $o | Add-Member -NotePropertyName 'installBehavior' -NotePropertyValue ([pscustomobject]@{ archiveExtractionMethod = 'tar' }) }
+        $json = $o | ConvertTo-Json -Depth 20
+        $null = $json | ConvertFrom-Json -ErrorAction Stop   # das Ergebnis muss wieder lesbar sein
+        $bak = "$Path.HUMig-vorher"
+        if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $Path -Destination $bak -ErrorAction Stop } else { $bak = "$bak (aus einem frueheren Lauf)" }
+        $tmp = "$Path.HUMig-neu"
+        [System.IO.File]::WriteAllText($tmp, $json, $enc)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+        return @{ Status = 'Written'; Backup = $bak; Text = '' }
+    } catch { return @{ Status = 'Error'; Backup = ''; Text = "$($_.Exception.Message)" } }
+}
+# Einstellungsdateien von winget als SYSTEM: Haupt-Datei aus "winget settings export" (userSettingsFile, nur wenn sie im Profil dieses
+# Kontos liegt), sonst %LOCALAPPDATA%\Microsoft\WinGet\Settings\defaultState\settings.json; dazu die Datei im Paketordner des App
+# Installers (LocalState), aber nur wenn sie dort schon existiert (winget mit Paketidentitaet).
+function Get-WSettingsTargets([string]$Wg) {
+    $la = "$env:LOCALAPPDATA"
+    if (-not $la) { $la = Join-Path $env:SystemRoot 'System32\config\systemprofile\AppData\Local' }
+    $la = [System.IO.Path]::GetFullPath($la).TrimEnd('\')
+    $main = ''
+    try {
+        $txt = (@(& $Wg settings export 2>&1 | ForEach-Object { "$_" }) -join "`n")
+        $m = [regex]::Match($txt, '"userSettingsFile"\s*:\s*"((?:[^"\\]|\\.)*)"')
+        if ($m.Success) { $main = [System.IO.Path]::GetFullPath(("{`"p`":`"$($m.Groups[1].Value)`"}" | ConvertFrom-Json).p) }
+    } catch { $main = '' }
+    if (-not $main -or -not $main.StartsWith($la + '\', [StringComparison]::OrdinalIgnoreCase) -or [System.IO.Path]::GetFileName($main) -ne 'settings.json') {
+        $main = Join-Path $la 'Microsoft\WinGet\Settings\defaultState\settings.json'
+    }
+    $t = @(@{ Path = $main; Create = $true })
+    $pk = Join-Path $la 'Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\settings.json'
+    if ((Test-Path -LiteralPath $pk -PathType Leaf) -and $pk -ne $main) { $t += @{ Path = $pk; Create = $false } }
+    return $t
+}
+# Reaktion auf einen Code. $Ctx: Id, Mode, Args (Liste, wird geaendert), IsSystem, Wg, TarExe, Targets (Tests). Rueckgabe @{ Retry; Log; Note }
+function Invoke-WAction($Rule, $Ctx) {
+    $out = @{ Retry = $false; Log = ''; Note = '' }
+    switch ("$($Rule.Action)") {
+        'NoScope' {
+            $a = @($Ctx.Args); $ix = [array]::IndexOf($a, '--scope')
+            if ("$($Ctx.Mode)" -ne 'Install' -or $ix -lt 0) { return $out }   # Update setzt kein --scope, dort gibt es nichts zu lockern
+            $Ctx.Args = @(for ($i = 0; $i -lt $a.Count; $i++) { if ($i -eq $ix -or $i -eq ($ix + 1)) { continue }; $a[$i] })
+            $out.Retry = $true; $out.Log = "RETRYX|$($Ctx.Id)|NoScope"
+        }
+        'Settings' {
+            if (-not [bool]$Ctx.IsSystem) { return $out }   # Einstellungen eines Benutzers nie anfassen
+            $tar = if ($Ctx.TarExe) { "$($Ctx.TarExe)" } else { Join-Path $env:SystemRoot 'System32\tar.exe' }
+            if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) { $out.Note = "$($Ctx.Id): zweiter Entpacker nicht moeglich (tar.exe fehlt)"; return $out }
+            $targets = if ($Ctx.Targets) { @($Ctx.Targets) } else { @(Get-WSettingsTargets "$($Ctx.Wg)") }
+            $ok = $false; $notes = @()
+            foreach ($t in $targets) {
+                $s = Set-WArchiveTarInFile "$($t.Path)" ([bool]$t.Create)
+                switch ($s.Status) {
+                    'Written' { $ok = $true; $notes += "Einstellung archiveExtractionMethod=tar in $($t.Path) gesetzt (Sicherung: $($s.Backup))" }
+                    'Created' { $ok = $true; $notes += "Einstellung archiveExtractionMethod=tar neu angelegt: $($t.Path)" }
+                    'AlreadySet' { $notes += "Einstellung archiveExtractionMethod=tar war in $($t.Path) schon gesetzt" }
+                    default { $notes += "Einstellungsdatei $($t.Path) nicht angefasst ($($s.Text))" }
+                }
+            }
+            $out.Note = "$($Ctx.Id): " + ($notes -join '; ')
+            if ($ok) { $out.Retry = $true; $out.Log = "RETRYX|$($Ctx.Id)|Archive" }
+        }
+    }
+    return $out
 }
 $res = [ordered]@{ Account =[Security.Principal.WindowsIdentity]::GetCurrent().Name; Items = @(); Results = @(); Errors = @(); Sources = @(); Notes = @() }
 try {
@@ -135,12 +268,15 @@ try {
                 $a = if ("$($req.Mode)" -eq 'Install') { @('install', '--id', "$($it.Id)", '--exact', '--source', "$($it.Source)", '--scope', 'machine') } else { @('upgrade', '--id', "$($it.Id)", '--exact', '--source', "$($it.Source)") }
                 $a += @('--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
                 if ([bool]$it.Unknown) { $a += '--include-unknown' }
-                # Installation und Update gleich: Reaktion je Rueckgabecode laut $WRetryTable (derzeit: andere Installation laeuft -> warten und wiederholen)
-                $run = { $o = @(& $wg @a 2>&1 | ForEach-Object { "$_" }); [pscustomobject]@{ Code = [int]$LASTEXITCODE; Out = $o } }
-                $delays = $WBusyDelays
-                if ($req.PSObject.Properties['RetryDelays'] -and $null -ne $req.RetryDelays) { $delays = @(@($req.RetryDelays) | ForEach-Object { [int]$_ }) }
-                $rt = Invoke-WRetry -Run $run -Delays $delays -Attempts $WBusyAttempts -Cancelled { Test-Path -LiteralPath (Join-Path $Dir 'cancel') } `
-                    -OnWait { param($k, $m, $d) Write-WLog "RETRY|$($it.Id)|$k|$m|$d" } -Sleep { param($s) Start-Sleep -Seconds $s }
+                # Installation und Update gleich: Reaktion je Rueckgabecode laut $WRetryTable (andere Installation laeuft -> warten und wiederholen,
+                # Archiv nicht entpackbar -> Einstellung tar und einmal wiederholen, kein Installer fuer alle Benutzer -> einmal ohne --scope)
+                $wctx = @{ Id = "$($it.Id)"; Mode = "$($req.Mode)"; Args = $a; IsSystem = [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem; Wg = $wg }
+                $run = { param($c) $o = @(& $wg @($c.Args) 2>&1 | ForEach-Object { "$_" }); [pscustomobject]@{ Code = [int]$LASTEXITCODE; Out = $o } }
+                $delays = $WWaitDelays; $attempts = $WWaitAttempts
+                if ($req.PSObject.Properties['RetryDelays'] -and $null -ne $req.RetryDelays) { $delays = @(@($req.RetryDelays) | ForEach-Object { [int]$_ }); $attempts = [Math]::Max(1, $delays.Count + 1) }
+                $rt = Invoke-WRetry -Run $run -Ctx $wctx -Delays $delays -Attempts $attempts -Cancelled { Test-Path -LiteralPath (Join-Path $Dir 'cancel') } `
+                    -OnWait { param($k, $m, $d) Write-WLog "RETRY|$($it.Id)|$k|$m|$d" } -Sleep { param($s) Start-Sleep -Seconds $s } -MsiBusy { Test-WMsiBusy } `
+                    -OnAction { param($rule, $r0) $x = Invoke-WAction $rule $wctx; if ($x.Log) { Write-WLog $x.Log }; if ($x.Note) { $res.Notes += $x.Note }; [bool]$x.Retry }
                 $out = @($rt.Result.Out)
                 $code = [int]$rt.Result.Code
                 if ($rt.Cancelled) { $stopRun = $true }

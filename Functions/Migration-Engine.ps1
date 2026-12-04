@@ -1662,7 +1662,8 @@ function Invoke-HMRobocopy {
         $Job, [string]$Source, [string]$Dest, [string[]]$Files = @(), [string[]]$XD = @(), [string[]]$XF = @(),
         [switch]$NoHidden, [switch]$NoRecurse, [switch]$ListOnly, [int]$Threads = 16, [string]$LogFile,
         [switch]$ListFiles, $Stats, [string]$StatsRoot, [string]$StatsModule,  # ListFiles: Dateiliste fuer "Grosse Dateien" auswerten
-        [switch]$ExcludeOlder                                                    # /XO: neuere Zieldateien nicht ueberschreiben
+        [switch]$ExcludeOlder,                                                   # /XO: neuere Zieldateien nicht ueberschreiben
+        [switch]$BackupMode                                                      # /B: Sicherungsrecht (nur angehoben; nur fuer das Nachholen im Backup, nie fuer den Restore)
     )
     $q = { param($p) $p = $p.TrimEnd('\'); if ($p -match '^[A-Za-z]:$') { $p += '\.' }; '"' + $p + '"' }
     $a = New-Object System.Collections.Generic.List[string]
@@ -1676,6 +1677,7 @@ function Invoke-HMRobocopy {
     if ($NoHidden) { $a.Add('/XA:SHO') } else { $a.Add('/XA:O') }
     if ($ListOnly) { $a.Add('/L') }
     if ($ExcludeOlder) { $a.Add('/XO') }
+    if ($BackupMode) { $a.Add('/B') }
     if ($XD.Count) { $a.Add('/XD'); foreach ($x in $XD) { $a.Add('"' + $x.TrimEnd('\') + '"') } }
     if ($XF.Count) { $a.Add('/XF'); foreach ($x in $XF) { $a.Add('"' + $x + '"') } }
     $tmpLog = [System.IO.Path]::Combine($env:TEMP, "HMrc_$([guid]::NewGuid().ToString('N')).log")
@@ -1737,6 +1739,63 @@ function Invoke-HMRobocopy {
         BytesSkipped = $sum.BytesSkipped; FilesExtra = $sum.FilesExtra; DirsExtra = $sum.DirsExtra; HaveDirs = $sum.HaveDirs; Args = $psi.Arguments; FailedFiles = @($failed); ErrorCodes = $errCodes; FailDetail = @($failDetail) }
 }
 
+# Angehobener Prozess? (Voraussetzung fuer robocopy /B). Eigene Funktion, damit Tests sie ersetzen koennen.
+function Test-HMElevated {
+    try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+
+# Zwei Robocopy-Ergebnisse zum ENDSTAND zusammenfuehren: $R1 = erster Durchlauf, $R2 = zweiter mit /B (gleiche Quelle, Ziel, Ausschluesse).
+# Gesamt, uebersprungen und Extras kommen vom ersten Lauf (der zweite sieht die schon kopierten Dateien als uebersprungen), kopiert ist die
+# Summe, FEHLGESCHLAGEN samt Fehlerliste kommt vom zweiten Lauf. Exitcode: Bits 1, 2, 4 aus beiden, Bit 8 (Fehler) nur aus dem zweiten, Bit 16 aus beiden.
+function Merge-HMRobocopyResult($R1, $R2) {
+    $m = $R1 | Select-Object *
+    $exit = (([int]$R1.ExitCode -band 7) -bor ([int]$R2.ExitCode -band 7)) -bor ([int]$R2.ExitCode -band 8) -bor (([int]$R1.ExitCode -bor [int]$R2.ExitCode) -band 16)
+    $m.ExitCode = $exit
+    $m.Level = if ($R1.Level -eq 'Cancel' -or $R2.Level -eq 'Cancel') { 'Cancel' } elseif ($exit -ge 8) { 'Error' } elseif ($exit -ge 4) { 'Warning' } else { 'OK' }
+    $m.FilesCopied = [int]$R1.FilesCopied + [int]$R2.FilesCopied
+    $m.BytesCopied = [long]$R1.BytesCopied + [long]$R2.BytesCopied
+    $m.FilesFailed = [int]$R2.FilesFailed
+    $m.FailedFiles = @($R2.FailedFiles)
+    $m.ErrorCodes = @($R2.ErrorCodes)
+    $m.FailDetail = @($R2.FailDetail)
+    return $m
+}
+
+# Backup-Kopie eines Eintrags: erster Durchlauf wie bisher. Meldet er Dateien mit Win32-Code 5 (Zugriff verweigert) und laeuft HUMig
+# angehoben (nicht Benutzer-Modus, Quelle nicht ueber das Netz), derselbe Aufruf noch einmal mit /B (Sicherungsrecht, liest auch Dateien,
+# die nur der Besitzer lesen darf). Schon kopierte Dateien werden uebersprungen. Danach noch Code 5: Attribut Encrypted (EFS) pruefen,
+# dafuer hilft /B nicht (kein /EFSRAW). Rueckgabe wie Invoke-HMRobocopy, ggf. mit BackupRetry (Tried, Skipped, Initial, Fixed, Remaining, Efs, Error).
+function Invoke-HMRobocopyBackup {
+    param([hashtable]$Params, [hashtable]$Ctx, $Job)
+    $r1 = Invoke-HMRobocopy @Params
+    $five1 = @(@($r1.FailDetail) | Where-Object { $_ -and [int64]$_.Code -eq 5 })
+    if ([bool]$Params.ListOnly -or [int]$r1.FilesFailed -le 0 -or $five1.Count -eq 0 -or $r1.Level -eq 'Cancel' -or (Test-HMCancel $Job)) { return $r1 }
+    if ($Ctx -and $Ctx.UserMode) { return $r1 }
+    if (-not (Test-HMElevated)) { return $r1 }
+    $info = [ordered]@{ Tried = $false; Skipped = ''; Initial = $five1.Count; Fixed = 0; Remaining = $five1.Count; Efs = 0; Error = '' }
+    if ($Ctx -and $Ctx.IsRemote) {
+        $info.Skipped = "$($five1.Count) Datei(en) mit Zugriff verweigert - Nachholen mit Backup-Recht bei Quelle ueber das Netz nicht versucht (ungeprueft, ob /B dort wirkt)"
+        return ($r1 | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+    }
+    $p2 = $Params.Clone(); $p2['BackupMode'] = $true
+    $r2 = Invoke-HMRobocopy @p2
+    $info.Tried = $true
+    # /B nicht nutzbar (z. B. Recht nicht verfuegbar): Robocopy bricht mit Code 16 ab, ohne etwas zu zaehlen - dann bleibt der erste Lauf der Endstand
+    if ([int]$r2.ExitCode -ge 16 -and [int]$r2.FilesTotal -eq 0) {
+        $info.Error = "Robocopy-Code $($r2.ExitCode)"
+        return ($r1 | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+    }
+    $m = Merge-HMRobocopyResult $r1 $r2
+    $still = @{}; foreach ($d in @($r2.FailDetail)) { if ($d) { $still["$($d.Path)"] = $true } }
+    $info.Fixed = @($five1 | Where-Object { -not $still.ContainsKey("$($_.Path)") }).Count
+    $rem5 = @(@($r2.FailDetail) | Where-Object { $_ -and [int64]$_.Code -eq 5 })
+    $info.Remaining = $rem5.Count
+    $efs = 0
+    foreach ($d in @($rem5 | Select-Object -First 200)) { try { if (([int][System.IO.File]::GetAttributes("$($d.Path)") -band 0x4000) -ne 0) { $efs++ } } catch { } }
+    $info.Efs = $efs
+    return ($m | Add-Member -NotePropertyName BackupRetry -NotePropertyValue ([pscustomobject]$info) -Force -PassThru)
+}
+
 # Gescheiterte Dateien aus dem Robocopy-Protokoll: je Pfad der zuletzt genannte Win32-Code (sprachneutral, wie Get-HMRobocopyErrorCodes).
 # Rueckgabe: Objekte Path/Code (Code als Zahl, z.B. 5 = Zugriff verweigert, 32/33 = gesperrt)
 function Get-HMRobocopyFailDetail([string]$Text) {
@@ -1759,7 +1818,15 @@ function Get-HMCopyFailText($Rc) {
     }
     $what = 'gesperrt/keine Rechte'
     $known = $true
-    if ($code -eq 5) { $what = 'Zugriff verweigert (das Backup-Konto darf die Dateien nicht lesen - Rechte des Ordners pruefen oder als dieser Benutzer sichern)' }
+    $br = $null; try { if ($Rc.PSObject.Properties['BackupRetry']) { $br = $Rc.BackupRetry } } catch { }
+    if ($code -eq 5) {
+        $what = 'Zugriff verweigert (das Backup-Konto darf die Dateien nicht lesen - Rechte des Ordners pruefen oder als dieser Benutzer sichern)'
+        # nach dem Nachholen mit /B: EFS-verschluesselte Dateien kann nur der Besitzer sichern (/B hilft dort nicht, kein /EFSRAW)
+        if ($br -and [int]$br.Efs -gt 0) {
+            $efsTxt = 'verschluesselt (EFS) - nur der Besitzer kann sie sichern: als dieser Benutzer anmelden und sichern'
+            if ([int]$br.Efs -ge [int]$br.Remaining) { $what = $efsTxt } else { $what += "; $($br.Efs) davon $efsTxt" }
+        }
+    }
     elseif ($code -eq 32 -or $code -eq 33) { $what = 'gesperrt (Programm schliessen)' }
     else { $known = $false }
     if ($known) {
@@ -2746,7 +2813,7 @@ function Backup-HMFolderItem {
     $fresh = $true
     if (-not $Ctx.ListOnly -and (Test-Path -LiteralPath $dst)) { $fresh = -not (Get-ChildItem -LiteralPath $dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1) }
     $exWhy = if ($Item.NoHidden) { 'versteckt/System, Nur-Cloud, Ausschlussmuster' } else { 'Nur-Cloud, Ausschlussmuster' }
-    $rc = Invoke-HMRobocopy @rp
+    $rc = Invoke-HMRobocopyBackup -Params $rp -Ctx $Ctx -Job $Job
     if (-not $Ctx.ListOnly -and $null -ne $Ctx.CopyMap) {
         $Ctx.CopyMap.Add([pscustomobject]@{ Module = $Module.Name; Name = $Item.Name; Src = $src; Dst = $dst; Files = $files; XD = $xd; XF = $xf; NoHidden = [bool]$Item.NoHidden; NoRecurse = $noRec })
     }
@@ -2762,6 +2829,13 @@ function Backup-HMFolderItem {
         if ($rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) neu/geaendert kopiert, $($rc.FilesSkipped) unveraendert oder ausgelassen: $exWhy)" }
     }
     $lockHint = $false
+    # Nachholen mit Backup-Recht (/B) bei Zugriff verweigert: was passiert ist
+    $brx = $null; try { if ($rc.PSObject.Properties['BackupRetry']) { $brx = $rc.BackupRetry } } catch { }
+    if ($brx) {
+        if ("$($brx.Skipped)") { $msg += " | $($brx.Skipped)" }
+        elseif ("$($brx.Error)") { $msg += " | $($brx.Initial) Datei(en) mit Zugriff verweigert - Nachholen mit Backup-Recht nicht moeglich ($($brx.Error))" }
+        elseif ($brx.Tried) { $msg += " | $($brx.Initial) $(if ([int]$brx.Initial -eq 1) { 'Datei war' } else { 'Dateien waren' }) fuer das Backup-Konto gesperrt (Zugriff verweigert) - mit Backup-Recht nachgeholt: $($brx.Fixed)" }
+    }
     if ($rc.FilesFailed -gt 0) {
         $fl = if (@($rc.FailedFiles).Count) { ': ' + (@($rc.FailedFiles | ForEach-Object { ConvertFrom-HMPath "$_" }) -join '; ') } else { '' }
         # nur Sperrfehler (32/33) und waehrend der Kopie verschwundene Dateien/Pfade (2/3, Browser raeumt Temp/Journal weg)
