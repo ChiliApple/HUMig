@@ -143,6 +143,16 @@ function Get-HMSbVmList {
     }
     return ,$list
 }
+# Kurztext zur Art der VM-Sicherung fuer Rueckfrage und Protokoll: "online, VMs laufen weiter" nur, wenn keine der
+# gewaehlten VMs einen OfflineHint hat (Get-HMSbVmList). $See sagt, wo die Einzelheiten stehen (Rueckfrage: unten, Protokoll: oben).
+function Get-HMSbVmModeText($VmInfos, [string]$See = 'siehe unten') {
+    $v = @(@($VmInfos) | Where-Object { $_ })
+    $off = @($v | Where-Object { $_.PSObject.Properties['OfflineHint'] -and "$($_.OfflineHint)" })
+    if (-not $off.Count) { return 'Online-Sicherung ueber VSS, VMs laufen weiter' }
+    $on = $v.Count - $off.Count
+    if ($on -gt 0) { return "$on online ueber VSS, $($off.Count) nur offline ($See)" }
+    return "$($off.Count) nur offline sicherbar, die VMs werden kurz angehalten ($See)"
+}
 
 # Moegliche Ziel-Laufwerke (nicht System/Start), offline geschaltete USB-Platten werden online geschaltet
 # -KeepHumigOffline: von HUMig nach der Sicherung offline geschaltete Platten bleiben offline (automatisches Einlesen)
@@ -2604,7 +2614,7 @@ function Start-HMServerBackup {
         $vmsSaved = @(); $vmsFailed = @(); $vmsUnknown = @()
         if ($vms.Count) {
             $Job.Status = 'VMs: Schattenkopie wird erstellt ...'
-            Write-HMSbLog "wbadmin: VMs sichern -> $target (Online-Sicherung ueber VSS, VMs laufen weiter)" 'Header'
+            Write-HMSbLog "wbadmin: VMs sichern -> $target ($(Get-HMSbVmModeText $info 'siehe Vorab-Hinweise oben'))" 'Header'
             $argList = "start backup -backupTarget:$target -hyperv:""$($vms -join ',')"" -quiet"
             $r = Invoke-HMSbStart -Arguments $argList -Phase 'VMs' -PBase $pb -PSpan $span -LogFile (Join-Path $rep 'wbadmin-VMs.log') -Job $Job
             $wbSec += [double]$r.WbSec   # nur wbadmin, ohne Warten auf andere Vorgaenge (Schreibtempo)
