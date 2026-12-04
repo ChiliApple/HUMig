@@ -237,7 +237,8 @@ function Restore-HMWindowState {
             if ($s.Maximized) { $w.WindowState = [System.Windows.WindowState]::Maximized }
         }
         Restore-HMSplitters $s
-    }    if (-not $ok) {
+    }
+    if (-not $ok) {
         # Erststart: gross (ca. 90 % des Arbeitsbereichs), zentriert
         $w.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
         $w.Width = [Math]::Max([Math]::Min(1500, $wa.Width * 0.9), [Math]::Min($w.MinWidth, $wa.Width))

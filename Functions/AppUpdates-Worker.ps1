@@ -81,36 +81,40 @@ function Test-WMsiBusy {
 # Wait: bis $Attempts Laeufe, davor Pause laut $Delays; war die MSI-Sperre ($MsiBusy) zu Beginn der Pause belegt, endet die Pause
 # sofort, sobald sie frei ist (Abfrage alle 5 s). Die Pause prueft jede Sekunde $Cancelled (Abbruch wirkt sofort).
 # Settings/NoScope: je Code genau einmal, $OnAction($Rule, $Result) liefert $true, wenn die Wiederholung sinnvoll ist.
-# Rueckgabe: Result (letzter Lauf), Attempts (Laeufe insgesamt), Cancelled
+# NoWait: ein vorheriges Paket desselben Laufs hat die volle Wartezeit schon ausgeschoepft und ist trotzdem gescheitert - dann gibt es bei "Wait"
+# keine Pause und keine Wiederholung (nur dieser eine Versuch).
+# Rueckgabe: Result (letzter Lauf), Attempts (Laeufe insgesamt), Cancelled, Exhausted (volle Wartezeit genutzt und trotzdem gescheitert),
+# WaitSkipped (wegen NoWait nicht gewartet, obwohl der Code "andere Installation laeuft" meldete)
 function Invoke-WRetry {
     param([scriptblock]$Run, [int[]]$Delays = $WBusyDelays, [int]$Attempts = $WBusyAttempts, [scriptblock]$Cancelled, [scriptblock]$OnWait, [scriptblock]$Sleep,
-          [scriptblock]$OnAction = $null, [scriptblock]$MsiBusy = $null, $Ctx = $null)
+          [scriptblock]$OnAction = $null, [scriptblock]$MsiBusy = $null, $Ctx = $null, [bool]$NoWait = $false)
     $n = 0; $w = 0; $done = @{}
     while ($true) {
         $n++
         $r = & $Run $Ctx
         $rule = Get-WRetryRule $r.Code
-        if (-not $rule) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+        if (-not $rule) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false; Exhausted = $false; WaitSkipped = $false } }
         if ("$($rule.Action)" -eq 'Wait') {
             $w++
-            if ($w -ge $Attempts) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+            if ($NoWait) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false; Exhausted = $false; WaitSkipped = ($Attempts -gt 1) } }
+            if ($w -ge $Attempts) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false; Exhausted = ($Attempts -gt 1); WaitSkipped = $false } }
             $d = if (@($Delays).Count -ge $w) { [int]$Delays[$w - 1] } elseif (@($Delays).Count) { [int]$Delays[-1] } else { 0 }
-            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true; Exhausted = $false; WaitSkipped = $false } }
             & $OnWait ($w + 1) $Attempts $d
             $watch = $false
             if ($MsiBusy) { try { $watch = [bool](& $MsiBusy) } catch { $watch = $false } }
             for ($s = 0; $s -lt $d; $s++) {
-                if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+                if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true; Exhausted = $false; WaitSkipped = $false } }
                 if ($watch -and $s -gt 0 -and ($s % 5) -eq 0) { $busy = $true; try { $busy = [bool](& $MsiBusy) } catch { }; if (-not $busy) { break } }
                 & $Sleep 1
             }
         } else {
             $hex = ConvertTo-WHex $r.Code
-            if ($done.ContainsKey($hex) -or -not $OnAction) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+            if ($done.ContainsKey($hex) -or -not $OnAction) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false; Exhausted = $false; WaitSkipped = $false } }
             $done[$hex] = $true
             $go = $false; try { $go = [bool](& $OnAction $rule $r) } catch { $go = $false }
-            if (-not $go) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
-            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+            if (-not $go) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false; Exhausted = $false; WaitSkipped = $false } }
+            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true; Exhausted = $false; WaitSkipped = $false } }
         }
     }
 }
@@ -193,6 +197,7 @@ function Invoke-WAction($Rule, $Ctx) {
             if ("$($Ctx.Mode)" -ne 'Install' -or $ix -lt 0) { return $out }   # Update setzt kein --scope, dort gibt es nichts zu lockern
             $Ctx.Args = @(for ($i = 0; $i -lt $a.Count; $i++) { if ($i -eq $ix -or $i -eq ($ix + 1)) { continue }; $a[$i] })
             $out.Retry = $true; $out.Log = "RETRYX|$($Ctx.Id)|NoScope"
+            $Ctx.NoScopeUsed = $true   # merkt: dieses Programm lief ohne --scope (siehe Get-WNoScopeNote)
         }
         'Settings' {
             if (-not [bool]$Ctx.IsSystem) { return $out }   # Einstellungen eines Benutzers nie anfassen
@@ -214,6 +219,14 @@ function Invoke-WAction($Rule, $Ctx) {
         }
     }
     return $out
+}
+# Hinweis zu einer Installation ohne --scope als SYSTEM: gelang der zweite Versuch, ist das Programm evtl. nur fuer das Systemkonto
+# (nicht fuer den Benutzer) vorhanden - das darf nicht wie ein normaler Erfolg aussehen. Rueckgabe: Text oder '' (kein Hinweis noetig)
+function Get-WNoScopeNote($Ctx, $Code) {
+    if (-not $Ctx -or -not [bool]$Ctx.NoScopeUsed -or -not [bool]$Ctx.IsSystem) { return '' }
+    $h = ConvertTo-WHex $Code
+    if ($Code -ne 0 -and $h -ne '0x8A150109') { return '' }   # nur ein gelungener Versuch (0 bzw. Erfolg mit Neustart)
+    return "Hinweis $($Ctx.Id): ohne Festlegung auf alle Benutzer installiert (zweiter Versuch ohne --scope als SYSTEM) - am Ziel pruefen, ob das Programm fuer den Benutzer vorhanden ist"
 }
 $res = [ordered]@{ Account =[Security.Principal.WindowsIdentity]::GetCurrent().Name; Items = @(); Results = @(); Errors = @(); Sources = @(); Notes = @() }
 try {
@@ -258,6 +271,7 @@ try {
         $vcl = @(Get-ChildItem -Path (Join-Path $env:ProgramFiles 'WindowsApps') -Filter "Microsoft.VCLibs.140.00.UWPDesktop_*_${arch}__8wekyb3d8bbwe" -Directory -ErrorAction SilentlyContinue |
             Sort-Object { try { [version](($_.Name -split '_')[1]) } catch { [version]'0.0' } } -Descending)
         foreach ($d in @(@($vcl | Select-Object -First 1 | ForEach-Object { $_.FullName }) + @(Split-Path $wg -Parent))) { if ($d -and "$env:PATH" -notlike "*$d*") { $env:PATH = "$d;$env:PATH" } }
+        $waitSpent = $false   # je Lauf: hat ein Paket die volle Wartezeit (andere Installation laeuft) ausgeschoepft und ist gescheitert, warten die folgenden nicht mehr
         foreach ($it in @($req.Items | Where-Object { $_ })) {
             if (Test-Path -LiteralPath (Join-Path $Dir 'cancel')) { Write-WLog 'CANCEL'; break }
             Write-WLog "START|$($it.Id)"
@@ -274,11 +288,14 @@ try {
                 $run = { param($c) $o = @(& $wg @($c.Args) 2>&1 | ForEach-Object { "$_" }); [pscustomobject]@{ Code = [int]$LASTEXITCODE; Out = $o } }
                 $delays = $WWaitDelays; $attempts = $WWaitAttempts
                 if ($req.PSObject.Properties['RetryDelays'] -and $null -ne $req.RetryDelays) { $delays = @(@($req.RetryDelays) | ForEach-Object { [int]$_ }); $attempts = [Math]::Max(1, $delays.Count + 1) }
-                $rt = Invoke-WRetry -Run $run -Ctx $wctx -Delays $delays -Attempts $attempts -Cancelled { Test-Path -LiteralPath (Join-Path $Dir 'cancel') } `
+                $rt = Invoke-WRetry -Run $run -Ctx $wctx -Delays $delays -Attempts $attempts -NoWait $waitSpent -Cancelled { Test-Path -LiteralPath (Join-Path $Dir 'cancel') } `
                     -OnWait { param($k, $m, $d) Write-WLog "RETRY|$($it.Id)|$k|$m|$d" } -Sleep { param($s) Start-Sleep -Seconds $s } -MsiBusy { Test-WMsiBusy } `
                     -OnAction { param($rule, $r0) $x = Invoke-WAction $rule $wctx; if ($x.Log) { Write-WLog $x.Log }; if ($x.Note) { $res.Notes += $x.Note }; [bool]$x.Retry }
+                if ($rt.Exhausted) { $waitSpent = $true; $res.Notes += "$($it.Id): andere Installation lief nach der vollen Wartezeit noch - die folgenden Programme dieses Laufs bekommen nur noch einen Versuch" }
+                if ($rt.WaitSkipped) { $res.Notes += "$($it.Id): andere Installation laeuft noch, nur ein Versuch (ein vorheriges Programm hat die volle Wartezeit schon ausgeschoepft)" }
                 $out = @($rt.Result.Out)
                 $code = [int]$rt.Result.Code
+                $nsn = Get-WNoScopeNote $wctx $code; if ($nsn) { $res.Notes += $nsn }
                 if ($rt.Cancelled) { $stopRun = $true }
                 $r.Code = $code
                 $last = @($out | Where-Object { "$_".Trim() -and "$_" -notmatch '^[\s\-\\|/]+$' -and "$_" -notmatch '[\u2580-\u259F]' } | Select-Object -Last 2) -join ' / '

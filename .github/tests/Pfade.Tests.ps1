@@ -142,14 +142,31 @@ Describe 'Pfade: kopierte Installation erkennen' {
         Get-HMPathCopyFinding $ext $script:B | Should -BeNullOrEmpty
         Get-HMPathCopyFinding '\\server\freigabe\Backups' $script:B | Should -BeNullOrEmpty
     }
-    It 'Laufwerk fehlt, Pfad enthaelt den Namen des Programmordners und der Rest dahinter existiert hier: Befund (nur fuer die Sitzung)' {
+    It 'Laufwerk fehlt, Pfad enthaelt den Namen des Programmordners und der Rest dahinter existiert hier: Befund mit altem Programmordner (OldRoot)' {
         $leaf = Split-Path $script:B -Leaf
         $f = Get-HMPathCopyFinding "$($script:ND):\$leaf\BIN\USMT" $script:B
         $f.Kind | Should -Be 'Drive'; $f.Suggest | Should -Be 'BIN\USMT'; $f.Persist | Should -BeTrue
         New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
         $g = Get-HMPathCopyFinding "$($script:ND):\$leaf\BACKUPS" $script:B
         $g.Kind | Should -Be 'Drive'; $g.Suggest | Should -Be 'BACKUPS'; $g.Persist | Should -BeTrue
-        (Get-HMPathCopyFinding (Join-Path $script:A 'BACKUPS') $script:B).Persist | Should -BeTrue
+        $g.OldRoot | Should -Be "$($script:ND):\$leaf"
+        $f.OldRoot | Should -Be "$($script:ND):\$leaf"
+        $h = Get-HMPathCopyFinding (Join-Path $script:A 'BACKUPS') $script:B
+        $h.Persist | Should -BeTrue
+        $h.OldRoot | Should -Be (Get-HMNormPath $script:A)
+    }
+    It 'Resolve-HMSettingPaths: Befund "Laufwerk fehlt" ist nur beim Backup-Ordner dauerhaft speicherbar, "anderer HUMig-Ordner" bei allen Schluesseln' {
+        $leaf = Split-Path $script:B -Leaf
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        $r = Resolve-HMSettingPaths ([pscustomobject]@{ BackupRoot = "$($script:ND):\$leaf\BACKUPS"; UsmtPath = "$($script:ND):\$leaf\BIN"; SoftwareFolder = (Join-Path $script:A 'BIN') }) $script:B -AutoRebase
+        $fb = @($r.Findings | Where-Object { $_.Key -eq 'BackupRoot' })[0]
+        $fu = @($r.Findings | Where-Object { $_.Key -eq 'UsmtPath' })[0]
+        $fs = @($r.Findings | Where-Object { $_.Key -eq 'SoftwareFolder' })[0]
+        $fb.Persist | Should -BeTrue; $fb.Ask | Should -BeTrue
+        $fu.Kind | Should -Be 'Drive'; $fu.Persist | Should -BeFalse; $fu.Applied | Should -BeTrue
+        $fu.OldRoot | Should -Be $fb.OldRoot
+        $r.Settings.UsmtPath | Should -Be (Join-Path $script:B 'BIN')
+        $fs.Kind | Should -Be 'Folder'; $fs.Persist | Should -BeTrue
     }
     It 'Fehltreffer: normales externes Ziel mit fehlendem Laufwerk ist KEIN Befund, auch wenn der Endteil im Programmordner existiert' {
         New-Item -ItemType Directory -Path (Join-Path $script:B 'Softwareverteilung') -Force | Out-Null
@@ -298,12 +315,10 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
         $script:Settings.UsmtPath | Should -Be (Join-Path $y 'BIN')
         Get-HMBackupRootBlock -Create | Should -Be ''
     }
-    It 'automatische Werte (UsmtPath, Software, Treiber, Nach-Skript) bei Regel (b): dauerhaft relativ gespeichert, ohne Frage' {
-        $x = New-PfInst 'Auto\HUMig' @{ BackupRoot = 'BACKUPS'; UsmtPath = "$($script:ND):\HUMig\BIN"; SoftwareFolder = "$($script:ND):\HUMig\Software"; DriverFolder = "$($script:ND):\HUMig\Treiber"; Restore = @{ PostScript = "$($script:ND):\HUMig\Tools\nach.ps1" } }
-        New-Item -ItemType Directory -Path (Join-Path $x 'BIN') -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $x 'Software') -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $x 'Treiber') -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $x 'Tools') -Force | Out-Null
+    It 'Laufwerk fehlt ohne Befund beim Backup-Ordner: UsmtPath, Software, Treiber, Nach-Skript gelten nur fuer die Sitzung, settings.json bleibt unveraendert, Konsole nennt es' {
+        $old = "$($script:ND):\HUMig"
+        $x = New-PfInst 'Auto\HUMig' @{ BackupRoot = 'BACKUPS'; UsmtPath = "$old\BIN"; SoftwareFolder = "$old\Software"; DriverFolder = "$old\Treiber"; Restore = @{ PostScript = "$old\Tools\nach.ps1" } }
+        foreach ($n in 'BIN', 'Software', 'Treiber', 'Tools') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
         Set-Content -LiteralPath (Join-Path $x 'Tools\nach.ps1') -Value '#'
         Use-PfInst $x
         $script:HMBackupRootPending | Should -BeFalse
@@ -311,8 +326,63 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
         Invoke-HMPathCopyCheck
         $script:Dlg | Should -BeNullOrEmpty
         $j = Get-PfSettings $x
-        $j.UsmtPath | Should -Be 'BIN'; $j.SoftwareFolder | Should -Be 'Software'; $j.DriverFolder | Should -Be 'Treiber'; $j.Restore.PostScript | Should -Be 'Tools\nach.ps1'
+        $j.UsmtPath | Should -Be "$old\BIN"; $j.SoftwareFolder | Should -Be "$old\Software"; $j.DriverFolder | Should -Be "$old\Treiber"; $j.Restore.PostScript | Should -Be "$old\Tools\nach.ps1"
+        $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
         $script:Settings.SoftwareFolder | Should -Be (Join-Path $x 'Software')
+        $script:Settings.DriverFolder | Should -Be (Join-Path $x 'Treiber')
+        $script:Settings.Restore.PostScript | Should -Be (Join-Path $x 'Tools\nach.ps1')
+        @($script:Con | Where-Object { $_ -like 'Info|HUMig wurde kopiert: UsmtPath zeigte auf*gilt bis zum Beenden*' }).Count | Should -Be 1
+    }
+    It 'Laufwerk fehlt, Backup-Ordner hat denselben alten Anfang: Ja = alle vier Werte dauerhaft relativ gespeichert, Konsole nennt es' {
+        $old = "$($script:ND):\HUMig"
+        $x = New-PfInst 'Dauer\HUMig' @{ BackupRoot = "$old\BACKUPS"; UsmtPath = "$old\BIN"; SoftwareFolder = "$old\Software"; DriverFolder = "$old\Treiber"; Restore = @{ PostScript = "$old\Tools\nach.ps1" } }
+        foreach ($n in 'BACKUPS', 'BIN', 'Software', 'Treiber', 'Tools') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+        Set-Content -LiteralPath (Join-Path $x 'Tools\nach.ps1') -Value '#'
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeTrue
+        $script:Ans = 'Yes'
+        Invoke-HMPathCopyCheck
+        $j = Get-PfSettings $x
+        $j.BackupRoot | Should -Be ''
+        $j.UsmtPath | Should -Be 'BIN'; $j.SoftwareFolder | Should -Be 'Software'; $j.DriverFolder | Should -Be 'Treiber'; $j.Restore.PostScript | Should -Be 'Tools\nach.ps1'
+        @($script:Con | Where-Object { $_ -like 'Info|HUMig wurde kopiert: UsmtPath zeigte auf*wird dauerhaft gespeichert, wenn*' }).Count | Should -Be 1
+        @($script:Con | Where-Object { $_ -like 'Info|UsmtPath: jetzt dauerhaft*' }).Count | Should -Be 1
+    }
+    It 'Laufwerk fehlt, gleicher alter Anfang, aber Nein oder Spaeter entscheiden: nichts davon wird gespeichert (nur Sitzung)' {
+        foreach ($ans in 'No', 'Cancel') {
+            $old = "$($script:ND):\HUMig"
+            $x = New-PfInst "Kein$ans\HUMig" @{ BackupRoot = "$old\BACKUPS"; UsmtPath = "$old\BIN"; SoftwareFolder = "$old\Software" }
+            foreach ($n in 'BACKUPS', 'BIN', 'Software') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+            Use-PfInst $x
+            $script:Ans = $ans
+            Invoke-HMPathCopyCheck
+            $j = Get-PfSettings $x
+            $j.UsmtPath | Should -Be "$old\BIN"; $j.SoftwareFolder | Should -Be "$old\Software"
+            $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
+        }
+    }
+    It 'Laufwerk fehlt, Ja beim Backup-Ordner, aber der Wert hatte einen ANDEREN alten Anfang: Backup-Ordner dauerhaft, der Wert nur fuer die Sitzung' {
+        $old = "$($script:ND):\HUMig"
+        $x = New-PfInst 'Anders\HUMig' @{ BackupRoot = "$old\BACKUPS"; UsmtPath = "$($script:ND):\Alt\HUMig\BIN"; SoftwareFolder = "$old\Software" }
+        foreach ($n in 'BACKUPS', 'BIN', 'Software') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+        Use-PfInst $x
+        $script:Ans = 'Yes'
+        Invoke-HMPathCopyCheck
+        $j = Get-PfSettings $x
+        $j.BackupRoot | Should -Be ''
+        $j.SoftwareFolder | Should -Be 'Software'
+        $j.UsmtPath | Should -Be "$($script:ND):\Alt\HUMig\BIN"
+        $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
+    }
+    It 'anderer HUMig-Ordner (kopierte Installation, Ort bekannt): Werte werden wie gebaut ohne Frage dauerhaft relativ gespeichert' {
+        $x = New-PfInst 'Kopie\HUMig' @{ BackupRoot = 'BACKUPS'; UsmtPath = (Join-Path $script:A 'BIN'); SoftwareFolder = (Join-Path $script:A 'Software') }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BIN'), (Join-Path $x 'Software'), (Join-Path $script:A 'Software') -Force | Out-Null
+        Use-PfInst $x
+        $script:Dlg = $null
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        $j = Get-PfSettings $x
+        $j.UsmtPath | Should -Be 'BIN'; $j.SoftwareFolder | Should -Be 'Software'
     }
     It 'Gegenfall: bewusstes externes Ziel X:\HUMig\BACKUPS auf nicht angesteckter Platte, Programm in einem anderen Ordner HUMig: es wird gefragt (nicht still umgestellt), Alten Ordner behalten merkt dauerhaft' {
         $x = New-PfInst 'Tools\HUMig' @{ BackupRoot = "$($script:ND):\HUMig\BACKUPS" }

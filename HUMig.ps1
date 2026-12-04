@@ -940,12 +940,18 @@ function Invoke-HMPathCopyCheck {
     $fs = @($script:PathFindings)
     if (-not $fs.Count) { return }
     $canSave = Test-HMSettingsWritable
-    # Befund "Laufwerk fehlt" (Kind Drive) wird NIE dauerhaft gespeichert: die Umstellung gilt nur fuer diese Sitzung
+    # Befund "Laufwerk fehlt" (Kind Drive, ausser Backup-Ordner): die Umstellung gilt nur fuer diese Sitzung (settings.json bleibt unveraendert).
+    # Dauerhaft wird sie nur gespeichert, wenn der Backup-Ordner denselben alten Anfang (OldRoot) hatte UND die Rueckfrage zum Backup-Ordner
+    # mit "Im Programmordner speichern" beantwortet wird (siehe unten). Befund "anderer HUMig-Ordner" (Kind Folder) wird wie bisher gespeichert.
     $sessNote = 'gilt bis zum Beenden; dauerhaft: Ordner in den Einstellungen waehlen'
+    $pendNote = 'gilt bis zum Beenden; wird dauerhaft gespeichert, wenn beim Backup-Ordner "Im Programmordner speichern" gewaehlt wird'
+    $askF = @($fs | Where-Object { $_.Ask })[0]
+    $sameRoot = { param($a, $b) $a -and $b -and ("$($a.OldRoot)".TrimEnd('\') -ne '') -and ("$($a.OldRoot)".TrimEnd('\') -ieq "$($b.OldRoot)".TrimEnd('\')) }
     foreach ($f in @($fs | Where-Object { -not $_.Ask })) {
         $why = $(if ($f.Kind -eq 'Folder') { 'anderer HUMig-Ordner' } else { "Laufwerk $($f.Other) nicht vorhanden" })
         if ($f.Applied) {
-            $note = $(if (-not $f.Persist) { " ($sessNote)" } elseif (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' } else { '' })
+            $pend = [bool](-not $f.Persist -and $script:HMBackupRootPending -and (& $sameRoot $f $askF))
+            $note = $(if (-not $f.Persist) { " ($(if ($pend) { $pendNote } else { $sessNote }))" } elseif (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' } else { '' })
             Out-Console "HUMig wurde kopiert: $($f.Key) zeigte auf $($f.Old) ($why) - jetzt $($f.Resolved) im Programmordner$note." 'Info'
             if ($f.Persist -and $canSave) { Set-HMStoredPathValue $f.Key $f.Scope $f.Suggest }
         } else {
@@ -961,7 +967,14 @@ function Invoke-HMPathCopyCheck {
     $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`n$jaText`nAlten Ordner behalten = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)`nSpaeter entscheiden (oder Fenster schliessen) = nichts speichern, bis dahin kein Backup und kein Loeschen, die Frage kommt beim naechsten Start wieder"
     $ans = "$(Show-HMDialogBox -Owner $script:Window -Text $q -Title 'HUMig - Backup-Ordner' -Mode 'YesNoCancel' -Icon 'Question' -Default 'Yes' -Labels @{ Yes = 'Im Programmordner speichern'; No = 'Alten Ordner behalten'; Cancel = 'Spaeter entscheiden' })"
     if ($ans -eq 'Yes') {
-        if ($dauer) { Set-HMStoredPathValue 'BackupRoot' $bf.Scope (ConvertTo-HMStoredBackupRoot "$($bf.Resolved)" $script:AppRoot -Profile:($bf.Scope -eq 'Profile')) }
+        if ($dauer) {
+            Set-HMStoredPathValue 'BackupRoot' $bf.Scope (ConvertTo-HMStoredBackupRoot "$($bf.Resolved)" $script:AppRoot -Profile:($bf.Scope -eq 'Profile'))
+            # Werte mit "Laufwerk fehlt" und demselben alten Anfang wie der Backup-Ordner: jetzt dauerhaft relativ speichern
+            foreach ($pf in @($fs | Where-Object { -not $_.Ask -and $_.Applied -and $_.Kind -eq 'Drive' -and -not $_.Persist -and (& $sameRoot $_ $bf) })) {
+                Set-HMStoredPathValue $pf.Key $pf.Scope $pf.Suggest
+                Out-Console "$($pf.Key): jetzt dauerhaft im Programmordner gespeichert ($($pf.Suggest))." 'Info'
+            }
+        }
         else {
             $script:PathOverrides['BackupRoot'] = [pscustomobject]@{ Old = "$($bf.Old)"; Suggest = "$($bf.Suggest)" }; Import-AppConfig
             Out-Console $(if ($bf.Persist) { 'Hinweis: settings.json ist nicht beschreibbar - die Umstellung gilt nur bis zum Beenden, die Frage kommt beim naechsten Start wieder.' } else { 'Hinweis: Die Umstellung gilt bis zum Beenden; dauerhaft: Backup-Ordner in den Einstellungen waehlen (die Frage kommt beim naechsten Start wieder).' }) 'Warning'

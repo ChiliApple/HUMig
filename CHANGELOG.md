@@ -1,5 +1,66 @@
 ﻿# Changelog
 
+## v2.1.34 - 2026-12-04
+### 📁 Backup-Ordner
+- **HUMig samt Einstellungen kopiert:** Wird HUMig an einen anderen Ort kopiert (z. B. auf eine USB-Platte) und zeigt der Backup-Ordner noch auf den alten Ort, fragt HUMig beim Start einmal, wohin die Backups sollen.
+  - Drei Knöpfe: "Im Programmordner speichern", "Alten Ordner behalten" und "Spaeter entscheiden".
+  - Bis zur Antwort wird nichts gesichert, nichts gelöscht und nichts angelegt, auch kein Zeitplan. Bei "Spaeter entscheiden" kommt die Frage beim nächsten Start wieder.
+  - "Alten Ordner behalten" merkt sich die Wahl. Gefragt wird erst wieder, wenn HUMig an einen anderen Ort kopiert wird.
+  - Wählst du in den Einstellungen selbst einen Backup-Ordner, gilt das als Antwort, es kommt keine Frage.
+  - Ein geplanter Lauf lenkt nie um, er schreibt nur eine Warnung ins Protokoll.
+- **Programmordner als Maßstab:** Die Ordner für USMT, Software, Treiber und das Nach-Skript folgen dem Programmordner, sobald es sie dort gibt. Es kommt keine Frage, die Konsole nennt die Umstellung.
+  - Wurde HUMig in einen anderen HUMig-Ordner kopiert, speichert HUMig die Umstellung dauerhaft.
+  - Fehlt nur das alte Laufwerk (z. B. eine USB-Platte mit anderem Buchstaben), gilt die Umstellung zunächst nur bis zum Beenden, die Einstellungen bleiben unverändert. Dauerhaft gespeichert wird sie nur, wenn der Backup-Ordner denselben alten Anfang hatte und du bei der Frage "Im Programmordner speichern" wählst.
+- **Speicherung ohne Laufwerksbuchstaben:** Ordner im Programmordner speichert HUMig relativ. Eine USB-Platte darf dadurch an jedem PC einen anderen Buchstaben haben. Die Einstellungen zeigen weiter den vollen Pfad, der Standardordner BACKUPS bleibt leer gespeichert.
+- **Nicht erreichbarer Backup-Ordner:** Fehlt das Laufwerk oder ist die Freigabe weg, meldet HUMig das vor dem Start mit Ordner und Grund und sagt, was zu tun ist. Liegt derselbe Ordner jetzt auf einem anderen Laufwerk, steht das als Vorschlag dabei. Das gilt auch für Inventar- und Autopilot-Export.
+- **Ordnerrechte-Prüfung:** Die Meldung beim Start nennt den Ordner, in den wirklich gesichert wird. Liegt er außerhalb des Programmordners, sagt sie, dass HUMig dort keine Rechte ändert.
+### 💾 Backup
+- **"Zugriff verweigert" wird nachgeholt:** Dateien, die das Backup-Konto nicht lesen darf, holt HUMig mit Backup-Recht nach, wenn HUMig als Administrator läuft.
+  - Die Meldung nennt, wie viele Dateien so nachgeholt wurden.
+  - Verschlüsselte Dateien (EFS) kann nur ihr Besitzer sichern. Die Meldung nennt sie als solche und sagt, dass du dafür als dieser Benutzer anmelden und sichern musst.
+- **Genauere Meldungen:** Bei gescheiterten Dateien nennt die Meldung die Ursache (Zugriff verweigert, gesperrt) und, wenn alle im selben Ordner liegen, den Ordner.
+- **Desktop-Symbole:** Das Backup merkt sich auch Bildschirmauflösung, Zahl der Bildschirme und Skalierung des Quell-PCs.
+### ♻️ Restore
+- **Schnellzugriff, Taskleiste und Startmenü:** Diese Windows-Zustandsdateien werden auch bei eingeschaltetem "Neuere Dateien am Ziel nicht überschreiben" zurückgespielt, weil Windows sie am neuen PC selbst sofort neu anlegt.
+  - Die vorhandene Datei am Ziel sichert HUMig vorher in den Ordner HUMig-vorher neben ihr, bei jedem Restore in einen eigenen Unterordner mit Datum und Uhrzeit. Die drei neuesten bleiben, ältere löscht HUMig.
+  - Gesichert werden nur die Dateien direkt im Ordner, keine Verknüpfungen und keine Unterordner. Die Sicherung entsteht erst in einem Hilfsordner und wird nach dem Erfolg umbenannt.
+  - Gelingt die Sicherung nicht, überschreibt HUMig die Datei nicht: neuere Dateien am Ziel bleiben, die Meldung nennt das als Warnung.
+  - Der Ordner HUMig-vorher wird bei Backup und Restore nie mitgesichert und nie zurückgespielt.
+  - Die Vorschau und die Zusammenfassung nennen diese Dateien eigens.
+- **Windows-Einstellungen (USMT):** Ein unvollständiger USMT-Ordner wird übersprungen und mit dem Fehlenden genannt. HUMig nimmt dann den nächsten vollständigen.
+  - Ist kein Ordner vollständig, nennt die Meldung alle geprüften Ordner und was dort fehlt, im Backup, im Restore und in den Einstellungen.
+  - Die Fehlercodes von LoadState werden erklärt (z. B. 26, 27, 28, 29, 36, 38, 61, 71, 72).
+  - Die Meldung nennt den richtigen Ort des Protokolls. Zusätzlich liegt eine Kopie im Backup-Ordner.
+  - Die letzten Fehlerzeilen des Protokolls stehen in der Konsole und im Restore-Protokoll.
+- **Desktop-Symbole:** Liegen die Symbole noch nicht am Desktop (z. B. weil der Desktop in OneDrive liegt und erst synchronisiert), versucht HUMig die Anordnung jede Minute neu, bis zu 30 Minuten lang, und läuft dabei im Hintergrund.
+  - Das Ergebnis steht im Erstanmelde-Protokoll HUMig_FirstLogon.log des Benutzers.
+  - Haben Quell- und Ziel-PC eine andere Auflösung, Bildschirmzahl oder Skalierung, steht dort ein Hinweis. Umgerechnet wird nichts.
+- **Store-Programme erkannt:** Programme, die als Store- bzw. MSIX-App installiert sind, gelten am Ziel als installiert.
+- **Klarere Meldung vor dem Restore:** Sie unterscheidet "Programm konnte nicht installiert werden (Fehler)", "Kein Paket im Katalog - bitte von Hand installieren" und "Programm nicht installiert".
+### 📦 Programme installieren
+- **Zweite Versuche bei WinGet:** Bei drei bekannten Fehlern versucht HUMig es von selbst noch einmal, bei Installation und Update.
+  - Andere Installation läuft: HUMig wartet bis zu 10 Minuten, endet früher, sobald Windows Installer frei ist. Die Konsole zeigt "Versuch k von m".
+  - Hat ein Programm die volle Wartezeit genutzt und scheitert trotzdem, bekommen die folgenden Programme desselben Laufs nur noch einen Versuch. Das Protokoll nennt den Grund. Der nächste Lauf wartet wieder voll.
+  - Archiv nicht entpackbar: zweiter Versuch mit dem Windows-Entpacker (nur bei Läufen als SYSTEM).
+  - Kein Installer für alle Benutzer: zweiter Versuch ohne diese Festlegung (nur bei der Installation).
+  - Gelingt dieser zweite Versuch als SYSTEM, zählt das als Erfolg mit Hinweis im Protokoll: ohne Festlegung auf alle Benutzer installiert, am Ziel prüfen, ob das Programm für den Benutzer vorhanden ist.
+  - Scheitert auch der zweite Versuch, sagt die Meldung, was als Nächstes zu tun ist.
+### 🎨 Oberfläche
+- **Restore, Trenner:** Die Grenze zwischen Backup-Liste und Modulen lässt sich verschieben und wird gemerkt.
+- **Sichtbarer Griff:** Alle Trennleisten, auch die über der Konsole, haben jetzt einen erkennbaren Griff, der beim Darüberfahren blau wird.
+- **Alle und Keine:** Zwei Knöpfe bei den Modulen im Restore haken alle wählbaren Module an bzw. ab. Sie gehen nur bei genau einem markierten Backup.
+### ⚠️ Nach dem Update
+- **Kopierte Installationen:** Wurde HUMig schon samt Einstellungen kopiert, kommt beim ersten Start die Frage nach dem Backup-Ordner.
+- **Windows-Entpacker für WinGet:** Scheitert ein Programm als SYSTEM am Entpacken, setzt HUMig in der WinGet-Einstellung des Systemkontos den Entpacker auf den von Windows. Die Einstellung bleibt danach gesetzt, die alte Datei liegt daneben als settings.json.HUMig-vorher.
+### 🚧 Grenzen
+- Nicht an einem frischen Windows 11 26H2 als Ziel geprüft.
+- Symbolpositionen werden bei anderer Auflösung oder Skalierung nicht umgerechnet, HUMig weist nur darauf hin.
+- Verschlüsselte Dateien (EFS) kann nur der Besitzer sichern.
+- Das Nachholen mit Backup-Recht gilt nicht im Benutzer-Modus und nicht für Quellen über das Netz.
+- Das Update-Skript Pull.ps1 kennt die Speicherung ohne Laufwerksbuchstaben für eigene Unterordner noch nicht. Der Standardordner BACKUPS bleibt geschützt, einen eigenen Backup-Unterordner im Programmordner schützt das Update-Skript nicht von selbst.
+### ✅ Qualität
+- **Tests:** 1005 bestanden.
+
 ## v2.1.33 - 2026-11-26
 ### 🧰 Fremde Werkzeuge
 - **WinGet-Modul, Prüfung des Herausgebers:** Auch die von Microsoft signierten Laufzeitdateien des Moduls (WindowsPackageManager.dll, Microsoft.Management.Deployment, winrtact.dll) müssen vom erwarteten Herausgeber stammen.

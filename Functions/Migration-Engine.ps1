@@ -105,20 +105,22 @@ function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$
 #      (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter relativ zum Programmordner es gibt.
 #      Normale externe Ziele mit fehlendem Laufwerk (USB-Platte nicht angesteckt) sind KEIN Befund.
 # Rueckgabe: $null oder Old, Kind (Folder|Drive), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
-# Persist: immer $true. Beide Regeln sind Pfade in DIESE Installation unter altem Ort bzw. altem Laufwerksbuchstaben (wandernde USB-SSD),
-# die Umstellung wird dauerhaft relativ gespeichert (der Wert haengt dann nicht mehr am Buchstaben)
+# OldRoot: alter Programmordner am Anfang des Werts (Ordner mit HUMig.ps1 bzw. Laufwerk + Pfad bis zum Programmordner-Namen).
+# Persist: $true = der Wert darf dauerhaft relativ gespeichert werden (der Wert haengt dann nicht mehr am Buchstaben). Fuer Befunde "Laufwerk fehlt"
+# setzt Resolve-HMSettingPaths das bei allen Schluesseln ausser BackupRoot auf $false (nur Sitzung); dauerhaft nur nach Ja beim Backup-Ordner
+# mit demselben OldRoot (Invoke-HMPathCopyCheck in HUMig.ps1).
 function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
     $v = "$Value".Trim()
     if (-not $v -or -not (Test-HMPathAbsolute $v)) { return $null }
     $full = Get-HMNormPath $v; $root = Get-HMNormPath $AppRoot
     if (-not $full -or -not $root) { return $null }
     if (Test-HMPathInside $full $root) { return $null }
-    $rest = $null; $kind = ''; $other = ''
+    $rest = $null; $kind = ''; $other = ''; $oldRoot = ''
     $c = $full
     for ($i = 0; $i -le 5 -and $c; $i++) {
         $hit = $false
         try { $hit = Test-Path -LiteralPath ([System.IO.Path]::Combine($c, 'HUMig.ps1')) -PathType Leaf } catch { $hit = $false }
-        if ($hit) { $other = $c; $rest = $full.Substring($c.Length).TrimStart('\'); $kind = 'Folder'; break }
+        if ($hit) { $other = $c; $oldRoot = $c; $rest = $full.Substring($c.Length).TrimStart('\'); $kind = 'Folder'; break }
         $par = ''
         try { $par = [System.IO.Path]::GetDirectoryName($c) } catch { $par = '' }
         if (-not $par -or $par -eq $c) { break }
@@ -136,14 +138,14 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
                 $suf = $(if ($k + 1 -lt $segs.Count) { ($segs[($k + 1)..($segs.Count - 1)] -join '\') } else { '' })
                 $ex = $true
                 if ($suf) { try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false } }
-                if ($ex) { $rest = $suf }
+                if ($ex) { $rest = $suf; $oldRoot = "${dl}:\" + ($segs[0..$k] -join '\') }
             }
             if ($null -ne $rest) { $kind = 'Drive'; $other = "${dl}:" }
         }
     }
     if ($null -eq $rest) { return $null }
     $sug = $(if ($rest) { $rest } else { '.' })
-    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = $true }
+    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; OldRoot = $oldRoot; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = $true }
 }
 # Wirksame Einstellungen: alle app-eigenen Pfade aufgeloest (Rueckgabe: neues Objekt, das Eingabeobjekt bleibt unveraendert).
 # -ProfileKeys: Schluessel, deren Wert aus dem Standort-Profil stammt (nur fuer die Zuordnung der Befunde).
@@ -169,7 +171,7 @@ function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileK
             $ok = $false; try { $ok = Test-Path -LiteralPath $f.Resolved } catch { $ok = $false }
             if ($ok) { $eff = $f.Resolved; $auto = $true }
         }
-        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = $f.Persist; Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
+        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; OldRoot = $f.OldRoot; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = ($f.Persist -and ($Key -eq 'BackupRoot' -or $f.Kind -ne 'Drive')); Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
         return $eff
     }
     foreach ($key in @('BackupRoot', 'UsmtPath', 'SoftwareFolder', 'DriverFolder')) {
@@ -999,7 +1001,10 @@ function Find-HMDeletedInBackup {
     if (-not $NoRecurse) { $a.Add('/E') }
     foreach ($o in @('/L', '/XO', '/XN', '/XC', '/XX', '/XJ', '/R:0', '/W:0', '/NP', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/FP')) { $a.Add($o) }
     if ($NoHidden) { $a.Add('/XA:SHO') } else { $a.Add('/XA:O') }
-    if (@($XD).Count) { $a.Add('/XD'); foreach ($x in $XD) { $a.Add('"' + "$x".TrimEnd('\') + '"') } }
+    # HUMig-vorher nie vergleichen (siehe Invoke-HMRobocopy)
+    $xdAll = @($XD | Where-Object { $_ })
+    if (@($xdAll | Where-Object { "$_".TrimEnd('\') -ieq 'HUMig-vorher' }).Count -eq 0) { $xdAll += 'HUMig-vorher' }
+    $a.Add('/XD'); foreach ($x in $xdAll) { $a.Add('"' + "$x".TrimEnd('\') + '"') }
     if (@($XF).Count) { $a.Add('/XF'); foreach ($x in $XF) { $a.Add('"' + $x + '"') } }
     $tmpLog = [System.IO.Path]::Combine($env:TEMP, "HMdel_$([guid]::NewGuid().ToString('N')).log")
     $a.Add("/UNILOG:`"$tmpLog`"")
@@ -1715,7 +1720,10 @@ function Invoke-HMRobocopy {
     if ($ListOnly) { $a.Add('/L') }
     if ($ExcludeOlder) { $a.Add('/XO') }
     if ($BackupMode) { $a.Add('/B') }
-    if ($XD.Count) { $a.Add('/XD'); foreach ($x in $XD) { $a.Add('"' + $x.TrimEnd('\') + '"') } }
+    # HUMig-vorher (Sicherung ueberschriebener Zieldateien beim Restore) gehoert nie zu Backup oder Restore: bei JEDEM Lauf als Ordnername ausschliessen
+    $xdAll = @($XD | Where-Object { $_ })
+    if (@($xdAll | Where-Object { "$_".TrimEnd('\') -ieq 'HUMig-vorher' }).Count -eq 0) { $xdAll += 'HUMig-vorher' }
+    $a.Add('/XD'); foreach ($x in $xdAll) { $a.Add('"' + "$x".TrimEnd('\') + '"') }
     if ($XF.Count) { $a.Add('/XF'); foreach ($x in $XF) { $a.Add('"' + $x + '"') } }
     $tmpLog = [System.IO.Path]::Combine($env:TEMP, "HMrc_$([guid]::NewGuid().ToString('N')).log")
     $a.Add("/UNILOG:`"$tmpLog`"")
@@ -3363,14 +3371,28 @@ function Find-HMUsmt([hashtable]$Ctx) {
         "${env:ProgramFiles(x86)}\Windows Kits\10\Assessment and Deployment Kit\User State Migration Tool\amd64"
     )
     $skipped = New-Object System.Collections.Generic.List[string]
+    $checked = New-Object System.Collections.Generic.List[string]   # alle geprueften Orte mit Grund - fuer die Meldung, wenn nichts gefunden wird
     foreach ($c in $cands) {
-        if (-not $c -or -not (Test-Path -LiteralPath (Join-Path $c 'scanstate.exe'))) { continue }
+        if (-not $c) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $c 'scanstate.exe'))) {
+            if (-not $checked.Contains("$c (keine scanstate.exe)")) { $checked.Add("$c (keine scanstate.exe)") }
+            continue
+        }
         $miss = @(Get-HMUsmtMissing $c)
-        if (-not $miss.Count) { $Ctx.UsmtSkipped = $skipped.ToArray(); return $c }
-        $skipped.Add("USMT-Ordner unvollstaendig, uebersprungen: $c - es fehlt: $((@($miss | Select-Object -First 5)) -join ', ')$(if ($miss.Count -gt 5) { ' ...' })")
+        if (-not $miss.Count) { $Ctx.UsmtSkipped = $skipped.ToArray(); $Ctx.UsmtChecked = @(); return $c }
+        $why = "$((@($miss | Select-Object -First 5)) -join ', ')$(if ($miss.Count -gt 5) { ' ...' })"
+        $skipped.Add("USMT-Ordner unvollstaendig, uebersprungen: $c - es fehlt: $why")
+        $checked.Add("$c (unvollstaendig, es fehlt: $why)")
     }
     $Ctx.UsmtSkipped = $skipped.ToArray()
+    $Ctx.UsmtChecked = $checked.ToArray()
     return $null
+}
+# Zusatz fuer die Meldung "USMT nicht gefunden": welche Orte geprueft wurden und was dort fehlt (nach Find-HMUsmt; leer, wenn nichts bekannt)
+function Get-HMUsmtNotFoundText([hashtable]$Ctx) {
+    $ck = @(@($Ctx.UsmtChecked) | Where-Object { $_ })
+    if (-not $ck.Count) { return '' }
+    return "Geprueft: $($ck -join '; ')"
 }
 
 # Ist ein USMT-Ordner vollstaendig? Rueckgabe: Namen der fehlenden Teile (leer = vollstaendig).
@@ -3400,7 +3422,7 @@ function Get-HMUsmtXmlArgs([string]$XmlDir) {
 function Backup-HMUsmt {
     param([hashtable]$Ctx, $Job, $Module)
     $usmt = Find-HMUsmt $Ctx
-    if (-not $usmt) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = 'USMT nicht gefunden (Einstellungen > USMT-Pfad oder BIN\USMT\amd64, Windows ADK)'; Bytes = 0; Source = '' } }
+    if (-not $usmt) { $nf = Get-HMUsmtNotFoundText $Ctx; return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = "USMT nicht gefunden (Einstellungen > USMT-Pfad oder BIN\USMT\amd64, Windows ADK)$(if ($nf) { '. ' + $nf })"; Bytes = 0; Source = '' } }
     if (-not $Ctx.Account) { return [pscustomobject]@{ Name = 'Usmt'; Status = 'Error'; Msg = 'Kontoname des Benutzers unbekannt (SID nicht aufloesbar)'; Bytes = 0; Source = '' } }
     $xmlDir = Join-Path $Ctx.ToolRoot 'Config\USMT'
     $store = Join-Path (Join-Path $Ctx.BackupPath $Module.Id) 'STORE'
@@ -4911,28 +4933,77 @@ function Add-HMLinkSkipped([hashtable]$Ctx, [string]$Name) {
 function Find-HMUnsafeLinks([hashtable]$Ctx, [string]$DstLocal, [string]$RootLocal, [string[]]$RelDirs = $null) {
     try { return @(Invoke-HMTarget $Ctx $script:HMUnsafeLinkScript @($DstLocal, $RootLocal, 50, $RelDirs)) } catch { return @([pscustomobject]@{ Path = $DstLocal; Target = '?'; Dir = $true; Error = "$($_.Exception.Message)" }) }
 }
-# Vorhandene Zieldateien eines Eintrags mit IgnoreKeepNewer einmal sichern: Ordner HUMig-vorher im selben Verzeichnis, nur beim ersten Mal
-# (eine vorhandene Sicherung wird nie ueberschrieben). Files = Dateimuster des Eintrags (leer = ganzer Ordner). Fehler stoppen den Restore nicht.
-# Rueckgabe: Saved (Anzahl), Existing (Sicherung gab es schon), Dir, Error
+# Ordner aus HUMig-vorher loeschen, ohne einem Reparse-Punkt zu folgen: nur flache Staende (Dateien ohne Reparse-Attribut) werden entfernt,
+# enthaelt der Ordner etwas anderes (Unterordner, Verknuepfung), bleibt er unangetastet liegen. Rueckgabe: geloescht ja/nein
+function Remove-HMBeforeDir {
+    param([string]$Path)
+    try {
+        $reparse = [System.IO.FileAttributes]::ReparsePoint
+        $it = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (($it.Attributes -band $reparse) -or -not $it.PSIsContainer) { return $false }
+        foreach ($c in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) {
+            if ($c.PSIsContainer -or ($c.Attributes -band $reparse)) { return $false }
+        }
+        foreach ($c in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) { Remove-Item -LiteralPath $c.FullName -Force -ErrorAction Stop }
+        Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+        return $true
+    } catch { return $false }
+}
+# Vorhandene Zieldateien eines Eintrags mit IgnoreKeepNewer vor dem Ersetzen sichern: je Restore-Lauf ein eigener Unterordner
+# HUMig-vorher\<yyyyMMdd-HHmmss> im selben Verzeichnis, die $Keep neuesten bleiben (nur dort wird aufgeraeumt, nie ueber einen Reparse-Punkt).
+# Gesichert werden nur die Dateien direkt im Ordner (Files = Dateimuster des Eintrags, leer = alle Dateien des Ordners), keine Unterordner,
+# keine Verknuepfungen (Attribut ReparsePoint); HUMig-vorher selbst ist ein Ordner und wird nie mitgesichert.
+# Atomar: erst in <Zeit>.tmp, nach Erfolg umbenannt; ein halber Hilfsordner wird geloescht. Ein alter flacher Stand (Dateien direkt in
+# HUMig-vorher aus einem Teststand) bleibt unangetastet. Fehler stoppen den Restore nicht, der Aufrufer ueberschreibt dann aber nichts.
+# Rueckgabe: Saved (Anzahl), Dir (neuer Unterordner), Removed (aelter als $Keep geloescht), Error
 function Save-HMShellStateBefore {
-    param([string]$Dst, [string[]]$Files = @())
+    param([string]$Dst, [string[]]$Files = @(), [int]$Keep = 3)
     $bdir = Join-Path $Dst 'HUMig-vorher'
-    $res = [pscustomobject]@{ Saved = 0; Existing = $false; Dir = $bdir; Error = '' }
+    $res = [pscustomobject]@{ Saved = 0; Dir = $bdir; Removed = 0; Error = '' }
+    $tmp = $null
     try {
         if (-not (Test-Path -LiteralPath $Dst -PathType Container)) { return $res }
-        if (Test-Path -LiteralPath $bdir) { $res.Existing = $true; return $res }
-        $base = $Dst.TrimEnd('\')
-        $all = if (@($Files).Count) { @(foreach ($p in $Files) { Get-ChildItem -LiteralPath $Dst -Filter $p -File -Force -ErrorAction SilentlyContinue }) }
-               else { @(Get-ChildItem -LiteralPath $Dst -File -Force -Recurse -ErrorAction SilentlyContinue) }
-        $all = @($all | Where-Object { $_ } | Sort-Object FullName -Unique)
+        $reparse = [System.IO.FileAttributes]::ReparsePoint
+        $cand = if (@($Files).Count) { @(foreach ($p in $Files) { Get-ChildItem -LiteralPath $Dst -Filter $p -File -Force -ErrorAction Stop }) }
+                else { @(Get-ChildItem -LiteralPath $Dst -File -Force -ErrorAction Stop) }
+        $all = @($cand | Where-Object { $_ -and -not ($_.Attributes -band $reparse) } | Sort-Object FullName -Unique)
+        if ($all.Count -eq 0) { return $res }
+        if (Test-Path -LiteralPath $bdir) {
+            if ((Get-Item -LiteralPath $bdir -Force).Attributes -band $reparse) { throw 'HUMig-vorher ist eine Verknuepfung' }
+        }
+        # Name: aktuelle Zeit, bei Gleichheit oder rueckwaerts gelaufener Uhr mit hochgezaehltem Suffix - der neue Stand sortiert immer ueber allen vorhandenen
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss'); $idx = 1
+        if (Test-Path -LiteralPath $bdir -PathType Container) {
+            foreach ($en in @(Get-ChildItem -LiteralPath $bdir -Directory -Force -ErrorAction Stop | ForEach-Object { $_.Name -replace '\.tmp$', '' } | Where-Object { $_ -match '^\d{8}-\d{6}(-\d+)?$' })) {
+                $es = $en.Substring(0, 15); $ei = $(if ($en.Length -gt 16) { [int]$en.Substring(16) } else { 1 })
+                $cmp = [string]::CompareOrdinal($es, $stamp)
+                if ($cmp -gt 0 -or ($cmp -eq 0 -and $ei -ge $idx)) { $stamp = $es; $idx = $ei + 1 }
+            }
+        }
+        $name = $(if ($idx -le 1) { $stamp } else { "$stamp-$idx" })
+        $tmp = Join-Path $bdir "$name.tmp"
+        New-Item -ItemType Directory -Path $tmp -Force -ErrorAction Stop | Out-Null
         foreach ($f in $all) {
-            $rel = $f.FullName.Substring($base.Length).TrimStart('\')
-            $to = Join-Path $bdir $rel
-            New-Item -ItemType Directory -Path (Split-Path $to -Parent) -Force | Out-Null
-            Copy-Item -LiteralPath $f.FullName -Destination $to -ErrorAction Stop
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $tmp $f.Name) -ErrorAction Stop
             $res.Saved++
         }
-    } catch { $res.Error = "$($_.Exception.Message)" }
+        Rename-Item -LiteralPath $tmp -NewName $name -ErrorAction Stop
+        $tmp = $null
+        $res.Dir = Join-Path $bdir $name
+    } catch {
+        $res.Error = "$($_.Exception.Message)"; $res.Saved = 0
+        if ($tmp) { [void](Remove-HMBeforeDir $tmp) }
+        try { if ((Test-Path -LiteralPath $bdir -PathType Container) -and -not (Get-ChildItem -LiteralPath $bdir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $bdir -Force } } catch { }
+        return $res
+    }
+    # Aufraeumen: nur fertige Staende (Zeitname) und liegengebliebene Hilfsordner; die $Keep neuesten Staende bleiben. Fehler hier aendern das Ergebnis nicht.
+    try {
+        $dirs = @(Get-ChildItem -LiteralPath $bdir -Directory -Force -ErrorAction Stop | Where-Object { -not ($_.Attributes -band $reparse) })
+        $done = @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?$' } |
+            Sort-Object -Descending -Property @{ Expression = { $_.Name.Substring(0, 15) } }, @{ Expression = { if ($_.Name.Length -gt 16) { [int]$_.Name.Substring(16) } else { 1 } } })
+        foreach ($d in @($done | Select-Object -Skip ([Math]::Max(1, $Keep)))) { if (Remove-HMBeforeDir $d.FullName) { $res.Removed++ } }
+        foreach ($d in @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?\.tmp$' })) { [void](Remove-HMBeforeDir $d.FullName) }
+    } catch { }
     return $res
 }
 function Restore-HMFolderItem {
@@ -4988,14 +5059,17 @@ function Restore-HMFolderItem {
     # Eintrag mit IgnoreKeepNewer (Config\modules.default.json): Windows legt diese Zustandsdateien am Ziel beim ersten Start selbst an und sie sind
     # dann neuer (z.B. Schnellzugriff) - "Neuere am Ziel behalten" gilt hier nicht. Die vorhandene Zieldatei wird vorher einmal gesichert.
     $keepNewer = [bool]$Ctx.Options.KeepNewer
-    $shellNote = ''
+    $shellNote = ''; $shellWarn = $false
     if ($Item.PSObject.Properties['IgnoreKeepNewer'] -and [bool]$Item.IgnoreKeepNewer) {
         $keepNewer = $false
         $sv = Save-HMShellStateBefore -Dst $dst -Files $files
-        if ($sv.Error) { $shellNote = " | $($Item.Name): vorhandene Zieldatei(en) konnten nicht gesichert werden ($($sv.Error))" }
-        elseif ($sv.Saved -gt 0) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt, alte gesichert ($($sv.Saved) in $($sv.Dir))" }
-        elseif ($sv.Existing) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt (alte Sicherung von einem frueheren Lauf bleibt in $($sv.Dir))" }
-        if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" $(if ($sv.Error) { 'Warning' } else { 'Info' }) }
+        if ($sv.Error) {
+            # Sicherung gescheitert: nichts ueberschreiben, /XO bleibt fuer diesen Eintrag an
+            $keepNewer = $true; $shellWarn = $true
+            $shellNote = " | $($Item.Name): vorhandene Zieldatei(en) konnten nicht gesichert werden ($($sv.Error)) - deshalb nichts ueberschrieben, neuere Dateien am Ziel bleiben (Warnung)"
+        }
+        elseif ($sv.Saved -gt 0) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt, alte gesichert ($($sv.Saved) in $($sv.Dir), die 3 neuesten Staende bleiben)" }
+        if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" $(if ($shellWarn) { 'Warning' } else { 'Info' }) }
     }
     $rc = Invoke-HMRobocopy -Job $Job -Source $src -Dest $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -ExcludeOlder:$keepNewer -Threads $Ctx.Threads -LogFile $Ctx.RoboLog
     # Nachpruefung: waehrend des Kopierens im Ziel angelegte Verknuepfung? (Robocopy /XJ wirkt nur auf die Quelle)
@@ -5010,6 +5084,7 @@ function Restore-HMFolderItem {
     $msg = "{0} Dateien, {1} -> {2}" -f $rc.FilesTotal, (Format-HMSize $rc.BytesTotal), $dstLocal
     if ($keepNewer -and $rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) kopiert, neuere/gleiche am Ziel behalten)" }
     if ($shellNote) { $msg += $shellNote }
+    if ($shellWarn -and $st -eq 'OK') { $st = 'Warning' }
     if ($rc.FilesFailed -gt 0) { $msg += ", $($rc.FilesFailed) FEHLGESCHLAGEN (Datei geoeffnet? siehe Robocopy-Log)"; if ($st -ne 'Cancel') { $st = 'Error' } }
     if ($linkNote) { $msg += $linkNote; if ($st -eq 'OK') { $st = 'Warning' } }
     foreach ($s in $syncs) {
@@ -5421,7 +5496,7 @@ function Restore-HMUsmt {
     param([hashtable]$Ctx, $Job)
     $mk = { param($st, $msg) [pscustomobject]@{ Status = $st; Msg = $msg } }
     $usmt = Find-HMUsmt $Ctx
-    if (-not $usmt) { return (& $mk 'Error' 'USMT nicht gefunden - Windows-Einstellungen nicht uebernommen (Einstellungen > USMT-Pfad oder Werkzeuge > USMT einrichten, dann Restore nur mit diesem Modul wiederholen)') }
+    if (-not $usmt) { $nf = Get-HMUsmtNotFoundText $Ctx; return (& $mk 'Error' ("USMT nicht gefunden$(if ($nf) { '. ' + $nf }) - Windows-Einstellungen nicht uebernommen (Einstellungen > USMT-Pfad oder Werkzeuge > USMT einrichten, dann Restore nur mit diesem Modul wiederholen)")) }
     $store = if ($Ctx.Backup.Legacy) { $Ctx.Backup.Path } else { Join-Path (Join-Path $Ctx.Backup.Path 'Usmt') 'STORE' }
     if (-not (Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) { return (& $mk 'Error' "Kein USMT.MIG im Backup ($store) - Windows-Einstellungen nicht uebernommen") }
     $srcAcct = if ($Ctx.Backup.Account) { $Ctx.Backup.Account } else { $null }

@@ -27,6 +27,21 @@ BeforeAll {
         }
         return $Dir
     }
+    # fertige Staende in HUMig-vorher (Zeitname, ohne .tmp), aelteste zuerst
+    function Get-RmBeforeDirs([string]$Dst) {
+        $b = Join-Path $Dst 'HUMig-vorher'
+        if (-not (Test-Path -LiteralPath $b)) { return @() }
+        return @(Get-ChildItem -LiteralPath $b -Directory -Force | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?$' } | Sort-Object Name)
+    }
+    # lokaler Restore eines Eintrags (Benutzer-Modus, ohne Verknuepfungspruefung), Ergebnis wie Restore-HMFolderItem
+    function Invoke-RmRestore($Item, [string]$Src, [string]$Dst, [bool]$Keep = $true) {
+        $ctx = @{ UserMode = $true; IsRemote = $false; Options = @{ KeepNewer = $Keep; VerifyAfter = $false }; Threads = 2; ProfilePath = ''; Backup = [pscustomobject]@{ Manifest = $null }; RoboLog = $null }
+        return (Restore-HMFolderItem -Ctx $ctx -Job (New-RmJob) -Module ([pscustomobject]@{ Id = 'M'; Name = 'M' }) -Item $Item -TEnv @{} -SourceOverride $Src -DestOverride $Dst)
+    }
+    # Funktion Get-HMUsmtLabel (Anzeige im Einstellungsfenster) aus der Datei, ohne das ganze Fenster zu laden
+    $uiAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\UI-Settings.ps1'), [ref]$null, [ref]$null)
+    $lf = @($uiAst.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Get-HMUsmtLabel' }, $true))[0]
+    if ($lf) { . ([scriptblock]::Create($lf.Extent.Text)) }
 }
 
 Describe 'D: USMT-Ordner muss vollstaendig sein' {
@@ -166,19 +181,22 @@ Describe 'E: IgnoreKeepNewer (Schnellzugriff, Taskleisten-Pins, Startmenue-Layou
         $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $p[1]; IgnoreKeepNewer = $true }
         $r = Invoke-RmFolder $it $p[0] $p[1] $true
         (Get-Content -LiteralPath (Join-Path $p[1] 'a.dat') -Raw).Trim() | Should -Be 'ALT-aus-Backup'
-        (Get-Content -LiteralPath (Join-Path $p[1] 'HUMig-vorher\a.dat') -Raw).Trim() | Should -Be 'NEU-am-Ziel'
+        $sd = @(Get-RmBeforeDirs $p[1]); $sd.Count | Should -Be 1
+        (Get-Content -LiteralPath (Join-Path $sd[0].FullName 'a.dat') -Raw).Trim() | Should -Be 'NEU-am-Ziel'
         $r.Msg | Should -Match 'am Ziel ersetzt, alte gesichert'
         $r.Msg | Should -Not -Match 'neuere/gleiche am Ziel behalten'
     }
-    It 'zweiter Lauf: die vorhandene Sicherung wird nicht ueberschrieben' {
+    It 'zweiter Lauf: eigener Unterordner, die Sicherung des ersten Laufs bleibt unveraendert' {
         $p = New-RmPair 'b'
         $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $p[1]; IgnoreKeepNewer = $true }
         [void](Invoke-RmFolder $it $p[0] $p[1] $true)
         Set-Content -LiteralPath (Join-Path $p[1] 'a.dat') -Value 'NOCH-NEUER'
         $r2 = Invoke-RmFolder $it $p[0] $p[1] $true
-        (Get-Content -LiteralPath (Join-Path $p[1] 'HUMig-vorher\a.dat') -Raw).Trim() | Should -Be 'NEU-am-Ziel'
+        $sd = @(Get-RmBeforeDirs $p[1]); $sd.Count | Should -Be 2
+        (Get-Content -LiteralPath (Join-Path $sd[0].FullName 'a.dat') -Raw).Trim() | Should -Be 'NEU-am-Ziel'
+        (Get-Content -LiteralPath (Join-Path $sd[1].FullName 'a.dat') -Raw).Trim() | Should -Be 'NOCH-NEUER'
         (Get-Content -LiteralPath (Join-Path $p[1] 'a.dat') -Raw).Trim() | Should -Be 'ALT-aus-Backup'
-        $r2.Msg | Should -Match 'Sicherung von einem frueheren Lauf bleibt'
+        $r2.Msg | Should -Match 'alte gesichert'
     }
     It 'Eintrag ohne das Feld: /XO bleibt, neuere Zieldatei bleibt, keine Sicherung' {
         $p = New-RmPair 'c'
@@ -195,8 +213,9 @@ Describe 'E: IgnoreKeepNewer (Schnellzugriff, Taskleisten-Pins, Startmenue-Layou
         $it = [pscustomobject]@{ Name = 'STARTMENU_W11'; Type = 'Files'; Path = $d; Filter = @('start*.bin'); IgnoreKeepNewer = $true }
         [void](Invoke-RmFolder $it $s $d $true)
         (Get-Content -LiteralPath (Join-Path $d 'start2.bin') -Raw).Trim() | Should -Be 'ALT'
-        (Test-Path -LiteralPath (Join-Path $d 'HUMig-vorher\start2.bin')) | Should -BeTrue
-        (Test-Path -LiteralPath (Join-Path $d 'HUMig-vorher\andere.txt')) | Should -BeFalse
+        $sd = @(Get-RmBeforeDirs $d); $sd.Count | Should -Be 1
+        (Test-Path -LiteralPath (Join-Path $sd[0].FullName 'start2.bin')) | Should -BeTrue
+        (Test-Path -LiteralPath (Join-Path $sd[0].FullName 'andere.txt')) | Should -BeFalse
     }
     It 'Daten: QUICKACCESS, TASKBAR_PINS und STARTMENU_W11 tragen das Feld, STICKYNOTES und STARTMENU_USER nicht' {
         $j = Get-Content -LiteralPath (Join-Path $script:Root 'Config\modules.default.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -448,5 +467,215 @@ Describe 'C: Meldungstext bei gescheiterten Dateien beim Kopieren' {
         $t = Get-HMCopyFailText $rc
         $t | Should -Match 'gesperrt \(Programm schliessen\)'
         $t | Should -Match 'in '
+    }
+}
+
+Describe 'H: HUMig-vorher gehoert nie zu Backup und Restore (Robocopy /XD bei jedem Lauf)' {
+    It 'Invoke-HMRobocopy: HUMig-vorher wird auf jeder Ebene ausgelassen, eigene Ausschluesse bleiben wirksam, auch wenn HUMig-vorher schon in der Liste steht' {
+        foreach ($xd in @(@(), @('HUMig-vorher\'), @('humig-VORHER'))) {
+            $s = New-RmDir 'xs'; $d = New-RmDir 'xd'
+            New-Item -ItemType Directory -Path (Join-Path $s 'HUMig-vorher'), (Join-Path $s 'sub\HUMig-vorher'), (Join-Path $s 'skip') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $s 'a.dat') -Value 'a'
+            Set-Content -LiteralPath (Join-Path $s 'HUMig-vorher\alt.dat') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $s 'sub\HUMig-vorher\tief.dat') -Value 'x'
+            Set-Content -LiteralPath (Join-Path $s 'sub\ok.dat') -Value 'ok'
+            Set-Content -LiteralPath (Join-Path $s 'skip\s.dat') -Value 's'
+            $rc = Invoke-HMRobocopy -Job (New-RmJob) -Source $s -Dest $d -XD (@($xd) + (Join-Path $s 'skip')) -Threads 1
+            $rc.Level | Should -Not -Be 'Error'
+            (Test-Path -LiteralPath (Join-Path $d 'a.dat')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $d 'sub\ok.dat')) | Should -BeTrue
+            @(Get-ChildItem -LiteralPath $d -Recurse -Directory -Filter 'HUMig-vorher' -Force).Count | Should -Be 0
+            (Test-Path -LiteralPath (Join-Path $d 'skip')) | Should -BeFalse
+        }
+    }
+    It 'Restore eines Backups, das HUMig-vorher enthaelt (alter Stand): der Ordner wird nicht ueber die frische Sicherung kopiert' {
+        $s = New-RmDir 'bk'; $d = New-RmDir 'zl'
+        New-Item -ItemType Directory -Path (Join-Path $s 'HUMig-vorher') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $s 'a.dat') -Value 'ALT'; (Get-Item -LiteralPath (Join-Path $s 'a.dat')).LastWriteTime = [datetime]'2020-01-01 10:00:00'
+        Set-Content -LiteralPath (Join-Path $s 'HUMig-vorher\a.dat') -Value 'ALTE-SICHERUNG-IM-BACKUP'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'NEU-am-Ziel'
+        $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $d; IgnoreKeepNewer = $true }
+        $r = Invoke-RmRestore $it $s $d $true
+        $r.Status | Should -BeIn @('OK', 'Warning')
+        $sd = @(Get-RmBeforeDirs $d); $sd.Count | Should -Be 1
+        (Get-Content -LiteralPath (Join-Path $sd[0].FullName 'a.dat') -Raw).Trim() | Should -Be 'NEU-am-Ziel'
+        (Test-Path -LiteralPath (Join-Path $d 'HUMig-vorher\a.dat')) | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $d -Recurse -File -Force | Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match 'ALTE-SICHERUNG-IM-BACKUP' }).Count | Should -Be 0
+    }
+    It 'Find-HMDeletedInBackup: Dateien nur in HUMig-vorher des Backups gelten nicht als geloescht, echte Loeschungen weiterhin' {
+        $b = New-RmDir 'fb'; $s = New-RmDir 'fs'
+        New-Item -ItemType Directory -Path (Join-Path $b 'HUMig-vorher') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $b 'HUMig-vorher\x.dat') -Value 'x'
+        Set-Content -LiteralPath (Join-Path $b 'a.dat') -Value 'a'; Set-Content -LiteralPath (Join-Path $s 'a.dat') -Value 'a'
+        @((Find-HMDeletedInBackup -Backup $b -Source $s -Job $null).Paths).Count | Should -Be 0
+        Set-Content -LiteralPath (Join-Path $b 'weg.dat') -Value 'w'
+        $f = Find-HMDeletedInBackup -Backup $b -Source $s -Job $null
+        @($f.Paths).Count | Should -Be 1
+        "$(@($f.Paths)[0])" | Should -Match 'weg\.dat$'
+    }
+}
+
+Describe 'H: Sicherung vor dem Ersetzen (Save-HMShellStateBefore): Unterordner je Lauf, atomar, die drei neuesten' {
+    It 'ein Lauf: Unterordner mit Zeitnamen, Dateien darin, kein Hilfsordner (.tmp) und nichts flach in HUMig-vorher' {
+        $d = New-RmDir 'sv'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'; Set-Content -LiteralPath (Join-Path $d 'b.dat') -Value 'B'
+        $r = Save-HMShellStateBefore -Dst $d
+        $r.Error | Should -Be ''; $r.Saved | Should -Be 2
+        $r.Dir | Should -Match '\\HUMig-vorher\\\d{8}-\d{6}(-\d+)?$'
+        (Get-Content -LiteralPath (Join-Path $r.Dir 'b.dat') -Raw).Trim() | Should -Be 'B'
+        @(Get-ChildItem -LiteralPath (Join-Path $d 'HUMig-vorher') -Force | Where-Object { $_.Name -like '*.tmp' }).Count | Should -Be 0
+        @(Get-ChildItem -LiteralPath (Join-Path $d 'HUMig-vorher') -File -Force).Count | Should -Be 0
+    }
+    It 'nur die Dateien direkt im Ordner: keine Unterordner, HUMig-vorher nie mitgesichert; Dateimuster beachtet' {
+        $d = New-RmDir 'sn'
+        New-Item -ItemType Directory -Path (Join-Path $d 'sub'), (Join-Path $d 'HUMig-vorher\20200101-000000') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $d 'sub\tief.dat') -Value 'x'; Set-Content -LiteralPath (Join-Path $d 'oben.dat') -Value 'o'
+        Set-Content -LiteralPath (Join-Path $d 'HUMig-vorher\20200101-000000\alt.dat') -Value 'alt'
+        $r = Save-HMShellStateBefore -Dst $d
+        $r.Saved | Should -Be 1
+        @(Get-ChildItem -LiteralPath $r.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('oben.dat')
+        $d2 = New-RmDir 'sm'; Set-Content -LiteralPath (Join-Path $d2 'start2.bin') -Value 's'; Set-Content -LiteralPath (Join-Path $d2 'andere.txt') -Value 'a'
+        $r2 = Save-HMShellStateBefore -Dst $d2 -Files @('start*.bin')
+        @(Get-ChildItem -LiteralPath $r2.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('start2.bin')
+    }
+    It 'Verknuepfungen werden nicht gesichert und nie verfolgt (Junction im Ziel und als Staende-Name)' {
+        $d = New-RmDir 'sj'; $t = New-RmDir 'jt'
+        Set-Content -LiteralPath (Join-Path $t 'fremd.dat') -Value 'FREMD'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'
+        $j1 = Join-Path $d 'link'
+        try { New-Item -ItemType Junction -Path $j1 -Target $t -ErrorAction Stop | Out-Null } catch { Set-ItResult -Skipped -Because "Junction nicht moeglich: $($_.Exception.Message)"; return }
+        $bd = Join-Path $d 'HUMig-vorher'; New-Item -ItemType Directory -Path $bd -Force | Out-Null
+        $j2 = Join-Path $bd '20200101-000000'
+        try {
+            New-Item -ItemType Junction -Path $j2 -Target $t -ErrorAction Stop | Out-Null
+            1..5 | ForEach-Object { $r = Save-HMShellStateBefore -Dst $d; $r.Error | Should -Be '' }
+            @(Get-ChildItem -LiteralPath $r.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('a.dat')
+            (Test-Path -LiteralPath (Join-Path $t 'fremd.dat')) | Should -BeTrue
+        } finally {
+            foreach ($j in @($j1, $j2)) { if (Test-Path -LiteralPath $j) { try { [System.IO.Directory]::Delete($j) } catch { } } }
+        }
+    }
+    It 'nur die drei neuesten Staende bleiben, aeltere werden geloescht; fremde Ordner und ein alter flacher Stand bleiben liegen' {
+        $d = New-RmDir 'sr'
+        $bd = Join-Path $d 'HUMig-vorher'; New-Item -ItemType Directory -Path (Join-Path $bd 'Eigener Ordner') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $bd 'a.dat') -Value 'FLACH-AUS-TESTSTAND'
+        Set-Content -LiteralPath (Join-Path $bd 'Eigener Ordner\x.txt') -Value 'x'
+        1..5 | ForEach-Object { Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value "LAUF$_"; $r = Save-HMShellStateBefore -Dst $d; $r.Error | Should -Be '' }
+        $sd = @(Get-RmBeforeDirs $d); $sd.Count | Should -Be 3
+        (@($sd | ForEach-Object { (Get-Content -LiteralPath (Join-Path $_.FullName 'a.dat') -Raw).Trim() }) -join ',') | Should -Be 'LAUF3,LAUF4,LAUF5'
+        (Get-Content -LiteralPath (Join-Path $bd 'a.dat') -Raw).Trim() | Should -Be 'FLACH-AUS-TESTSTAND'
+        (Test-Path -LiteralPath (Join-Path $bd 'Eigener Ordner\x.txt')) | Should -BeTrue
+        $r.Removed | Should -Be 1
+    }
+    It 'Sicherung scheitert (Datei gesperrt): kein Hilfsordner, kein halber Stand, Fehler im Ergebnis' {
+        $d = New-RmDir 'sf'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'; Set-Content -LiteralPath (Join-Path $d 'z.dat') -Value 'Z'
+        $fs = [System.IO.File]::Open((Join-Path $d 'z.dat'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try { $r = Save-HMShellStateBefore -Dst $d } finally { $fs.Dispose() }
+        $r.Error | Should -Not -BeNullOrEmpty
+        $r.Saved | Should -Be 0
+        (Test-Path -LiteralPath (Join-Path $d 'HUMig-vorher')) | Should -BeFalse
+    }
+    It 'bei gescheiterter Sicherung bleiben vorhandene Staende unberuehrt, ein liegengebliebener Hilfsordner wird beim naechsten Erfolg entfernt' {
+        $d = New-RmDir 'sh'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'
+        $r1 = Save-HMShellStateBefore -Dst $d
+        $stale = Join-Path $d 'HUMig-vorher\20200101-000000.tmp'; New-Item -ItemType Directory -Path $stale -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $stale 'halb.dat') -Value 'h'
+        Set-Content -LiteralPath (Join-Path $d 'z.dat') -Value 'Z'
+        $fs = [System.IO.File]::Open((Join-Path $d 'z.dat'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try { $rf = Save-HMShellStateBefore -Dst $d } finally { $fs.Dispose() }
+        $rf.Error | Should -Not -BeNullOrEmpty
+        (Test-Path -LiteralPath $r1.Dir) | Should -BeTrue
+        @(Get-RmBeforeDirs $d).Count | Should -Be 1
+        $r3 = Save-HMShellStateBefore -Dst $d
+        $r3.Error | Should -Be ''
+        (Test-Path -LiteralPath $stale) | Should -BeFalse
+        @(Get-RmBeforeDirs $d).Count | Should -Be 2
+    }
+    It 'Restore-HMFolderItem: scheitert die Sicherung, wird NICHT ueberschrieben (/XO bleibt an), Warnung nennt das klar' {
+        $s = New-RmDir 'rs'; $d = New-RmDir 'rd'
+        foreach ($n in 'a.dat', 'z.dat') {
+            Set-Content -LiteralPath (Join-Path $s $n) -Value "ALT-$n"; (Get-Item -LiteralPath (Join-Path $s $n)).LastWriteTime = [datetime]'2020-01-01 10:00:00'
+            Set-Content -LiteralPath (Join-Path $d $n) -Value "NEU-$n"
+        }
+        $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $d; IgnoreKeepNewer = $true }
+        $fs = [System.IO.File]::Open((Join-Path $d 'z.dat'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try { $r = Invoke-RmRestore $it $s $d $false } finally { $fs.Dispose() }
+        (Get-Content -LiteralPath (Join-Path $d 'a.dat') -Raw).Trim() | Should -Be 'NEU-a.dat'
+        $r.Status | Should -Be 'Warning'
+        $r.Msg | Should -Match 'nicht gesichert werden'
+        $r.Msg | Should -Match 'nichts ueberschrieben'
+        @(Get-RmBeforeDirs $d).Count | Should -Be 0
+        # zweiter Lauf ohne Sperre: Sicherung gelingt, jetzt wird ersetzt
+        $r2 = Invoke-RmRestore $it $s $d $false
+        (Get-Content -LiteralPath (Join-Path $d 'a.dat') -Raw).Trim() | Should -Be 'ALT-a.dat'
+        @(Get-RmBeforeDirs $d).Count | Should -Be 1
+    }
+}
+
+Describe 'H: Meldung "USMT nicht gefunden" nennt geprueften Ordner und was fehlt (Backup, Restore, Einstellungsfenster)' {
+    BeforeEach {
+        $script:SavePf = ${env:ProgramFiles(x86)}
+        ${env:ProgramFiles(x86)} = (New-RmDir 'pf86')
+        $script:Tr = New-RmDir 'tool'
+    }
+    AfterEach { ${env:ProgramFiles(x86)} = $script:SavePf }
+    It 'Find-HMUsmt: ohne vollstaendigen Ordner steht in UsmtChecked jeder gepruefte Ort mit Grund, bei Erfolg ist die Liste leer' {
+        $inc = New-RmUsmt (Join-Path $TestDrive 'pm\amd64') -Incomplete
+        $ctx = @{ Settings = [pscustomobject]@{ UsmtPath = $inc }; ToolRoot = $script:Tr }
+        (Find-HMUsmt $ctx) | Should -BeNullOrEmpty
+        $ck = @($ctx.UsmtChecked)
+        @($ck | Where-Object { $_ -like "$inc*unvollstaendig*SF*" }).Count | Should -Be 1
+        @($ck | Where-Object { $_ -like '*BIN\USMT\amd64 (keine scanstate.exe)' }).Count | Should -Be 1
+        $txt = Get-HMUsmtNotFoundText $ctx
+        $txt | Should -Match '^Geprueft: '
+        $txt | Should -Match ([regex]::Escape($inc))
+        $good = New-RmUsmt (Join-Path $script:Tr 'BIN\USMT\amd64')
+        $ctx2 = @{ Settings = [pscustomobject]@{ UsmtPath = '' }; ToolRoot = $script:Tr }
+        (Find-HMUsmt $ctx2) | Should -Be $good
+        @($ctx2.UsmtChecked).Count | Should -Be 0
+        (Get-HMUsmtNotFoundText $ctx2) | Should -Be ''
+        (Get-HMUsmtNotFoundText @{}) | Should -Be ''
+    }
+    It 'Backup-HMUsmt: Meldung nennt den unvollstaendigen Ordner und das Fehlende' {
+        $inc = New-RmUsmt (Join-Path $TestDrive 'pb\amd64') -Incomplete
+        $ctx = @{ Settings = [pscustomobject]@{ UsmtPath = $inc }; ToolRoot = $script:Tr }
+        $r = Backup-HMUsmt $ctx (New-RmJob) ([pscustomobject]@{ Id = 'Usmt'; Name = 'Windows-Einstellungen' })
+        $r.Status | Should -Be 'Error'
+        $r.Msg | Should -Match '^USMT nicht gefunden'
+        $r.Msg | Should -Match ([regex]::Escape($inc))
+        $r.Msg | Should -Match 'SF\*\.DAT'
+        $r.Msg | Should -Match 'ReplacementManifests'
+    }
+    It 'Restore-HMUsmt: Meldung nennt den unvollstaendigen Ordner und das Fehlende, ohne eingetragenen Pfad die Standardorte' {
+        $inc = New-RmUsmt (Join-Path $TestDrive 'pr\amd64') -Incomplete
+        $ctx = @{ Settings = [pscustomobject]@{ UsmtPath = $inc }; ToolRoot = $script:Tr; Backup = @{ Path = $TestDrive; Legacy = $false; Account = 'PC\anna' }; IsRemote = $false }
+        $r = Restore-HMUsmt $ctx (New-RmJob)
+        $r.Status | Should -Be 'Error'
+        $r.Msg | Should -Match '^USMT nicht gefunden\. Geprueft: '
+        $r.Msg | Should -Match ([regex]::Escape($inc))
+        $r.Msg | Should -Match 'es fehlt: .*SF\*\.DAT'
+        $ctx2 = @{ Settings = [pscustomobject]@{ UsmtPath = '' }; ToolRoot = $script:Tr; Backup = @{ Path = $TestDrive; Legacy = $false; Account = 'PC\anna' }; IsRemote = $false }
+        (Restore-HMUsmt $ctx2 (New-RmJob)).Msg | Should -Match ([regex]::Escape((Join-Path $script:Tr 'BIN\USMT\amd64')))
+    }
+    It 'Einstellungsfenster: Get-HMUsmtLabel nennt geprueften Ordner und das Fehlende statt nur "nicht gefunden"' {
+        $old = $script:AppRoot
+        try {
+            $script:AppRoot = $script:Tr
+            New-RmUsmt (Join-Path $script:Tr 'BIN\USMT\amd64') -Incomplete | Out-Null
+            $l = Get-HMUsmtLabel ''
+            $l | Should -Match '^USMT nicht gefunden'
+            $l | Should -Match 'Geprueft: '
+            $l | Should -Match ([regex]::Escape((Join-Path $script:Tr 'BIN\USMT\amd64')))
+            $l | Should -Match 'es fehlt: .*SF\*\.DAT'
+            $inc = New-RmUsmt (Join-Path $TestDrive 'pl\amd64') -Incomplete
+            $l2 = Get-HMUsmtLabel $inc
+            $l2 | Should -Match '^ACHTUNG: USMT-Ordner unvollstaendig'
+            $l2 | Should -Match 'Geprueft: '
+            $l3 = Get-HMUsmtLabel (Join-Path $TestDrive 'gibtsnicht')
+            $l3 | Should -Match 'existiert nicht'
+            $l3 | Should -Match 'Geprueft: '
+        } finally { $script:AppRoot = $old }
     }
 }

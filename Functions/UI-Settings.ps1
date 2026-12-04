@@ -76,13 +76,14 @@ function Get-HMUsmtLabel([string]$Path) {
     $uc = @{ Settings = [pscustomobject]@{ UsmtPath = $Path }; ToolRoot = $script:AppRoot }
     $u = Find-HMUsmt $uc
     $p = "$Path".Trim().TrimEnd('\')
-    if ($p -and -not (Test-Path -LiteralPath $p)) { return "ACHTUNG: eingetragener Ordner existiert nicht ($p)$(if ($u) { " - verwendet wird: $u" } else { ' - USMT nicht gefunden' })" }
+    $nf = Get-HMUsmtNotFoundText $uc
+    if ($p -and -not (Test-Path -LiteralPath $p)) { return "ACHTUNG: eingetragener Ordner existiert nicht ($p)$(if ($u) { " - verwendet wird: $u" } else { ' - USMT nicht gefunden' + $(if ($nf) { '. ' + $nf }) })" }
     # Ordner mit scanstate.exe, aber unvollstaendig (Find-HMUsmt ueberspringt ihn)
     $sk = @(@($uc.UsmtSkipped) | Where-Object { $_ })
-    if ($p -and $sk.Count) { return "ACHTUNG: $($sk[0])$(if ($u) { " - verwendet wird: $u" } else { ' - USMT nicht gefunden' }) (neu einrichten: Werkzeuge > USMT einrichten)" }
+    if ($p -and $sk.Count) { return "ACHTUNG: $($sk[0])$(if ($u) { " - verwendet wird: $u" } else { ' - USMT nicht gefunden' + $(if ($nf) { '. ' + $nf }) }) (neu einrichten: Werkzeuge > USMT einrichten)" }
     if ($p -and $u -and -not "$u".StartsWith($p, [StringComparison]::OrdinalIgnoreCase)) { return "ACHTUNG: im eingetragenen Ordner liegt keine scanstate.exe - verwendet wird: $u (Feld leeren = automatisch suchen)" }
     if ($u) { $v = Get-HMUsmtVersion $u; return "gefunden: $u$(if ($v) { " (Version $v)" })" }
-    return 'USMT nicht gefunden - nur fuer das Modul Windows-Einstellungen noetig (Windows ADK bzw. BIN\USMT\amd64)'
+    return "USMT nicht gefunden - nur fuer das Modul Windows-Einstellungen noetig (Windows ADK bzw. BIN\USMT\amd64)$(if ($nf) { '. ' + $nf })"
 }
 
 function Show-SettingsDialog {

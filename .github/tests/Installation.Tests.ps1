@@ -355,3 +355,101 @@ Describe 'C2: Backup, zweiter Durchlauf mit /B' {
         (Test-Path -LiteralPath (Join-Path $d 'nur-system.txt')) | Should -BeTrue
     }
 }
+
+Describe 'G2: andere Installation laeuft - nach ausgeschoepfter Wartezeit warten die folgenden Pakete nicht mehr (je Lauf)' {
+    BeforeAll {
+        # ein Paket nach Tabelle; $NoWait wie der Worker (Zustand je Lauf)
+        function Invoke-InPkg([int[]]$Codes, [bool]$NoWait, [int]$Attempts = 6, [int[]]$Delays = @(30, 60, 120, 180, 210)) {
+            $script:InPI = 0; $script:InPCodes = $Codes; $script:InPWaits = @(); $script:InPSlept = 0
+            $run = { param($c) $cd = $script:InPCodes[[Math]::Min($script:InPI, $script:InPCodes.Count - 1)]; $script:InPI++; [pscustomobject]@{ Code = $cd; Out = @() } }
+            return (Invoke-WRetry -Run $run -Delays $Delays -Attempts $Attempts -NoWait $NoWait -Cancelled { $false } -OnWait { param($k, $m, $d) $script:InPWaits += "$k von $m ($d s)" } -Sleep { param($s) $script:InPSlept += $s })
+        }
+        # Lauf wie in der Schleife des Workers: waitSpent merken, nach dem Paket auswerten
+        function Invoke-InRun([object[]]$PerPackageCodes) {
+            $waitSpent = $false; $out = @()
+            foreach ($codes in $PerPackageCodes) {
+                $rt = Invoke-InPkg -Codes $codes -NoWait $waitSpent
+                if ($rt.Exhausted) { $waitSpent = $true }
+                $out += [pscustomobject]@{ Attempts = $rt.Attempts; Exhausted = $rt.Exhausted; Skipped = $rt.WaitSkipped; Slept = $script:InPSlept; Code = $rt.Result.Code }
+            }
+            return $out
+        }
+    }
+    It 'Paket 1 schoepft die volle Wartezeit aus und scheitert: Exhausted, 6 Versuche; Paket 2 und 3 derselben Laufs nur ein Versuch ohne Pause, mit WaitSkipped' {
+        $o = Invoke-InRun @(@($script:C102), @($script:C102), @($script:C102))
+        $o[0].Attempts | Should -Be 6; $o[0].Exhausted | Should -BeTrue; $o[0].Skipped | Should -BeFalse
+        $o[1].Attempts | Should -Be 1; $o[1].Exhausted | Should -BeFalse; $o[1].Skipped | Should -BeTrue; $o[1].Slept | Should -Be 0
+        $o[2].Attempts | Should -Be 1; $o[2].Skipped | Should -BeTrue
+        (ConvertTo-WHex $o[1].Code) | Should -Be '0x8A150102'
+    }
+    It 'Paket 1 wartet und hat danach Erfolg: nicht ausgeschoepft, das naechste Paket wartet wieder voll' {
+        $o = Invoke-InRun @(@($script:C102, 0), @($script:C102))
+        $o[0].Attempts | Should -Be 2; $o[0].Exhausted | Should -BeFalse
+        $o[1].Attempts | Should -Be 6; $o[1].Exhausted | Should -BeTrue
+    }
+    It 'Zustand gilt nur fuer den Lauf: ein neuer Lauf (waitSpent zurueckgesetzt) wartet wieder voll' {
+        $o1 = Invoke-InRun @(@($script:C102), @($script:C102))
+        $o1[1].Attempts | Should -Be 1
+        $o2 = Invoke-InRun @(@($script:C102))
+        $o2[0].Attempts | Should -Be 6
+    }
+    It 'NoWait: Pakete ohne diesen Code laufen normal, auch andere Reaktionen (Archiv: genau eine Wiederholung) bleiben' {
+        $r = Invoke-InPkg -Codes @(0) -NoWait $true
+        $r.Attempts | Should -Be 1; $r.WaitSkipped | Should -BeFalse; $r.Exhausted | Should -BeFalse
+        $tar = Join-Path (New-InDir 'tar') 'tar.exe'; Set-Content -LiteralPath $tar -Value 'x'
+        $sf = Join-Path (New-InDir 'set') 'settings.json'
+        $ctx = @{ Id = 'Beispiel.Paket'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $true; Wg = 'x'; TarExe = $tar; Targets = @(@{ Path = $sf; Create = $true }) }
+        $script:InPI = 0; $codes = @($script:C5C, 0)
+        $run = { param($c) $cd = $codes[[Math]::Min($script:InPI, $codes.Count - 1)]; $script:InPI++; [pscustomobject]@{ Code = $cd; Out = @() } }
+        $r2 = Invoke-WRetry -Run $run -Ctx $ctx -Delays @(30) -Attempts 2 -NoWait $true -Cancelled { $false } -OnWait { } -Sleep { } -OnAction { param($rule, $r0) [bool](Invoke-WAction $rule $ctx).Retry }
+        $r2.Attempts | Should -Be 2; $r2.Result.Code | Should -Be 0
+    }
+    It 'ohne Wartezeit (nur ein Versuch erlaubt) gilt das nicht als ausgeschoepft' {
+        $r = Invoke-InPkg -Codes @($script:C102) -NoWait $false -Attempts 1 -Delays @()
+        $r.Attempts | Should -Be 1; $r.Exhausted | Should -BeFalse; $r.WaitSkipped | Should -BeFalse
+    }
+    It 'Worker-Datei: NoWait wird je Lauf gefuehrt und der Grund als Hinweis gemeldet' {
+        $w = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\AppUpdates-Worker.ps1') -Raw
+        $w | Should -Match '-NoWait \$waitSpent'
+        $w | Should -Match 'if \(\$rt\.Exhausted\) \{ \$waitSpent = \$true'
+    }
+}
+
+Describe 'G3: Installation ohne --scope als SYSTEM ist ein Erfolg mit Hinweis' {
+    It 'zweiter Versuch ohne --scope gelingt als SYSTEM: Hinweistext mit Paket und Aufforderung zur Pruefung am Ziel' {
+        $ctx = @{ Id = 'Beispiel.Paket'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $true; Wg = 'x' }
+        $r = Invoke-InRetry @($script:C10, 0) $ctx
+        $r.Result.Code | Should -Be 0
+        $n = Get-WNoScopeNote $ctx $r.Result.Code
+        $n | Should -Match '^Hinweis Beispiel\.Paket'
+        $n | Should -Match 'ohne Festlegung auf alle Benutzer installiert'
+        $n | Should -Match 'am Ziel pruefen, ob das Programm fuer den Benutzer vorhanden ist'
+    }
+    It 'Erfolg mit Neustart (0x8A150109) bekommt den Hinweis ebenfalls' {
+        $ctx = @{ Id = 'Beispiel.Paket'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $true; Wg = 'x' }
+        [void](Invoke-InRetry @($script:C10, -1978334967) $ctx)
+        (Get-WNoScopeNote $ctx -1978334967) | Should -Match 'ohne Festlegung'
+    }
+    It 'kein Hinweis: normale Installation mit --scope, Fehlschlag auch des zweiten Versuchs, nicht als SYSTEM, Update' {
+        $c1 = @{ Id = 'A'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $true; Wg = 'x' }
+        [void](Invoke-InRetry @(0) $c1)
+        (Get-WNoScopeNote $c1 0) | Should -Be ''
+        $c2 = @{ Id = 'A'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $true; Wg = 'x' }
+        $r2 = Invoke-InRetry @($script:C10) $c2
+        $r2.Attempts | Should -Be 2
+        (Get-WNoScopeNote $c2 $r2.Result.Code) | Should -Be ''
+        $c3 = @{ Id = 'A'; Mode = 'Install'; Args = $script:InstallArgs; IsSystem = $false; Wg = 'x' }
+        [void](Invoke-InRetry @($script:C10, 0) $c3)
+        (Get-WNoScopeNote $c3 0) | Should -Be ''
+        $c4 = @{ Id = 'A'; Mode = 'Update'; Args = $script:UpdateArgs; IsSystem = $true; Wg = 'x' }
+        [void](Invoke-InRetry @($script:C10, 0) $c4)
+        (Get-WNoScopeNote $c4 0) | Should -Be ''
+        (Get-WNoScopeNote $null 0) | Should -Be ''
+    }
+    It 'Worker-Datei: der Hinweis geht in $res.Notes (vorhandener Weg bis zur Anzeige im Protokoll)' {
+        $w = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\AppUpdates-Worker.ps1') -Raw
+        $w | Should -Match 'Get-WNoScopeNote \$wctx \$code; if \(\$nsn\) \{ \$res\.Notes \+= \$nsn \}'
+        $t = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\AppUpdates-Target.ps1') -Raw
+        $t | Should -Match 'foreach \(\$n in @\(\$script:TRes\.Notes'
+    }
+}
