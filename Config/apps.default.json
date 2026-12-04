@@ -1213,6 +1213,7 @@
       "CloseProcess": [
         "PowerToys"
       ],
+      "CloseNoWindow": true,
       "Package": "powertoys",
       "WingetId": "Microsoft.PowerToys"
     },

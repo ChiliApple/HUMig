@@ -1,5 +1,45 @@
 ﻿# Changelog
 
+## v2.1.35 - 2026-12-04
+### 💾 Backup und Restore
+- **Programme ohne Fenster schließen:** Wählst du vor Backup oder Restore "Schließen", beendet HUMig PowerToys, das nur im Infobereich läuft, nach dem höflichen Versuch (ca. 2 Sekunden).
+  - Das Protokoll sagt "beendet", Fehler beim Beenden stehen als Warnung.
+  - Andere Programme ohne Fenster beendet HUMig nie hart: Das Modul wird übersprungen, und die Warnung nennt den Ausweg.
+  - Beendet wird nur, wenn unter der Prozessnummer noch dasselbe Programm läuft.
+- **Hinweis bei altem USMT:** Ist das USMT älter als das Windows des PCs (beim Restore auch des gesicherten PCs), steht ein Hinweis in Protokoll und Bericht.
+  - Fassungen auf demselben Grundstand (z. B. 22H2 und 23H2) lösen keinen Hinweis aus.
+  - Der Status des Backups oder Restores ändert sich dadurch nicht.
+- **Berichte auf fremden PCs:** Darf der Browser des angemeldeten Benutzers den geschützten Backup-Ordner nicht lesen, öffnet HUMig Übersicht und Berichte als Kopie aus einem geschützten Ansichtsordner.
+  - Die Kopie wird beim Beenden von HUMig gelöscht.
+  - Berichte, auf die die Übersicht verweist (Spalte Protokoll), gehen in die Kopie mit.
+  - Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.
+### 🎨 Oberfläche
+- **Alle offenen Programme schließen:** Knopf, Rückfrage und Hilfetext sagen jetzt, was passiert: Die Programme werden gebeten, sich zu schließen, fragen bei ungespeicherten Daten selbst nach, Programme im Infobereich bleiben offen.
+  - Nach etwa 3 Sekunden meldet die Konsole, wie viele Programme zu sind.
+- **Knopffarben:** Die Rückfragen beim Signieren sind orange statt rot, "Neuer Code" im Handy-Fenster ist neutral statt blau.
+### 🔄 App-Updates
+- **Verlauf:** Das Statuswort "übersprungen" steht nicht mehr doppelt.
+### 🗄️ Server-Backup
+- **Ehrliche Angabe zur VM-Sicherung:** Rückfrage und Protokoll sagen "online, VMs laufen weiter" nur, wenn alle gewählten VMs online gesichert werden können.
+  - Sonst steht, wie viele VMs online und wie viele nur offline gesichert werden (Einzahl und Mehrzahl).
+- **Vorab-Prüfung:** Nach dem Klick auf "Server-Backup starten" erscheint sofort eine Meldung in der Konsole.
+  - Bis zur Rückfrage zeigt der Mauszeiger Warten, der Startknopf bleibt solange gesperrt.
+  - Die Konsole nennt die Dauer je Teilprüfung als Debug-Zeile.
+- **Grund bei Fehlern:** Teams-Karte, Bericht und Verlauf nennen die Fehlerzeilen aus der Ausgabe der Windows Server-Sicherung.
+- **Fehlläufe ohne falsche Zahlen:** Bei einem fehlgeschlagenen Lauf steht die Datenmenge als "geplant", das Schreibtempo entfällt.
+- **Erinnerung an die aktuelle Platte:** Für die Platte, auf die der Lauf ging, lautet der Hinweis "erfolgreich sichern" statt "Platte wechseln".
+  - Die Teams-Karte wird davon nicht orange. In der Statusübersicht bleibt der Hinweis eine Warnung.
+- **Warnung bei VM-Dateien auf dem Systemlaufwerk:** Werden VMs und Host-System gesichert und liegen Konfiguration, Prüfpunkte oder Festplatten gewählter VMs auf dem Systemlaufwerk, warnt HUMig davor.
+  - Die Warnung steht in der Rückfrage, im Protokoll und im Bericht, mit der Abhilfe: VM-Dateien auf ein anderes Laufwerk verschieben oder VMs und Host-System auf getrennte Platten sichern.
+  - Scheitert die VM-Sicherung, nennen Teams-Karte, Bericht und Verlauf die Warnung als mögliche Ursache.
+### 🚧 Grenzen
+- **Server-Backup:** Nicht an einem Hyper-V-Host geprüft.
+- **Programme ohne Fenster:** Nebenprozesse von PowerToys sind nicht am echten Gerät geprüft.
+- **Berichtskopie:** Das Öffnen im Browser eines anderen Kontos ist nicht am echten Gerät geprüft. Freigaben über Gruppen zählen nicht als lesbar, dann entsteht eine unnötige Kopie.
+- **Warnung zu VM-Dateien:** Sie erkennt nur das Systemlaufwerk, nicht als Ordner eingebundene Laufwerke.
+### ✅ Qualität
+- **Tests:** 1199 bestanden.
+
 ## v2.1.34 - 2026-12-04
 ### 📁 Backup-Ordner
 - **HUMig samt Einstellungen kopiert:** Wird HUMig an einen anderen Ort kopiert (z. B. auf eine USB-Platte) und zeigt der Backup-Ordner noch auf den alten Ort, fragt HUMig beim Start einmal, wohin die Backups sollen.

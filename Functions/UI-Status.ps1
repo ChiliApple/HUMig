@@ -39,8 +39,9 @@ function Get-HMAuOpenFailures([object[]]$Entries, $Search = $null) {
 # App-Update-Verlauf, Plattenzustand je Bezeichnung = Get-HMSbHealthSummary); $Now und $StaleDays fuer Tests.
 # Rueckgabe: Warnings (Text, Level), Schedules, Backups, Server, Apps
 function Get-HMStatusData {
-    param($BsRows = @(), $Backups = @(), $SbProfiles = @(), $SbHistory = @(), $AuHistory = @(), [datetime]$Now = (Get-Date), [int]$StaleDays = 8, $SbHealth = @{}, $AuSearch = $null, [string[]]$Unreadable = @())
+    param($BsRows = @(), $Backups = @(), $SbProfiles = @(), $SbHistory = @(), $AuHistory = @(), [datetime]$Now = (Get-Date), [int]$StaleDays = 8, $SbHealth = @{}, $AuSearch = $null, [string[]]$Unreadable = @(), [string[]]$SbAttachedDisks = @())
     if ($null -eq $SbHealth) { $SbHealth = @{} }
+    # $SbAttachedDisks: Bezeichnungen der Platten, die gerade angesteckt sind bzw. auf die der Lauf eben ging (leer = unbekannt, alles wie bisher)
     $warn = New-Object System.Collections.Generic.List[object]
     $notes = New-Object System.Collections.Generic.List[object]   # Hinweise ohne Warnstufe (zaehlen nicht gegen "Alles in Ordnung")
     # Quellen, die nicht gelesen werden konnten: eigener Hinweis - sonst stuende "Alles in Ordnung" ueber fehlenden Angaben
@@ -117,7 +118,11 @@ function Get-HMStatusData {
             if ($SbHealth.ContainsKey($lb) -and $SbHealth[$lb].Verdict) { $hl = "$($SbHealth[$lb].Verdict.Level)"; $ht = "$($SbHealth[$lb].Verdict.Text)" }
             if (-not $isArc) { $disks += [pscustomobject]@{ Label = $lb; Age = $a; Level = $(if ($null -eq $a -or $a -gt $wd) { 'Warning' } else { 'OK' }); Health = $hl; HealthText = $ht } }
             elseif ($hl) { $disks += [pscustomobject]@{ Label = $lb; Age = $a; Level = 'OK'; Health = $hl; HealthText = $ht; Archive = $true } }
-            if (-not $isArc -and $mine.Count -and $null -ne $a -and $a -gt $wd) { $warn.Add([pscustomobject]@{ Level = 'Warning'; Area = 'Server-Backup'; Text = "Server-Backup '$($p.Name)': Platte $lb seit $a Tagen nicht gesichert - Platte wechseln (Rotation)" }) }
+            if (-not $isArc -and $mine.Count -and $null -ne $a -and $a -gt $wd) {
+                # die gerade angesteckte bzw. zuletzt beschriebene Platte soll nicht gewechselt, sondern erfolgreich gesichert werden
+                $tx = if (@($SbAttachedDisks) -contains $lb) { "Server-Backup '$($p.Name)': Platte $lb seit $a Tagen ohne erfolgreiche Sicherung (aktuelle Platte - nicht wechseln, sondern erfolgreich sichern)" } else { "Server-Backup '$($p.Name)': Platte $lb seit $a Tagen nicht gesichert - Platte wechseln (Rotation)" }
+                $warn.Add([pscustomobject]@{ Level = 'Warning'; Area = 'Server-Backup'; Text = $tx })
+            }
             if ($hl -in @('Warning', 'Error')) { $warn.Add([pscustomobject]@{ Level = $hl; Area = 'Server-Backup'; Text = "Server-Backup '$($p.Name)': Platte $lb - $ht" }) }
         }
         $arcDue = $false; $arcAge = $null
@@ -220,7 +225,9 @@ function Update-HMStatusPage([switch]$StartUp) {
         try { if ($sbp.Count) { $sbHealth = Get-HMSbHealthSummary (Read-HMSbHealthStore $script:SbHealthFile) } } catch { $unread += 'Plattenzustand (Server-Backup)' }
         try { if (Test-Path -LiteralPath $script:AuHistFile) { $aj = Get-Content -LiteralPath $script:AuHistFile -Raw -Encoding UTF8 | ConvertFrom-Json; $au = @($aj) } } catch { $unread += 'App-Updates-Verlauf' }
     }
-    $data = Get-HMStatusData -BsRows $bs -Backups @($script:BackupInfos) -SbProfiles $sbp -SbHistory $sbh -AuHistory $au -StaleDays $sd -SbHealth $sbHealth -AuSearch $script:AuLastSearch -Unreadable $unread
+    # angesteckte Server-Backup-Platten (Liste des Reiters Server-Backup, falls schon gelesen; sonst leer = unbekannt)
+    $sbAtt = @(); try { $sbAtt = @(@($script:SbDrives) | ForEach-Object { "$($_.Label)" } | Where-Object { $_ }) } catch { }
+    $data = Get-HMStatusData -BsRows $bs -Backups @($script:BackupInfos) -SbProfiles $sbp -SbHistory $sbh -AuHistory $au -StaleDays $sd -SbHealth $sbHealth -AuSearch $script:AuLastSearch -Unreadable $unread -SbAttachedDisks $sbAtt
     $script:StatusData = $data
     $nw = @($data.Warnings).Count
     if ($ui.tabStatus) { $ui.tabStatus.Header = $(if ($nw) { "Status ($nw)" } else { 'Status' }) }

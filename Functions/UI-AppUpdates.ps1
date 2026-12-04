@@ -99,13 +99,22 @@ function Update-HMAuSourceList {
         [void]$ui.pnlAuSources.Children.Add($cb)
     }
 }
+# Statuswort (OK, uebersprungen, FEHLER) dem Text voranstellen - aber nur, wenn der Text nicht schon damit beginnt
+# (Gross-/Kleinschreibung egal; z.B. "uebersprungen - kein Update" bleibt so, nicht "uebersprungen - uebersprungen - ...")
+function Add-HMAuStatusWord([string]$Word, [string]$Text, [string]$Sep = ' - ') {
+    $t = "$Text"
+    if (-not $Word) { return $t }
+    if (-not $t.Trim()) { return $Word }
+    if ($t -match ('^\s*' + [regex]::Escape($Word) + '(?![\p{L}\p{N}])')) { return $t }
+    return "$Word$Sep$t"
+}
 function Update-HMAuHistory {
     $h = @()
     # ConvertFrom-Json gibt ein JSON-Array in PS 5.1 als EIN Objekt weiter -> mit ForEach-Object aufloesen
     try { if (Test-Path -LiteralPath $script:AuHistFile) { $h = @(Get-Content -LiteralPath $script:AuHistFile -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ }) } } catch { }
     $rows = @(@($h) | Where-Object { $_ } | Sort-Object Date -Descending | Select-Object -First 500 | ForEach-Object {
             $st = switch ("$($_.Status)") { 'OK' { 'OK' } 'Skipped' { 'uebersprungen' } default { 'FEHLER' } }
-            [pscustomobject]@{ Datum = "$($_.Date)"; PC = "$($_.Computer)"; Programm = "$($_.Name)"; Version = "$($_.From) -> $($_.To)"; Ergebnis = "$st - $($_.Text)" }
+            [pscustomobject]@{ Datum = "$($_.Date)"; PC = "$($_.Computer)"; Programm = "$($_.Name)"; Version = "$($_.From) -> $($_.To)"; Ergebnis = (Add-HMAuStatusWord $st "$($_.Text)") }
         })
     $ui.dgAuHistory.ItemsSource = $rows
 }
@@ -368,7 +377,7 @@ function Update-HMAuAfterRun($Items) {
     if (-not $script:AuDt) { return }
     foreach ($e in @($Items)) {
         foreach ($r in @($script:AuDt.Rows | Where-Object { $_.RowState -ne 'Deleted' -and "$($_.PC)" -eq "$($e.Computer)" -and "$($_.Paket)" -eq "$($e.Id)" })) {
-            if ("$($e.Status)" -eq 'OK') { $r.Delete() } else { $r.Hinweis = "$(if ("$($e.Status)" -eq 'Skipped') { 'uebersprungen' } else { 'FEHLER' }): $($e.Text)"; $r.Sel = $false }
+            if ("$($e.Status)" -eq 'OK') { $r.Delete() } else { $r.Hinweis = (Add-HMAuStatusWord $(if ("$($e.Status)" -eq 'Skipped') { 'uebersprungen' } else { 'FEHLER' }) "$($e.Text)" ': '); $r.Sel = $false }
         }
     }
     $script:AuDt.AcceptChanges()

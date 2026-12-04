@@ -896,6 +896,13 @@ function Show-HMSbAllRuns {
 # Aktionen
 # ----------------------------------------------------------------------------
 function Start-HMSbBackup {
+    # Sperrmerker: Die Vorab-Pruefung zeichnet die Oberflaeche zwischendurch (Dispatcher, Render) und verarbeitet dabei Nachrichten;
+    # ein zweiter Klick darf diese Funktion nicht erneut betreten (Start-EngineJob prueft das nicht noch einmal)
+    if ($script:SbStartBusy) { return }
+    $script:SbStartBusy = $true
+    $sbBtnWas = $null
+    try { $sbBtnWas = [bool]$ui.btnSbBackup.IsEnabled; $ui.btnSbBackup.IsEnabled = $false } catch { }
+    try {
     if ($script:JobRunning) { Out-Console 'Es laeuft bereits ein Vorgang.' 'Warning'; return }
     if ((Get-HMSbListState) -eq 'Loading') { Out-Console "Server-Backup: $($script:SbListWaitText)" 'Warning'; return }
     $p = Get-HMSbProfile
@@ -909,23 +916,45 @@ function Start-HMSbBackup {
     if ($d.FileSystem -and $d.FileSystem -notmatch '^(NTFS|ReFS)$') { Out-Console "Server-Backup: Dateisystem $($d.FileSystem) auf $($d.Letter): wird nicht unterstuetzt - Platte einrichten (NTFS)." 'Error'; return }
     if (-not $vms.Count -and -not $vols.Count -and -not $hs -and -not $hc) { Out-Console 'Server-Backup: nichts gewaehlt (VMs, Laufwerke, Host-Konfiguration oder System). Nur exportieren: Button "VMs exportieren ...".' 'Warning'; return }
     if ($script:SbPrereq -and ($script:SbPrereq.Feature -eq $false -or -not $script:SbPrereq.Wbadmin)) { Out-Console 'Windows Server-Sicherung fehlt - Button "Windows Server-Sicherung installieren".' 'Error'; return }
+    # Die Vorab-Pruefung laeuft synchron (Aufgabenplanung, CIM, Platten): sofort eine Zeile, Wartezeiger bis zur Rueckfrage,
+    # Oberflaeche einmal zeichnen lassen (Render-Prioritaet), danach die Dauer als Debug-Zeile (Gesamt und je Teilpruefung)
+    Out-Console 'Server-Backup: Vorab-Pruefung laeuft ...' 'Info'
+    $sbSw = [System.Diagnostics.Stopwatch]::StartNew(); $sbStep = [System.Diagnostics.Stopwatch]::StartNew()
+    $sbTimes = New-Object System.Collections.Generic.List[string]; $tmg = @{}
+    $lap = { param($n) $sbTimes.Add(('{0} {1:N1} s' -f $n, $sbStep.Elapsed.TotalSeconds)); $sbStep.Restart() }
+    try { [System.Windows.Input.Mouse]::OverrideCursor = [System.Windows.Input.Cursors]::Wait } catch { }
+    try { $script:Window.Dispatcher.Invoke([action]{ }, [System.Windows.Threading.DispatcherPriority]::Render) } catch { }
+    try {
     $pName = if ($p) { $p.Name } else { '(ohne Profil)' }
-    $msg = "Server-Backup starten?`n`nProfil: $pName`nZiel: $($d.Letter): $($d.Label)`nVMs ($($vms.Count)): $(if ($vms.Count) { $vms -join ', ' } else { '-' })`nLaufwerke: $(if ($vols.Count) { $vols -join ', ' } else { '-' })`nHost-Konfiguration: $(if ($hc) { 'ja' } else { 'nein' })`nSystem (Bare-Metal): $(if ($hs) { 'ja' } else { 'nein' })`n`nVMs und Server laufen weiter (Online-Sicherung ueber VSS)."
-    if ($hs) { $sv = Format-HMSbSysDriveVms (Get-HMSbSysDriveVms $script:SbVms); if ($sv) { $msg += "`n`n$sv" } }
+    # "online, laufen weiter" nur, wenn keine gewaehlte VM nur offline sicherbar ist (sonst ehrlich, Einzelheiten stehen weiter unten)
+    $viSel = @($vms | ForEach-Object { $n = $_; @($script:SbVms | Where-Object { $_.Name -eq $n })[0] } | Where-Object { $_ })
+    $modeLine = if (@($viSel | Where-Object { $_.OfflineHint }).Count) { "Server laufen weiter. VM-Sicherung: $(Get-HMSbVmModeText $viSel)." } else { 'VMs und Server laufen weiter (Online-Sicherung ueber VSS).' }
+    $msg = "Server-Backup starten?`n`nProfil: $pName`nZiel: $($d.Letter): $($d.Label)`nVMs ($($vms.Count)): $(if ($vms.Count) { $vms -join ', ' } else { '-' })`nLaufwerke: $(if ($vols.Count) { $vols -join ', ' } else { '-' })`nHost-Konfiguration: $(if ($hc) { 'ja' } else { 'nein' })`nSystem (Bare-Metal): $(if ($hs) { 'ja' } else { 'nein' })`n`n$modeLine"
+    if ($hs) {
+        # "nur VM-Konfiguration auf C: (klein)" gilt nicht fuer gewaehlte VMs, deren Dateien die Vorab-Pruefung unten ausfuehrlich als Warnung nennt
+        # (gleicher Befund, sonst zwei widerspruechliche Texte); fuer nicht gewaehlte VMs bleibt der Hinweis
+        $ovNames = @(); try { $ovNames = @(@(Get-HMSbHostSysOverlap $viSel) | ForEach-Object { "$($_.Name)" }) } catch { }
+        $sv = Format-HMSbSysDriveVms @(@(Get-HMSbSysDriveVms $script:SbVms) | Where-Object { -not ($_.ConfigOnly -and $ovNames -contains "$($_.Name)") })
+        if ($sv) { $msg += "`n`n$sv" }
+    }
     $after = if ($p -and (Test-HMSbLabelMatch $d.Label $p.DiskPrefix)) { Get-HMSbAfterMode $p $d.Label } else { '' }
     if ($after -eq 'Eject') { $msg += "`n`nNach der Sicherung wird die Platte automatisch ausgeworfen." }
     elseif ($after -eq 'Offline') { $msg += "`n`nNach der Sicherung wird die Platte automatisch offline geschaltet." }
     $exp = if ($p) { Get-HMSbExportOptions $p } else { $null }
     if ($exp) { $msg += "`n`nNach der Sicherung: VM-Export $(@($exp.VMs) -join ', ') -> $(Get-HMSbExportBase $exp.Folder $d.Letter) (behalten je VM: $($exp.Keep))" }
+    & $lap 'Rueckfrage-Text'
     $pend = ''; try { $pend = Format-HMSbPendingReboot @(Get-HMSbPendingReboot) (Get-HMSbActiveHours) } catch { }
+    & $lap 'Neustart-Pruefung'
     if ($pend) { $msg += "`n`nACHTUNG - $pend" }
     # Sperrzeit, andere geplante Sicherungen im erwarteten Laufzeitraum, fremde Schattenkopien der Quelllaufwerke
     try {
         $vi = @($vms | ForEach-Object { $n = $_; @($script:SbVms | Where-Object { $_.Name -eq $n })[0] } | Where-Object { $_ })
         $sz = [long]0; foreach ($v in $vi) { $sz += [long]$v.SizeBytes }
         $ahx = Get-HMSbAllHistory; $est = Get-HMSbEstimateMinutes $ahx $pName $sz
-        [System.Windows.Input.Mouse]::OverrideCursor = [System.Windows.Input.Cursors]::Wait
-        try { $pf = @(Get-HMSbPreflight $p $vi $vols "$($d.Letter):" (Get-Date) $est @(Get-HMSbConflictWords) -HostSystem:$hs) } finally { [System.Windows.Input.Mouse]::OverrideCursor = $null }
+        & $lap 'Verlauf und Schaetzung'
+        $pf = @(Get-HMSbPreflight $p $vi $vols "$($d.Letter):" (Get-Date) $est @(Get-HMSbConflictWords) -HostSystem:$hs -Timing $tmg)
+        & $lap 'Vorab-Pruefung'
+        if ($tmg.Count) { $sbTimes[$sbTimes.Count - 1] += ' [' + (@($tmg.GetEnumerator() | Sort-Object Key | ForEach-Object { '{0} {1:N1} s' -f $_.Key, $_.Value }) -join ', ') + ']' }
         $pw = @($pf | Where-Object { $_.Lvl -ne 'Info' }); $pi = @($pf | Where-Object { $_.Lvl -eq 'Info' })
         if ($pw.Count) { $msg += "`n`nACHTUNG - Stoerung moeglich (erwartete Dauer ca. $(Format-HMDuration $est)):`n" + (@($pw | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
         if ($pi.Count) { $msg += "`n`nHinweis:`n" + (@($pi | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
@@ -944,6 +973,7 @@ function Start-HMSbBackup {
     if ($p) {
         $alive = @(); try { $alive = @(Get-HMSbAliveRuns (Split-Path $script:SbHistFile -Parent) $p.Name) } catch { }
         $tRun = @(); try { $pre = 'Server-Backup - {0} - ' -f (ConvertTo-HMSbTaskPart $p.Name); $tRun = @(Get-ScheduledTask -TaskPath $script:SbTaskPath -ErrorAction Stop | Where-Object { "$($_.TaskName)".StartsWith($pre, [StringComparison]::OrdinalIgnoreCase) -and "$($_.State)" -in @('Running', 'Queued') }) } catch { }
+        & $lap 'laufende Laeufe'
         if ($alive.Count -or $tRun.Count) {
             $wer = if ($alive.Count) { "seit $(try { ([datetime]$alive[0].Started).ToString('HH:mm') } catch { '?' }) ($(if ("$($alive[0].Kind)" -eq 'Zeitplan') { 'Zeitplan/Hintergrund, als SYSTEM' } else { 'in HUMig' }), Platte $($alive[0].Disk))" } else { "(Aufgabe $($tRun[0].TaskName))" }
             Out-Console "Server-Backup '$($p.Name)' laeuft bereits $wer - nicht ein zweites Mal gestartet. Fortschritt: Logs\ServerBackup\Aufgabe_*.log bzw. Verlauf." 'Warning'
@@ -953,6 +983,11 @@ function Start-HMSbBackup {
     # im Hintergrund als SYSTEM moeglich? (Abmelden waehrend der Sicherung)
     $bgWhy = Get-HMSbBackgroundBlock $p $d $exp $pend (@($vms) + @($vols))
     $bgNote = @(Get-HMSbBackgroundNotes $exp $d)
+    & $lap 'Hintergrund-Pruefung'
+    } finally {
+        try { [System.Windows.Input.Mouse]::OverrideCursor = $null } catch { }
+        Out-Console ('Server-Backup: Vorab-Pruefung nach {0:N1} s abgeschlossen ({1})' -f $sbSw.Elapsed.TotalSeconds, ($sbTimes -join ', ')) 'Debug'
+    }
     $bg = $false
     if (-not $bgWhy) {
         $m2 = $msg + "`n`nWo soll die Sicherung laufen?`nIm Hintergrund: als SYSTEM - du kannst dich danach abmelden (Fortschritt: Verlauf, Teams, Logs\ServerBackup\Aufgabe_*.log)`nHier in HUMig: Fenster offen und angemeldet lassen"
@@ -1009,6 +1044,11 @@ function Start-HMSbBackup {
         if ($j.Result -and $j.Result.Report) { Out-Console "Berichtsordner: $($j.Result.Report)" 'Info' }
         if ($script:SbAfterRun) { Update-HMSbDrives }
         if ($script:SbArchiveRun) { Out-Console "Archiv-Platte $($script:SbArchiveRun): $(if ($script:SbAfterRun -eq 'Eject') { 'abziehen' } else { 'jetzt ""Auswerfen"", abziehen' }) und getrennt vom Server lagern (nicht angesteckt lassen)." 'Warning' }
+    }
+    } finally {
+        # Sperrmerker immer zuruecksetzen (frueher return, Ausnahme, jeder Zweig der Rueckfrage); Knopf nur zurueck, wenn kein Vorgang laeuft
+        $script:SbStartBusy = $false
+        try { if (-not $script:JobRunning -and $null -ne $sbBtnWas) { $ui.btnSbBackup.IsEnabled = $sbBtnWas } } catch { }
     }
 }
 

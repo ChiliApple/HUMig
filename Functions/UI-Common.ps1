@@ -18,7 +18,8 @@
 function Show-HMDialogBox {
     # -Labels: eigene Knopftexte je Rueckgabewert (z.B. @{ Yes = 'Starten'; No = 'Nicht starten' }) - Rueckgabe, Standardknopf,
     # Enter, Esc und Schliessen bleiben wie ohne den Parameter
-    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null)
+    # -YesColor: optionale Farbe des Ja-/OK-Knopfs (#AARRGGBB oder #RRGGBB); ohne Angabe wie bisher (Warnung/Fehler rot, sonst blau)
+    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null, [string]$YesColor = '')
     $Mode = switch ("$Mode") { 'YesNo' { 'YesNo' } 'YesNoCancel' { 'YesNoCancel' } 'OKCancel' { 'OKCancel' } default { 'OK' } }
     $Icon = switch ("$Icon") { 'Warning' { 'Warning' } 'Exclamation' { 'Warning' } 'Error' { 'Error' } 'Stop' { 'Error' } 'Hand' { 'Error' } 'Question' { 'Question' } default { 'Information' } }
     $o = $null
@@ -81,7 +82,7 @@ function Show-HMDialogBox {
         $short = $(if ($txt.Length -gt 400) { $txt.Substring(0, 400) + ' ...' } else { $txt })
         $ap::SetName($w, "${kind}: $Title"); $ap::SetName($w.FindName('icoBox'), $kind); $ap::SetName($tb, $short)
         # Knoepfe: Blau = Standardaktion, Rot = Ja bei Warnung (etwas Riskantes), Grau = Nein/Abbrechen
-        $yesCol = $(if ($Icon -in @('Warning', 'Error')) { '#FFF38BA8' } else { '#FF89B4FA' })
+        $yesCol = $(if ($YesColor -match '^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$') { $YesColor } elseif ($Icon -in @('Warning', 'Error')) { '#FFF38BA8' } else { '#FF89B4FA' })
         $defs = @(switch ($Mode) {
             'YesNo' { @(@('Yes', 'Ja', $yesCol, '#FF1E1E2E'), @('No', 'Nein', '#FF45475A', '#FFCDD6F4')) }
             'YesNoCancel' { @(@('Yes', 'Ja', $yesCol, '#FF1E1E2E'), @('No', 'Nein', '#FF45475A', '#FFCDD6F4'), @('Cancel', 'Abbrechen', '#FF45475A', '#FFCDD6F4')) }
@@ -568,12 +569,563 @@ function Start-HMCommandWithFile([string]$Cmd, [string]$Path) {
     $q = if ($r2 -match '"<<HMFILE>>"' -or $r2 -match '--single-argument\s+<<HMFILE>>') { $Path } else { '"' + $Path + '"' }
     try { Start-Process -FilePath $exe -ArgumentList $r2.Replace('<<HMFILE>>', $q) -ErrorAction Stop; return $true } catch { return $false }
 }
+# ---- Ansicht-Kopien: Berichte aus dem geschuetzten Backup-Ordner fuer den Browser des Desktop-Benutzers ----
+# Darf dieser Benutzer die Datei lesen? Nur ein Allow-Eintrag mit Leserecht fuer seine SID oder fuer Jeder (S-1-1-0),
+# Authentifizierte Benutzer (S-1-5-11), Benutzer (S-1-5-32-545), INTERAKTIV (S-1-5-4) zaehlt; die Gruppe Administratoren
+# zaehlt nicht (im nicht angehobenen Token nur "deny only"). Ein Deny mit Leserecht fuer genau diese SID sperrt.
+# Nicht lesbare ACL, fehlende SID oder Datentraeger ohne ACL: $true (= wie bisher oeffnen, kein neues Risiko).
+function Test-HMFileReadableBy([string]$Path, [string]$Sid) {
+    try {
+        if (-not $Path -or -not $Sid) { return $true }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        $readBit = [int][System.Security.AccessControl.FileSystemRights]::ReadData
+        $anyone = @($Sid, 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4')
+        foreach ($r in $rules) {
+            if (("$($r.AccessControlType)" -eq 'Deny') -and ("$($r.IdentityReference.Value)" -eq $Sid) -and (([int]$r.FileSystemRights -band $readBit) -ne 0)) { return $false }
+        }
+        foreach ($r in $rules) {
+            if (("$($r.AccessControlType)" -eq 'Allow') -and (([int]$r.FileSystemRights -band $readBit) -ne 0) -and ($anyone -contains "$($r.IdentityReference.Value)")) { return $true }
+        }
+        return $false
+    } catch { return $true }
+}
+# Besitzer (Datei oder Ordner) ist SYSTEM, Administratoren oder das ausfuehrende Konto?
+function Test-HMTrustedOwner([string]$Path) {
+    try {
+        $o = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        return (@('S-1-5-18', 'S-1-5-32-544', $me) -contains $o)
+    } catch { return $false }
+}
+# Darf ein normaler Benutzer in diesen Ordner schreiben oder Eintraege anlegen? Ja = ein Allow-Eintrag (nicht nur vererbend) mit
+# Schreibrecht fuer eine andere SID als SYSTEM, Administratoren und -AllowSid. Nicht lesbare ACL gilt als beschreibbar.
+function Test-HMDirUserWritable([string]$Path, [string[]]$AllowSid = @()) {
+    try {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $ok = @('S-1-5-18', 'S-1-5-32-544') + @($AllowSid)
+        $bad = [long][System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+        $bad = $bad -bor 0x50000000L   # GENERIC_WRITE, GENERIC_ALL
+        foreach ($r in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            if ("$($r.AccessControlType)" -ne 'Allow') { continue }
+            if (([int]$r.PropagationFlags -band 2) -ne 0) { continue }   # nur vererbend (InheritOnly): gilt nicht fuer den Ordner selbst
+            if ($ok -contains "$($r.IdentityReference.Value)") { continue }
+            if (([long]$r.FileSystemRights -band $bad) -ne 0) { return $true }
+        }
+        return $false
+    } catch { return $true }
+}
+# Ordner mit fertigen Rechten anlegen (Vererbung aus, SYSTEM + Administratoren Vollzugriff, dazu Zusatzrechte) - in einem Schritt,
+# kein Moment mit geerbten Rechten: Windows PowerShell 5.1 DirectoryInfo.Create(DirectorySecurity), PowerShell 7 FileSystemAclExtensions.Create
+# (wie Core-Protect.ps1). Gibt es keinen der beiden Wege, wird nichts angelegt (Fehler).
+function New-HMLockedDir([string]$Path, [object[]]$Extra = @()) {
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $all = @(@('S-1-5-18', 'FullControl'), @('S-1-5-32-544', 'FullControl')) + @($Extra)
+    foreach ($x in $all) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier("$($x[0])")), [System.Security.AccessControl.FileSystemRights]"$($x[1])", 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    $di = New-Object System.IO.DirectoryInfo $Path
+    if ($di.GetType().GetMethod('Create', [type[]]@([System.Security.AccessControl.DirectorySecurity]))) { $di.Create($sec) }
+    elseif ('System.IO.FileSystemAclExtensions' -as [type]) { [System.IO.FileSystemAclExtensions]::Create($di, $sec) }
+    else { throw 'Ordner mit Rechten nicht atomar anlegbar' }
+}
+# Grund, warum die Ansichtskopie nicht moeglich ist (kurzer Text, steht in der Meldung von Get-HMViewablePath). Gibt $false zurueck,
+# damit eine Ablehnungsstelle "return (Set-HMViewWhy '...')" schreiben kann.
+function Set-HMViewWhy([string]$Why) { $script:HMViewWhy = $Why; return $false }
+# Kette Elternordner (%ProgramData%\HUMig) + Ansicht pruefen, fehlende sicher anlegen. Rueckgabe $true = darf benutzt werden.
+# -Strict: jeder Ordner muss existieren (oder wird angelegt), keine Verknuepfung sein, einem vertrauenswuerdigen Besitzer gehoeren
+# (SYSTEM/Administratoren/eigenes Konto, -OwnerCheck ersetzt die Pruefung) UND fuer normale Benutzer nicht beschreibbar sein.
+# Ohne -Strict (Tests mit eigenem Wurzelordner): nur Wurzel, nur Verknuepfungs-Pruefung. -NoCreate: nichts anlegen (Aufraeumen).
+function Initialize-HMViewRoot([string]$Root, [switch]$Strict, [switch]$NoCreate, [string[]]$FullControlSid = @(), [scriptblock]$OwnerCheck = $null) {
+    try {
+        if (-not $Root) { return $false }
+        $Root = $Root.TrimEnd('\', '/')
+        if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }
+        $extra = @($FullControlSid | Where-Object { $_ } | ForEach-Object { , @($_, 'FullControl') })
+        $chain = $(if ($Strict) { @((Split-Path -Parent $Root), $Root) } else { @($Root) })
+        foreach ($d in $chain) {
+            if (-not $d) { return (Set-HMViewWhy 'Ansichtsordner: leerer Pfad in der Kette') }
+            if (Test-HMReparse $d) { return (Set-HMViewWhy "Ansichtsordner: $d ist eine Verknuepfung") }
+            if (-not [System.IO.Directory]::Exists($d)) {
+                if ($NoCreate) { return (Set-HMViewWhy "Ansichtsordner: $d fehlt") }
+                try {
+                    if ($d -eq $Root) { New-HMLockedDir $d $extra } else { New-HMLockedDir $d @(, @('S-1-5-32-545', 'ReadAndExecute')) }
+                } catch { return (Set-HMViewWhy "Ordner anlegen: $d - $($_.Exception.Message)") }
+            }
+            if (Test-HMReparse $d) { return (Set-HMViewWhy "Ansichtsordner: $d ist eine Verknuepfung") }
+            if ($Strict) {
+                if (-not [bool](& $OwnerCheck $d)) { return (Set-HMViewWhy "Ansichtsordner: Besitzer von $d nicht vertrauenswuerdig") }
+                if (Test-HMDirUserWritable $d $FullControlSid) { return (Set-HMViewWhy "Ansichtsordner: $d fuer Benutzer beschreibbar") }
+            }
+        }
+        return $true
+    } catch { return (Set-HMViewWhy "Ansichtsordner: $($_.Exception.Message)") }
+}
+# Attribute, Anzahl Hardlinks und endgueltiger Pfad eines GEOEFFNETEN Streams (GetFileInformationByHandle, GetFinalPathNameByHandle).
+# Rueckgabe: Objekt mit Attr, Links, Final - oder $null, wenn etwas nicht lesbar ist.
+function Get-HMHandleInfo($Stream) {
+    try {
+        if (-not ('HMViewH' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HMViewH {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct BHFI { public uint Attr; public long C; public long A; public long W; public uint Vol; public uint SizeHi; public uint SizeLo; public uint Links; public uint IdxHi; public uint IdxLo; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(IntPtr h, out BHFI i);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(IntPtr h, StringBuilder b, uint len, uint flags);
+    public static string Query(IntPtr h) {
+        BHFI i;
+        if (!GetFileInformationByHandle(h, out i)) return null;
+        var sb = new StringBuilder(1024);
+        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+        if (n == 0) return null;
+        if (n >= sb.Capacity) { sb = new StringBuilder((int)n + 1); n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0); if (n == 0) return null; }
+        string r = sb.ToString();
+        if (r.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) r = @"\\" + r.Substring(8); else if (r.StartsWith(@"\\?\", StringComparison.Ordinal)) r = r.Substring(4);
+        return i.Attr.ToString() + "|" + i.Links.ToString() + "|" + r;
+    }
+}
+'@ -ErrorAction Stop
+        }
+        $s = [HMViewH]::Query($Stream.SafeFileHandle.DangerousGetHandle())
+        if (-not $s) { return $null }
+        $p = $s.Split([char[]]@('|'), 3)
+        return [pscustomobject]@{ Attr = [int]$p[0]; Links = [int]$p[1]; Final = $p[2] }
+    } catch { return $null }
+}
+# Besitzer eines geoeffneten Streams (vom Handle gelesen) ist SYSTEM, Administratoren oder das ausfuehrende Konto?
+# Windows PowerShell 5.1: FileStream.GetAccessControl(), PowerShell 7: FileSystemAclExtensions.GetAccessControl(FileStream).
+function Test-HMStreamTrustedOwner($Stream) {
+    try {
+        $sec = $(if ($Stream.GetType().GetMethod('GetAccessControl', [type[]]@())) { $Stream.GetAccessControl() } else { [System.IO.FileSystemAclExtensions]::GetAccessControl($Stream) })
+        $o = $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        return (@('S-1-5-18', 'S-1-5-32-544', $me) -contains $o)
+    } catch { return $false }
+}
+# Security Descriptor (Besitzer + DACL) eines GEOEFFNETEN Streams als SDDL-Text (vom Handle gelesen).
+# Windows PowerShell 5.1: FileStream.GetAccessControl(), PowerShell 7: FileSystemAclExtensions.GetAccessControl(FileStream).
+function Get-HMStreamSddl($Stream) {
+    $sec = $(if ($Stream.GetType().GetMethod('GetAccessControl', [type[]]@())) { $Stream.GetAccessControl() } else { [System.IO.FileSystemAclExtensions]::GetAccessControl($Stream) })
+    return $sec.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]'Owner, Access')
+}
+# Wer gehoert zu diesem PC? Domaenen-Mitglied (ja/nein) und die Kennungen (S-1-5-21-x-y-z) der lokalen Konten sowie des eigenen Kontos.
+# Ohne Netzabfrage (CIM Win32_ComputerSystem, lokale Konten). Nicht ermittelbar: DomainJoined = $true, keine Kennungen (= sicherste Auslegung:
+# dann zaehlt jede unbekannte S-1-5-21-Kennung als Risiko). Gemerkt je Sitzung.
+function Get-HMViewAuthInfo {
+    if ($script:HMViewAuthInfo) { return $script:HMViewAuthInfo }
+    $dom = $true; $auth = New-Object System.Collections.Generic.List[string]
+    try {
+        $dom = [bool](Get-CimInstance -ClassName Win32_ComputerSystem -OperationTimeoutSec 5 -ErrorAction Stop).PartOfDomain
+        if (-not $dom) {
+            $loc = @(Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -OperationTimeoutSec 5 -ErrorAction Stop)
+            foreach ($u in $loc) { if ("$($u.SID)" -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') { if (-not $auth.Contains($Matches[1])) { $auth.Add($Matches[1]) } } }
+            if ($auth.Count -eq 0) { $dom = $true }
+        }
+    } catch { $dom = $true }
+    try {
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if ("$me" -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') { if (-not $auth.Contains($Matches[1])) { $auth.Add($Matches[1]) } }
+    } catch { }
+    $script:HMViewAuthInfo = [pscustomobject]@{ DomainJoined = $dom; Authorities = $auth.ToArray() }
+    return $script:HMViewAuthInfo
+}
+# Kennungen aus dem Anmelde-Token des Desktop-Benutzers $Sid: er selbst und seine Gruppen, auch nur noch "deny only" gefuehrte (lokale Gruppen,
+# Domaenengruppen, Jeder, Benutzer ...; lokal gelesen, ohne Netz). Quelle: Token eines explorer.exe dieser Sitzung, das diesem Benutzer
+# gehoert. Nicht ermittelbar (kein Explorer, Token nicht lesbar, Token gehoert jemand anderem): leeres Feld, dann gilt die vorsichtige
+# Regel ohne Token. -Reader (nur Tests): liefert die Kennungen zu einer Prozessnummer. Gemerkt je Sitzung und Benutzer.
+function Get-HMDesktopTokenSids([string]$Sid, [scriptblock]$Reader = $null) {
+    if (-not $Sid) { return @() }
+    if (-not $Reader -and $script:HMViewTokSids -and $script:HMViewTokSids.ContainsKey($Sid)) { return @($script:HMViewTokSids[$Sid]) }
+    $res = @()
+    try {
+        if (-not $Reader) {
+            if (-not ('HMViewPT' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HMViewPT {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint a, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static IntPtr Token(int pid) {
+        IntPtr p = OpenProcess(0x1000, false, pid);
+        if (p == IntPtr.Zero) return IntPtr.Zero;
+        try { IntPtr t; if (!OpenProcessToken(p, 8, out t)) return IntPtr.Zero; return t; } finally { CloseHandle(p); }
+    }
+    public static void Close(IntPtr h) { if (h != IntPtr.Zero) CloseHandle(h); }
+}
+'@ -ErrorAction Stop
+            }
+            $Reader = {
+                param($ProcId)
+                $h = [HMViewPT]::Token([int]$ProcId)
+                if ($h -eq [IntPtr]::Zero) { return @() }
+                try {
+                    $id = New-Object System.Security.Principal.WindowsIdentity($h)
+                    # auch Gruppen, die im Token nur noch "deny only" sind: ein selbst eingeschraenktes Token darf keine Gruppe verstecken
+                    try { return @($id.User.Value) + @($id.Groups | ForEach-Object { $_.Value }) + @($id.Claims | Where-Object { "$($_.Type)" -match '(?i)denyonly[a-z]*sid$' } | ForEach-Object { $_.Value }) } finally { $id.Dispose() }
+                } finally { [HMViewPT]::Close($h) }
+            }
+        }
+        $sess = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -OperationTimeoutSec 5 -ErrorAction Stop | Where-Object { $_.SessionId -eq $sess })) {
+            $l = @(& $Reader $p.ProcessId | Where-Object { $_ } | ForEach-Object { "$_" })
+            # das Token muss genau diesem Benutzer gehoeren (erste Kennung = Benutzer), sonst zaehlt es nicht
+            if (($l.Count -gt 1) -and ($l[0] -eq $Sid)) { $res = $l; break }
+        }
+    } catch { $res = @() }
+    if (-not $PSBoundParameters.ContainsKey('Reader')) {
+        if (-not $script:HMViewTokSids) { $script:HMViewTokSids = @{} }
+        $script:HMViewTokSids[$Sid] = $res
+    }
+    return @($res)
+}
+# Schutz der QUELLDATEI aus ihrem Security Descriptor (SDDL): '' = geschuetzt, sonst kurzer Grund. Rein (kein Zugriff auf Dateien).
+# Geschuetzt heisst: kein Allow-Eintrag mit Schreiben, Loeschen, Rechte aendern oder Besitz uebernehmen (auch GENERIC_WRITE/ALL) fuer
+# eine SID, die auf DIESEM PC (oder in dessen Domaene) etwas bewirken kann. Erlaubt sind SYSTEM, Administratoren, TrustedInstaller und das
+# eigene Konto (-OwnSid). Jeder, Authentifizierte Benutzer, Benutzer, INTERAKTIV, der Desktop-Benutzer (-DesktopSid) und jede andere SID
+# zaehlen als Risiko. Ausnahme OHNE -UserSids: eine S-1-5-21-Kennung einer FREMDEN Autoritaet (Konto des PCs, auf dem das Backup entstand), nur wenn
+# dieser PC kein Domaenen-Mitglied ist und die Autoritaet (-Authorities) weder lokal noch die des eigenen Kontos ist. Keine DACL oder nicht
+# lesbar: Risiko. Der Besitzer ist keine Bedingung, ausser er ist der Desktop-Benutzer selbst (er koennte die Rechte aendern).
+# -UserSids (Kennungen aus dem Anmelde-Token des Desktop-Benutzers: er selbst und seine Gruppen, Get-HMDesktopTokenSids): sind sie bekannt,
+# entscheidet bei S-1-5-21-Kennungen NUR, ob der Eintrag dem Desktop-Benutzer oder einer seiner Gruppen gehoert - gleich auf PCs mit und
+# ohne Domaene (ein Konto oder eine Gruppe, zu der er nicht gehoert, gibt IHM kein Schreibrecht). Ohne -UserSids gilt die Regel oben.
+function Get-HMSdRisk([string]$Sddl, [string]$DesktopSid = '', [string]$OwnSid = '', [string[]]$Authorities = @(), [bool]$DomainJoined = $true, [string[]]$UserSids = @()) {
+    try {
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
+        $owner = $(if ($sd.Owner) { "$($sd.Owner.Value)" } else { '' })
+        if ($DesktopSid -and ($owner -eq $DesktopSid)) { return "Besitzer ist der Desktop-Benutzer ($owner)" }
+        if (($owner -match '^S-1-5-21-') -and (@($UserSids) -contains $owner)) { return "Besitzer ist eine Gruppe des Desktop-Benutzers ($owner)" }
+        $dacl = $sd.DiscretionaryAcl
+        if ($null -eq $dacl) { return 'keine DACL (jeder darf schreiben)' }
+        # Der Parser ueberliest Unlesbares still: stimmt die Zahl der Eintraege nicht mit den Klammern im Text, gilt der Text als nicht lesbar
+        if (([regex]::Matches($Sddl, '\(')).Count -ne $dacl.Count) { return 'Sicherheitsbeschreibung nicht lesbar (Zahl der Eintraege stimmt nicht)' }
+        $ok = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        if ($OwnSid) { $ok += $OwnSid }
+        $badMask = 0x10000000L -bor 0x40000000L -bor 0xD0156L   # GENERIC_ALL, GENERIC_WRITE, Schreiben/Anhaengen/EA/Attribute/Unterelemente loeschen, Loeschen, Rechte aendern, Besitz
+        foreach ($ace in $dacl) {
+            # Auch Objekt-Eintraege (OA) wirken auf die Datei wie ein normaler Eintrag: gleich pruefen. Unbekannte Art: Risiko
+            if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { return 'Sicherheitsbeschreibung enthaelt einen Eintrag unbekannter Art' }
+            if ("$($ace.AceQualifier)" -ne 'AccessAllowed') { continue }
+            if (([int]$ace.AceFlags -band 8) -ne 0) { continue }   # nur vererbend (InheritOnly): gilt nicht fuer diese Datei
+            if (([long]$ace.AccessMask -band $badMask) -eq 0) { continue }
+            $s = "$($ace.SecurityIdentifier.Value)"
+            if ($DesktopSid -and ($s -eq $DesktopSid)) { return "darf von $s (Desktop-Benutzer) geaendert werden" }
+            if ($ok -contains $s) { continue }
+            if ($s -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') {
+                if (@($UserSids | Where-Object { $_ }).Count -gt 0) {
+                    if (@($UserSids) -contains $s) { return "darf von $s (Gruppe des Desktop-Benutzers) geaendert werden" }
+                    continue
+                }
+                if ((-not $DomainJoined) -and (@($Authorities).Count -gt 0) -and (@($Authorities) -notcontains $Matches[1])) { continue }
+            }
+            return "darf von $s geaendert werden"
+        }
+        return ''
+    } catch { return "Sicherheitsbeschreibung nicht lesbar ($($_.Exception.Message))" }
+}
+# Quelle fuer die Kopie ok? Endung .html/.htm, normale Datei (kein Ordner, kein Reparse-Punkt, auch kein Verknuepfungs-Ordner im Pfad:
+# Test-HMSafePath), hoechstens -MaxBytes gross, vor Aenderung durch normale Benutzer geschuetzt (Get-HMSdRisk; -OwnerCheck ersetzt diese
+# Pruefung, nur fuer Tests; -SdProvider liefert den SDDL-Text statt vom Handle, nur fuer Tests). -Sid = Desktop-Benutzer.
+# Nicht pruefbar = nicht ok. Bei Ablehnung steht der Grund in $script:HMViewWhy.
+function Test-HMViewSource([string]$Path, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, $Stream = $null, [string]$Sid = '', [scriptblock]$SdProvider = $null) {
+    try {
+        if ([System.IO.Path]::GetExtension($Path).ToLowerInvariant() -notin @('.html', '.htm')) { return (Set-HMViewWhy 'Quelle: Endung ist nicht .html oder .htm') }
+        if (-not [System.IO.File]::Exists($Path)) { return (Set-HMViewWhy 'Quelle: Datei nicht gefunden') }
+        if ($Stream) {
+            # Pruefung am GEOEFFNETEN Handle (nicht mehr am Pfad, der zwischen Oeffnen und Pruefen getauscht werden koennte):
+            # Attribute, Anzahl Hardlinks (muss 1 sein), endgueltiger Pfad (muss dem erwarteten entsprechen), Groesse, Schutz (Rechte)
+            $info = Get-HMHandleInfo $Stream
+            if (-not $info) { return (Set-HMViewWhy 'Quelle: Handle-Angaben nicht lesbar') }
+            $bad = [int][System.IO.FileAttributes]::ReparsePoint -bor [int][System.IO.FileAttributes]::Directory
+            if (($info.Attr -band $bad) -ne 0) { return (Set-HMViewWhy 'Quelle: Ordner oder Verknuepfung') }
+            if ($info.Links -ne 1) { return (Set-HMViewWhy "Quelle: mehrere Hardlinks ($($info.Links))") }
+            if ($Stream.Length -gt $MaxBytes) { return (Set-HMViewWhy "Quelle: groesser als $MaxBytes Bytes") }
+            Initialize-HMJson
+            $expected = [HMJ.PathCheck]::LongPath([System.IO.Path]::GetFullPath($Path))
+            if ("$($info.Final)".TrimEnd('\') -ine "$expected".TrimEnd('\')) { return (Set-HMViewWhy "Quelle: Pfad des Handles weicht ab ($($info.Final) / $expected)") }
+            if ($OwnerCheck) {
+                if ([bool](& $OwnerCheck $Path)) { return $true }
+                return (Set-HMViewWhy 'Quelle: Besitzer nicht vertrauenswuerdig')
+            }
+            $sddl = $(if ($SdProvider) { [string](& $SdProvider $Path) } else { Get-HMStreamSddl $Stream })
+            $ai = Get-HMViewAuthInfo
+            $tok = @(Get-HMDesktopTokenSids $Sid)
+            $why = Get-HMSdRisk $sddl $Sid ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $ai.Authorities $ai.DomainJoined $tok
+            if ($why) { return (Set-HMViewWhy ("Quelle: $why" + $(if ($tok.Count -eq 0) { ', Gruppen des Desktop-Benutzers nicht lesbar (vorsichtige Regel)' } else { '' }))) }
+            return $true
+        }
+        if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }
+        $a = [int][System.IO.File]::GetAttributes($Path)
+        if (($a -band ([int][System.IO.FileAttributes]::ReparsePoint -bor [int][System.IO.FileAttributes]::Directory)) -ne 0) { return (Set-HMViewWhy 'Quelle: Ordner oder Verknuepfung') }
+        if ((New-Object System.IO.FileInfo $Path).Length -gt $MaxBytes) { return (Set-HMViewWhy "Quelle: groesser als $MaxBytes Bytes") }
+        if (-not (Test-HMSafePath $Path '')) { return (Set-HMViewWhy 'Quelle: Verknuepfung im Pfad') }
+        if ([bool](& $OwnerCheck $Path)) { return $true }
+        return (Set-HMViewWhy 'Quelle: Besitzer nicht vertrauenswuerdig')
+    } catch { return (Set-HMViewWhy "Quelle: Pruefung nicht moeglich ($($_.Exception.Message))") }
+}
+# Geoeffneten Strom ganz in den Speicher lesen, hoechstens -MaxBytes. Rueckgabe: Bytes, $null = groesser (auch wenn die Datei nach der
+# Groessenpruefung noch gewachsen ist).
+function Read-HMViewBytes($Stream, [long]$MaxBytes) {
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $buf = New-Object byte[] 81920
+        while (($n = $Stream.Read($buf, 0, $buf.Length)) -gt 0) {
+            if (($ms.Length + $n) -gt $MaxBytes) { return $null }
+            $ms.Write($buf, 0, $n)
+        }
+        return , $ms.ToArray()
+    } finally { $ms.Dispose() }
+}
+# Berichte, auf die eine kopierte HTML-Datei verweist (Uebersicht: Spalte Protokoll), in denselben Ansichtsordner mitkopieren und die
+# Verweise im Text umschreiben. Rueckgabe: die (geaenderten) Bytes der Datei. Mitkopiert wird nur, was alle Bedingungen erfuellt:
+# Verweis relativ in der Form <Ordner>/Bericht_<...>.html (kein Schema, kein Laufwerk, kein \, kein . oder ..), Ziel liegt unter dem Ordner
+# der Quelldatei, und die Datei besteht dieselbe Pruefung wie die Quelle selbst (Test-HMViewSource am geoeffneten Handle: keine Verknuepfung,
+# ein Hardlink, Pfad stimmt, Groesse, Schutz). Die Kopien liegen FLACH im Ansichtsordner (vNNN_<Dateiname>), keine Unterordner (das
+# Aufraeumen loescht nur Ordner, die nur Dateien enthalten). Verweisen wird nur eine Ebene tief gefolgt. Grenzen: -MaxLinks Dateien,
+# -MaxTotal Bytes zusammen. Was nicht mitgeht, behaelt seinen Verweis (fuehrt in der Kopie ins Leere) und zaehlt als Failed.
+# Der Text wird als Latin-1 behandelt (jedes Byte bleibt, wie es ist; die Verweise selbst sind ASCII). Fehler gehen nie nach aussen:
+# dann kommen die unveraenderten Bytes zurueck. Zahlen stehen in $script:HMViewLinked (Copied, Failed).
+function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [string]$Sid, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [int]$MaxLinks = 500, [long]$MaxTotal = 209715200) {
+    $res = [pscustomobject]@{ Copied = 0; Direct = 0; Failed = 0 }
+    $script:HMViewLinked = $res
+    $whyBefore = $script:HMViewWhy
+    try {
+        $lat = [System.Text.Encoding]::GetEncoding(28591)
+        $text = $lat.GetString($Bytes)
+        $ms = [regex]::Matches($text, '(?i)(?<=\shref=")[^"#?<>]+(?=")')
+        if ($ms.Count -eq 0) { return , $Bytes }
+        $SrcFile = [System.IO.Path]::GetFullPath($SrcFile)
+        $base = [System.IO.Path]::GetDirectoryName($SrcFile).TrimEnd('\')
+        $map = @{}          # Verweistext -> neuer Verweis ('' = bleibt)
+        $done = @{}         # voller Pfad (klein) -> neuer Verweis
+        $total = 0L
+        foreach ($m in $ms) {
+            $h = $m.Value
+            if ($map.ContainsKey($h)) { continue }
+            $map[$h] = ''
+            if (($h -notmatch '(?i)\.html?$') -or ($h -match '^(?i)[a-z][a-z0-9+.\-]*:')) { continue }     # andere Dateien und Adressen mit Schema (Internet): kein Bericht, zaehlt nicht
+            $rel = ''
+            try { $rel = [System.Uri]::UnescapeDataString($h) } catch { $res.Failed++; continue }
+            if (($rel -match '[:\\]') -or $rel.StartsWith('/') -or ($rel.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0)) { $res.Failed++; continue }
+            $parts = @($rel -split '/')
+            # nur das, was die Uebersicht selbst erzeugt: <Backup-Ordner>/Bericht_<...>.html
+            if (($parts.Count -ne 2) -or ($parts[1] -notmatch '^(?i)Bericht_[^/]*\.html?$') -or (@($parts | Where-Object { (-not $_) -or ($_ -match '^\.+$') -or ($_ -ne $_.Trim()) -or ($_.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) }).Count -gt 0)) { $res.Failed++; continue }
+            $full = ''
+            try { $full = [System.IO.Path]::GetFullPath((Join-Path $base ($parts -join '\'))) } catch { $res.Failed++; continue }   # z.B. Pfad zu lang (Windows PowerShell 5.1)
+            if ((-not $full.StartsWith($base + '\', [System.StringComparison]::OrdinalIgnoreCase)) -or ($full -ieq $SrcFile)) { $res.Failed++; continue }
+            $key = $full.ToLowerInvariant()
+            if ($done.ContainsKey($key)) { $map[$h] = $done[$key]; continue }
+            $done[$key] = ''
+            # Darf der Desktop-Benutzer den Bericht selbst lesen (z.B. Backup, das auf diesem PC wiederhergestellt wurde), braucht es keine
+            # Kopie: der Verweis zeigt dann auf das Original (legt nichts offen, der Browser liest mit den Rechten des Benutzers)
+            $direct = $false
+            try { $direct = ([System.IO.File]::Exists($full) -and (Test-HMFileReadableBy $full $Sid)) } catch { $direct = $false }
+            if ($direct) {
+                $new = ''; try { $new = ([System.Uri]$full).AbsoluteUri } catch { $new = '' }
+                if ($new -and ($new -match '^file:///[\x21-\x7E]+$') -and ($new -notmatch '["<>]')) { $done[$key] = $new; $map[$h] = $new; $res.Direct++; continue }
+            }
+            if ($res.Copied -ge $MaxLinks) { $res.Failed++; continue }
+            $in = $null
+            try {
+                if (-not [System.IO.File]::Exists($full)) { $res.Failed++; continue }
+                $in = [System.IO.File]::Open($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+                if (-not (Test-HMViewSource $full $OwnerCheck $MaxBytes $in $Sid $SdProvider)) { $res.Failed++; continue }
+                $b = Read-HMViewBytes $in $MaxBytes
+                if (($null -eq $b) -or (($total + $b.Length) -gt $MaxTotal)) { $res.Failed++; continue }
+                $name = ('v{0:d3}_' -f ($res.Copied + 1)) + [System.IO.Path]::GetFileName($full)
+                $out = [System.IO.File]::Open((Join-Path $Sub $name), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try { $out.Write($b, 0, $b.Length) } finally { $out.Dispose() }
+                $total += $b.Length
+                $res.Copied++
+                $new = [System.Uri]::EscapeUriString($name)
+                $done[$key] = $new; $map[$h] = $new
+            } catch { $res.Failed++ } finally { if ($in) { $in.Dispose() } }
+        }
+        if (($res.Copied + $res.Direct) -eq 0) { return , $Bytes }
+        $sb = New-Object System.Text.StringBuilder
+        $pos = 0
+        foreach ($m in $ms) {
+            $new = $map[$m.Value]
+            if (-not $new) { continue }
+            [void]$sb.Append($text, $pos, $m.Index - $pos).Append($new)
+            $pos = $m.Index + $m.Length
+        }
+        [void]$sb.Append($text, $pos, $text.Length - $pos)
+        return , $lat.GetBytes($sb.ToString())
+    } catch { return , $Bytes } finally { $script:HMViewWhy = $whyBefore }
+}
+# Eine Datei fuer den Desktop-Benutzer lesbar kopieren: <Root>\<zufaelliger Name>\<Dateiname>. Rueckgabe: Pfad der Kopie, '' = nicht moeglich.
+# Berichte, auf die die Datei verweist, gehen mit (Copy-HMViewLinks, -NoLinks schaltet das ab).
+# Root = Ordner "Ansicht" (Standard %ProgramData%\HUMig\Ansicht, dann gilt immer -RequireTrustedOwner); nur SYSTEM/Administratoren,
+# der Unterordner zusaetzlich Lesen fuer $Sid. Quelle: wird zuerst geoeffnet (dann nicht mehr austauschbar) und danach geprueft
+# (Test-HMViewSource), kopiert wird aus dem geoeffneten Strom. -FullControlSid: weitere Konten mit Vollzugriff (nur fuer Tests ohne Adminrechte).
+function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch]$RequireTrustedOwner, [string[]]$FullControlSid = @(), [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [switch]$NoLinks) {
+    $in = $null
+    $script:HMViewWhy = ''
+    $script:HMViewLinked = [pscustomobject]@{ Copied = 0; Direct = 0; Failed = 0 }
+    $step = 'Kopie'
+    try {
+        if (-not $Path -or -not $Sid) { [void](Set-HMViewWhy 'Quelle: Pfad oder Benutzer fehlt'); return '' }
+        $strict = [bool]$RequireTrustedOwner
+        if (-not $Root) { $Root = Join-Path $env:ProgramData 'HUMig\Ansicht'; $strict = $true }
+        $Path = [System.IO.Path]::GetFullPath($Path)
+        if (-not [System.IO.File]::Exists($Path)) { [void](Set-HMViewWhy 'Quelle: Datei nicht gefunden'); return '' }
+        # Lesen mit Mitlesen UND Mitschreiben anderer (die Uebersicht wird kurz vor dem Oeffnen neu geschrieben, ein noch offener Schreiber
+        # soll nicht stoeren); ohne Loeschen/Umbenennen: die geoeffnete Datei bleibt unter ihrem Namen, sonst wuerde der Pfad-Vergleich anschlagen
+        $step = 'Quelle oeffnen'
+        $in = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $step = 'Quelle pruefen'
+        if (-not (Test-HMViewSource $Path $OwnerCheck $MaxBytes $in $Sid $SdProvider)) { return '' }
+        $Root = $Root.TrimEnd('\', '/')
+        if (-not (Initialize-HMViewRoot $Root -Strict:$strict -FullControlSid $FullControlSid -OwnerCheck $OwnerCheck)) { return '' }
+        $extra = @($FullControlSid | Where-Object { $_ } | ForEach-Object { , @($_, 'FullControl') })
+        $sub = Join-Path $Root ([guid]::NewGuid().ToString('N'))
+        $step = 'Ordner anlegen'
+        New-HMLockedDir $sub (@(, @($Sid, 'ReadAndExecute')) + @($extra))
+        if (Test-HMReparse $sub) { [void](Set-HMViewWhy "Ansichtsordner: $sub ist eine Verknuepfung"); return '' }
+        $step = 'Kopieren'
+        $dst = Join-Path $sub ([System.IO.Path]::GetFileName($Path))
+        $bytes = Read-HMViewBytes $in $MaxBytes
+        if ($null -eq $bytes) { [void](Set-HMViewWhy "Quelle: groesser als $MaxBytes Bytes"); return '' }
+        if (-not $NoLinks) { $bytes = Copy-HMViewLinks -Bytes $bytes -SrcFile $Path -Sub $sub -Sid $Sid -OwnerCheck $OwnerCheck -MaxBytes $MaxBytes -SdProvider $SdProvider }
+        $out = [System.IO.File]::Open($dst, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+        return $dst
+    } catch { [void](Set-HMViewWhy "${step}: $($_.Exception.Message)"); return '' } finally { if ($in) { $in.Dispose() } }
+}
+# Eine Ansicht-Kopie loeschen - nur wenn alles stimmt: Name genau 32 Hex-Zeichen, direkter Unterordner von Root, keine Verknuepfung,
+# Besitzer vertrauenswuerdig, und der Ordner enthaelt NUR Dateien (kein Unterordner, kein Reparse-Punkt: dann nichts anfassen).
+# Rueckgabe $true = geloescht.
+function Remove-HMViewFolder([string]$Dir, [string]$Root, [scriptblock]$OwnerCheck = $null) {
+    try {
+        if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }
+        $Dir = $Dir.TrimEnd('\', '/'); $Root = $Root.TrimEnd('\', '/')
+        if ((Split-Path -Leaf $Dir) -cnotmatch '^[0-9a-f]{32}$') { return $false }
+        if ((Split-Path -Parent $Dir) -ine $Root) { return $false }
+        if (-not [System.IO.Directory]::Exists($Dir) -or (Test-HMReparse $Dir)) { return $false }
+        if (-not [bool](& $OwnerCheck $Dir)) { return $false }
+        $files = @([System.IO.Directory]::GetFileSystemEntries($Dir))
+        $bad = [int][System.IO.FileAttributes]::ReparsePoint -bor [int][System.IO.FileAttributes]::Directory
+        foreach ($f in $files) { if (([int][System.IO.File]::GetAttributes($f) -band $bad) -ne 0) { return $false } }
+        foreach ($f in $files) {
+            if (([int][System.IO.File]::GetAttributes($f) -band [int][System.IO.FileAttributes]::ReadOnly) -ne 0) { [System.IO.File]::SetAttributes($f, [System.IO.FileAttributes]::Normal) }
+            [System.IO.File]::Delete($f)
+        }
+        [System.IO.Directory]::Delete($Dir, $false)
+        return $true
+    } catch { return $false }
+}
+# Ansicht-Kopien aufraeumen: ohne -OlderThanDays die in dieser Sitzung angelegten (beim Beenden), mit -OlderThanDays alle direkten
+# Unterordner von Root, die aelter sind (Reste frueherer Sitzungen). Ohne -Root (Standard) gilt die strenge Pruefung der ganzen Kette
+# (HUMig und Ansicht); faellt sie durch, wird nichts geloescht. Geloescht wird nur, was Remove-HMViewFolder erlaubt. Fehler gehen nie nach aussen.
+function Clear-HMViewCopies([string]$Root = '', [int]$OlderThanDays = -1, [switch]$RequireTrustedOwner, [scriptblock]$OwnerCheck = $null, [string[]]$FullControlSid = @()) {
+    try {
+        $std = (-not $Root)
+        $strict = ($RequireTrustedOwner -or $std)
+        if ($OlderThanDays -lt 0) {
+            $mine = @($script:HMViewCopies)
+            $script:HMViewCopies = New-Object System.Collections.Generic.List[string]
+            foreach ($d in $mine) {
+                if (-not $d) { continue }
+                $r = Split-Path -Parent $d
+                if (-not $std -and $r.TrimEnd('\', '/') -ine $Root.TrimEnd('\', '/')) { continue }
+                if (Initialize-HMViewRoot $r -Strict:$strict -NoCreate -FullControlSid $FullControlSid -OwnerCheck $OwnerCheck) { [void](Remove-HMViewFolder $d $r $OwnerCheck) }
+            }
+            return
+        }
+        if ($std) { $Root = Join-Path $env:ProgramData 'HUMig\Ansicht' }
+        if (-not (Initialize-HMViewRoot $Root -Strict:$strict -NoCreate -FullControlSid $FullControlSid -OwnerCheck $OwnerCheck)) { return }
+        $limit = (Get-Date).AddDays(-$OlderThanDays)
+        foreach ($c in [System.IO.Directory]::GetDirectories($Root)) {
+            if ([System.IO.Directory]::GetLastWriteTime($c) -lt $limit) { [void](Remove-HMViewFolder $c $Root $OwnerCheck) }
+        }
+    } catch { }
+}
+# Art des Tokens dieses Prozesses: 1 = Default (kein geteiltes Token, z.B. UAC aus), 2 = Full (angehoben, es gibt ein eingeschraenktes
+# Gegenstueck), 3 = Limited, 0 = unbekannt
+function Get-HMTokenElevationType {
+    try {
+        if (-not ('HMViewTok' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HMViewTok {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int len, out int ret);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static int ElevationType() {
+        IntPtr t;
+        if (!OpenProcessToken(GetCurrentProcess(), 8, out t)) return 0;
+        try { int v, r; if (!GetTokenInformation(t, 18, out v, 4, out r)) return 0; return v; } finally { CloseHandle(t); }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        return [int][HMViewTok]::ElevationType()
+    } catch { return 0 }
+}
+# Zielbenutzer fuer die Lesbarkeitsregel: der Desktop-Benutzer. Ist es das HUMig-Konto selbst (SID leer), nur wenn HUMig mit einem
+# angehobenen, GETEILTEN Token laeuft (TokenElevationType Full: es gibt einen nicht angehobenen Browser-Kontext desselben Kontos);
+# bei Default (kein geteiltes Token, z.B. UAC aus oder eingebauter Administrator) und Limited '' = wie bisher, keine Kopie.
+function Get-HMViewUserSid([string]$DesktopSid, [int]$ElevationType = -1) {
+    if ($DesktopSid) { return $DesktopSid }
+    try {
+        if ($ElevationType -lt 0) { $ElevationType = Get-HMTokenElevationType }
+        if ($ElevationType -eq 2) { return [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    } catch { }
+    return ''
+}
+# Satzteil der Konsolenmeldung zu den Verweisen in der Kopie (rein): mitkopierte Berichte, nicht mitkopierte, sonst der allgemeine Hinweis
+function Get-HMViewLinkNote($Linked) {
+    $c = 0; $f = 0; $d = 0
+    if ($Linked) { $c = [int]$Linked.Copied; $f = [int]$Linked.Failed; $d = [int]$Linked.Direct }
+    $t = ''
+    if ($c -eq 1) { $t += ' 1 verlinkter Bericht ist mitkopiert.' } elseif ($c -gt 1) { $t += " $c verlinkte Berichte sind mitkopiert." }
+    if ($d -eq 1) { $t += ' 1 verlinkten Bericht darf der Browser selbst lesen, der Verweis zeigt auf das Original.' } elseif ($d -gt 1) { $t += " $d verlinkte Berichte darf der Browser selbst lesen, die Verweise zeigen auf das Original." }
+    if ($f -eq 1) { $t += ' 1 verlinkter Bericht liess sich nicht mitkopieren, der Verweis darauf funktioniert in der Kopie nicht.' } elseif ($f -gt 1) { $t += " $f verlinkte Berichte liessen sich nicht mitkopieren, die Verweise darauf funktionieren in der Kopie nicht." }
+    if (($c + $d) -gt 0) { return $t + ' Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.' }
+    return $t + ' Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.'
+}
+# Pfad, den der Browser oeffnen soll: Original, oder bei nicht lesbarer Datei eine Kopie in %ProgramData%\HUMig\Ansicht
+function Get-HMViewablePath([string]$Path, [string]$DesktopSid, [int]$ElevationType = -1) {
+    try {
+        $sid = Get-HMViewUserSid $DesktopSid $ElevationType
+        if (-not $sid) { return $Path }
+        if (Test-HMFileReadableBy $Path $sid) { return $Path }
+        $who = $sid; try { $who = (New-Object System.Security.Principal.SecurityIdentifier($sid)).Translate([System.Security.Principal.NTAccount]).Value } catch { }
+        $script:HMViewWhy = ''
+        $copy = New-HMViewCopy -Path $Path -Sid $sid
+        if (-not $copy) {
+            $why = $(if ($script:HMViewWhy) { " ($($script:HMViewWhy))" } else { '' })
+            if (Get-Command Out-Console -ErrorAction SilentlyContinue) { Out-Console "Der Browser von $who darf den geschuetzten Backup-Ordner vermutlich nicht lesen, eine sichere Kopie zur Ansicht war nicht moeglich$why - die Datei wird wie bisher geoeffnet." 'Info' }
+            return $Path
+        }
+        if (-not $script:HMViewCopies) { $script:HMViewCopies = New-Object System.Collections.Generic.List[string] }
+        $script:HMViewCopies.Add((Split-Path -Parent $copy))
+        # alte Reste frueherer Sitzungen erst jetzt, nachdem die ganze Kette geprueft ist (macht Clear-HMViewCopies selbst streng)
+        if (-not $script:HMViewSwept) { $script:HMViewSwept = $true; Clear-HMViewCopies -OlderThanDays 1 }
+        if (Get-Command Out-Console -ErrorAction SilentlyContinue) {
+            Out-Console ("Der Browser von $who darf den geschuetzten Backup-Ordner nicht lesen - Kopie des Berichts zur Ansicht geoeffnet (wird beim Beenden geloescht)." + (Get-HMViewLinkNote $script:HMViewLinked)) 'Info'
+        }
+        return $copy
+    } catch {
+        if (Get-Command Out-Console -ErrorAction SilentlyContinue) { Out-Console "Ansichtskopie nicht moeglich (Fehler: $($_.Exception.Message)) - die Datei wird wie bisher geoeffnet." 'Info' }
+        return $Path
+    }
+}
 function Open-HMFile([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
     $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
     $us = Get-HMDesktopUserSid
     $uRoot = if ($us -and (Test-Path -LiteralPath "Registry::HKEY_USERS\$us")) { "Registry::HKEY_USERS\$us" } else { '' }
     if ($ext -in @('.html', '.htm')) {
+        $Path = Get-HMViewablePath $Path $us
         $cmds = @()
         if ($uRoot) { $cmds += Get-HMBrowserCommand $uRoot -MachineOnly }
         $cmds += Get-HMBrowserCommand 'HKCU:'
