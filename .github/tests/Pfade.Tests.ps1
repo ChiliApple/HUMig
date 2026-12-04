@@ -178,6 +178,157 @@ Describe 'Pfade: kopierte Installation erkennen' {
         $leaf = Split-Path $script:B -Leaf
         Get-HMPathCopyFinding "$($script:ND):\$leaf\GibtEsNicht" $script:B | Should -BeNullOrEmpty
     }
+    # Laufwerk vorhanden ($TestDrive), gespeicherter Pfad fehlt: Regel (b) gilt auch hier
+    It 'Laufwerk vorhanden, Pfad fehlt, Pfadteil heisst wie der Programmordner, Rest existiert hier: Befund Missing mit altem Programmordner' {
+        $leaf = Split-Path $script:B -Leaf
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        $alt = Join-Path $TestDrive "AltOrt\$leaf"
+        $f = Get-HMPathCopyFinding (Join-Path $alt 'BIN\USMT') $script:B
+        $f | Should -Not -BeNullOrEmpty
+        $f.Kind | Should -Be 'Missing'; $f.Suggest | Should -Be 'BIN\USMT'; $f.Persist | Should -BeTrue
+        $f.OldRoot | Should -Be (Get-HMNormPath $alt); $f.Resolved | Should -Be (Join-Path $script:B 'BIN\USMT')
+        $g = Get-HMPathCopyFinding (Join-Path $alt 'BACKUPS') $script:B
+        $g.Kind | Should -Be 'Missing'; $g.Suggest | Should -Be 'BACKUPS'; $g.OldRoot | Should -Be (Get-HMNormPath $alt)
+        # der Programmordner selbst als gespeicherter alter Ort
+        (Get-HMPathCopyFinding $alt $script:B).Suggest | Should -Be '.'
+    }
+    It 'Gegenfaelle ohne Befund bei vorhandenem Laufwerk: Programm liegt im gespeicherten Ort (auch wenn BACKUPS fehlt), Pfad existiert, kein Programmordner-Name, Rest fehlt hier' {
+        $leaf = Split-Path $script:B -Leaf
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        # Standardfall: Programm liegt selbst im gespeicherten Ort, BACKUPS gibt es noch nicht
+        Remove-Item -LiteralPath (Join-Path $script:B 'BACKUPS') -Force
+        Get-HMPathCopyFinding (Join-Path $script:B 'BACKUPS') $script:B | Should -BeNullOrEmpty
+        Get-HMPathCopyFinding (Join-Path $script:B 'BIN\USMT') $script:B | Should -BeNullOrEmpty
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        # gespeicherter Pfad existiert (anderer Ort mit gleichem Namen, ohne HUMig.ps1)
+        $ex = Join-Path $TestDrive "Vorhanden\$leaf\BACKUPS"; New-Item -ItemType Directory -Path $ex -Force | Out-Null
+        Get-HMPathCopyFinding $ex $script:B | Should -BeNullOrEmpty
+        # eigenes externes Ziel, das gerade fehlt, ohne den Programmordner-Namen
+        Get-HMPathCopyFinding (Join-Path $TestDrive 'Sicherung') $script:B | Should -BeNullOrEmpty
+        Get-HMPathCopyFinding (Join-Path $TestDrive 'Extern\Backups') $script:B | Should -BeNullOrEmpty
+        # Name da, aber der Rest dahinter fehlt im Programmordner
+        Get-HMPathCopyFinding (Join-Path $TestDrive "AltOrt\$leaf\GibtEsNicht") $script:B | Should -BeNullOrEmpty
+    }
+    It 'Resolve-HMSettingPaths: Befund Missing wie Laufwerk fehlt, nur der Backup-Ordner ist dauerhaft speicherbar und fragt (Ask), gleicher OldRoot' {
+        $leaf = Split-Path $script:B -Leaf
+        New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
+        $alt = Join-Path $TestDrive "AltOrt2\$leaf"
+        $r = Resolve-HMSettingPaths ([pscustomobject]@{ BackupRoot = (Join-Path $alt 'BACKUPS'); UsmtPath = (Join-Path $alt 'BIN') }) $script:B -AutoRebase
+        $fb = @($r.Findings | Where-Object { $_.Key -eq 'BackupRoot' })[0]
+        $fu = @($r.Findings | Where-Object { $_.Key -eq 'UsmtPath' })[0]
+        $fb.Kind | Should -Be 'Missing'; $fb.Ask | Should -BeTrue; $fb.Persist | Should -BeTrue; $fb.Applied | Should -BeFalse
+        $fu.Kind | Should -Be 'Missing'; $fu.Persist | Should -BeFalse; $fu.Applied | Should -BeTrue; $fu.OldRoot | Should -Be $fb.OldRoot
+        $r.Settings.UsmtPath | Should -Be (Join-Path $script:B 'BIN')
+        $r.Settings.BackupRoot | Should -Be (Join-Path $alt 'BACKUPS')
+    }
+}
+
+Describe 'Pfade: Ordner fehlt bei vorhandenem Laufwerk (HUMig auf neuem Ort, settings.json mit altem Programmordner)' {
+    BeforeEach {
+        $script:Ans = 'Yes'; $script:Dlg = $null
+        $script:alt = Join-Path $TestDrive 'AltOrt\HUMig'
+        $script:ui = [pscustomobject]@{ txtBackupRoot = [pscustomobject]@{ Text = '' }; lblFree = [pscustomobject]@{ Text = ''; Foreground = $null; ToolTip = $null }; lblSizeTotal = $null }
+        function Get-ConsoleBrush($c) { return $c }
+        function Update-BackupDriveSecurity { }
+        function Update-SizeTotal { }
+    }
+    It 'Frage mit den drei Knoepfen, Sperre bis zur Antwort, der alte Ordner wird NICHT angelegt (auch nicht von Update-BackupRootInfo)' {
+        $x = New-PfInst 'Neu1\HUMig' @{ BackupRoot = "$($script:alt)\BACKUPS"; UsmtPath = "$($script:alt)\BIN" }
+        foreach ($n in 'BACKUPS', 'BIN') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeTrue
+        Get-BackupRoot | Should -Be "$($script:alt)\BACKUPS"
+        Get-HMBackupRootBlock -Create | Should -Match 'noch nicht entschieden'
+        . ([scriptblock]::Create((Get-PfFnText $script:MainAst @('Update-BackupRootInfo'))))
+        Update-BackupRootInfo
+        (Test-Path -LiteralPath "$($script:alt)\BACKUPS") | Should -BeFalse
+        (Test-Path -LiteralPath $script:alt) | Should -BeFalse
+        $script:ui.lblFree.Text | Should -Match 'wartet auf Entscheidung'
+        $script:Ans = 'Cancel'
+        Invoke-HMPathCopyCheck
+        $script:Dlg.Mode | Should -Be 'YesNoCancel'
+        $script:Dlg.Labels.Yes | Should -Be 'Im Programmordner speichern'; $script:Dlg.Labels.No | Should -Be 'Alten Ordner behalten'; $script:Dlg.Labels.Cancel | Should -Be 'Spaeter entscheiden'
+        $script:Dlg.Text | Should -Match 'gibt es an diesem PC nicht'
+        $script:HMBackupRootPending | Should -BeTrue
+        (Test-Path -LiteralPath $script:alt) | Should -BeFalse
+        (Get-PfSettings $x).BackupRoot | Should -Be "$($script:alt)\BACKUPS"
+    }
+    It 'Ja: Backup-Ordner und Werte mit gleichem altem Anfang dauerhaft relativ gespeichert, nichts im alten Ordner angelegt' {
+        $x = New-PfInst 'Neu2\HUMig' @{ BackupRoot = "$($script:alt)\BACKUPS"; UsmtPath = "$($script:alt)\BIN"; SoftwareFolder = "$($script:alt)\Software" }
+        foreach ($n in 'BACKUPS', 'BIN', 'Software') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+        Use-PfInst $x
+        $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
+        $script:Ans = 'Yes'
+        Invoke-HMPathCopyCheck
+        $j = Get-PfSettings $x
+        $j.BackupRoot | Should -Be ''; $j.UsmtPath | Should -Be 'BIN'; $j.SoftwareFolder | Should -Be 'Software'
+        $script:HMBackupRootPending | Should -BeFalse
+        Get-BackupRoot | Should -Be (Join-Path $x 'BACKUPS')
+        (Test-Path -LiteralPath $script:alt) | Should -BeFalse
+    }
+    It 'Werte ohne Ja: UsmtPath gilt nur fuer die Sitzung, settings.json bleibt unveraendert (Nein und Spaeter)' {
+        foreach ($ans in 'No', 'Cancel') {
+            $x = New-PfInst "Neu3$ans\HUMig" @{ BackupRoot = "$($script:alt)\BACKUPS"; UsmtPath = "$($script:alt)\BIN" }
+            foreach ($n in 'BACKUPS', 'BIN') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+            Use-PfInst $x
+            $script:Ans = $ans
+            Invoke-HMPathCopyCheck
+            (Get-PfSettings $x).UsmtPath | Should -Be "$($script:alt)\BIN"
+            $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
+        }
+    }
+    It 'Alten Ordner behalten: Merker gesetzt, beim naechsten Start keine Frage mehr, kein Befund-Sperre' {
+        $x = New-PfInst 'Neu4\HUMig' @{ BackupRoot = "$($script:alt)\BACKUPS" }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeTrue
+        $script:Ans = 'No'
+        Invoke-HMPathCopyCheck
+        $script:HMBackupRootPending | Should -BeFalse
+        (Get-PfSettings $x).BackupRootKeptFor | Should -Be (Get-HMNormPath $x)
+        $script:Dlg = $null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        Get-BackupRoot | Should -Be "$($script:alt)\BACKUPS"
+    }
+    It 'Gegenfall Standard: Programm liegt selbst im gespeicherten Ort, BACKUPS fehlt noch: keine Frage, wird still angelegt wie bisher' {
+        $x = New-PfInst 'Std\HUMig' @{ BackupRoot = (Join-Path (Join-Path $TestDrive 'Std\HUMig') 'BACKUPS'); UsmtPath = (Join-Path (Join-Path $TestDrive 'Std\HUMig') 'BIN') }
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:PathFindings.Count | Should -Be 0
+        (Test-Path -LiteralPath (Join-Path $x 'BACKUPS')) | Should -BeFalse
+        Get-HMBackupRootBlock -Create | Should -Be ''
+        (Test-Path -LiteralPath (Join-Path $x 'BACKUPS')) | Should -BeTrue
+    }
+    It 'Gegenfall: gespeicherter Pfad existiert (Ordner mit dem Programmordner-Namen woanders): keine Frage' {
+        $ex = Join-Path $TestDrive 'Vorhanden\HUMig\BACKUPS'; New-Item -ItemType Directory -Path $ex -Force | Out-Null
+        $x = New-PfInst 'Neu5\HUMig' @{ BackupRoot = $ex }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:PathFindings.Count | Should -Be 0
+        Get-BackupRoot | Should -Be $ex
+    }
+    It 'Gegenfall: eigenes externes Ziel ohne den Programmordner-Namen, das gerade fehlt: Verhalten wie bisher (keine Frage)' {
+        $ext = Join-Path $TestDrive 'Sicherung'
+        $x = New-PfInst 'Neu6\HUMig' @{ BackupRoot = $ext }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:PathFindings.Count | Should -Be 0
+        Get-BackupRoot | Should -Be $ext
+    }
+    It 'geplanter Lauf (Backup-Task): nichts wird umgelenkt, nur gewarnt' {
+        $x = New-PfInst 'Neu7\HUMig' @{ BackupRoot = "$($script:alt)\BACKUPS"; UsmtPath = "$($script:alt)\BIN" }
+        foreach ($n in 'BACKUPS', 'BIN') { New-Item -ItemType Directory -Path (Join-Path $x $n) -Force | Out-Null }
+        $script:AppRoot = $x; $script:ConfigDir = Join-Path $x 'Config'; $script:Con = New-Object System.Collections.Generic.List[string]
+        Import-TaskConfig
+        $script:Settings.BackupRoot | Should -Be "$($script:alt)\BACKUPS"
+        $script:Settings.UsmtPath | Should -Be "$($script:alt)\BIN"
+        @($script:Con | Where-Object { $_ -like 'TASK-Warning|Kopierte Installation?*nicht umgelenkt*' }).Count | Should -BeGreaterOrEqual 2
+    }
 }
 
 Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start aus der Kopie B' {

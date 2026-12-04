@@ -940,7 +940,7 @@ function Invoke-HMPathCopyCheck {
     $fs = @($script:PathFindings)
     if (-not $fs.Count) { return }
     $canSave = Test-HMSettingsWritable
-    # Befund "Laufwerk fehlt" (Kind Drive, ausser Backup-Ordner): die Umstellung gilt nur fuer diese Sitzung (settings.json bleibt unveraendert).
+    # Befund "Laufwerk fehlt" oder "Ordner fehlt" (Kind Drive bzw. Missing, ausser Backup-Ordner): die Umstellung gilt nur fuer diese Sitzung (settings.json bleibt unveraendert).
     # Dauerhaft wird sie nur gespeichert, wenn der Backup-Ordner denselben alten Anfang (OldRoot) hatte UND die Rueckfrage zum Backup-Ordner
     # mit "Im Programmordner speichern" beantwortet wird (siehe unten). Befund "anderer HUMig-Ordner" (Kind Folder) wird wie bisher gespeichert.
     $sessNote = 'gilt bis zum Beenden; dauerhaft: Ordner in den Einstellungen waehlen'
@@ -948,7 +948,7 @@ function Invoke-HMPathCopyCheck {
     $askF = @($fs | Where-Object { $_.Ask })[0]
     $sameRoot = { param($a, $b) $a -and $b -and ("$($a.OldRoot)".TrimEnd('\') -ne '') -and ("$($a.OldRoot)".TrimEnd('\') -ieq "$($b.OldRoot)".TrimEnd('\')) }
     foreach ($f in @($fs | Where-Object { -not $_.Ask })) {
-        $why = $(if ($f.Kind -eq 'Folder') { 'anderer HUMig-Ordner' } else { "Laufwerk $($f.Other) nicht vorhanden" })
+        $why = $(if ($f.Kind -eq 'Folder') { 'anderer HUMig-Ordner' } elseif ($f.Kind -eq 'Missing') { "Ordner $($f.OldRoot) gibt es an diesem PC nicht" } else { "Laufwerk $($f.Other) nicht vorhanden" })
         if ($f.Applied) {
             $pend = [bool](-not $f.Persist -and $script:HMBackupRootPending -and (& $sameRoot $f $askF))
             $note = $(if (-not $f.Persist) { " ($(if ($pend) { $pendNote } else { $sessNote }))" } elseif (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' } else { '' })
@@ -964,13 +964,13 @@ function Invoke-HMPathCopyCheck {
     $ot = Test-HMBackupTarget $old
     $dauer = [bool]($bf.Persist -and $canSave)
     $jaText = $(if ($dauer) { 'Ja = ab jetzt im Programmordner speichern (bisherige Backups bleiben, wo sie sind)' } else { 'Ja = in dieser Sitzung im Programmordner speichern (gilt bis zum Beenden; dauerhaft: Backup-Ordner in den Einstellungen waehlen)' })
-    $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`n$jaText`nAlten Ordner behalten = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)`nSpaeter entscheiden (oder Fenster schliessen) = nichts speichern, bis dahin kein Backup und kein Loeschen, die Frage kommt beim naechsten Start wieder"
+    $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" } elseif ($bf.Kind -eq 'Missing') { "(diesen Ordner gibt es an diesem PC nicht)`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`n$jaText`nAlten Ordner behalten = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)`nSpaeter entscheiden (oder Fenster schliessen) = nichts speichern, bis dahin kein Backup und kein Loeschen, die Frage kommt beim naechsten Start wieder"
     $ans = "$(Show-HMDialogBox -Owner $script:Window -Text $q -Title 'HUMig - Backup-Ordner' -Mode 'YesNoCancel' -Icon 'Question' -Default 'Yes' -Labels @{ Yes = 'Im Programmordner speichern'; No = 'Alten Ordner behalten'; Cancel = 'Spaeter entscheiden' })"
     if ($ans -eq 'Yes') {
         if ($dauer) {
             Set-HMStoredPathValue 'BackupRoot' $bf.Scope (ConvertTo-HMStoredBackupRoot "$($bf.Resolved)" $script:AppRoot -Profile:($bf.Scope -eq 'Profile'))
             # Werte mit "Laufwerk fehlt" und demselben alten Anfang wie der Backup-Ordner: jetzt dauerhaft relativ speichern
-            foreach ($pf in @($fs | Where-Object { -not $_.Ask -and $_.Applied -and $_.Kind -eq 'Drive' -and -not $_.Persist -and (& $sameRoot $_ $bf) })) {
+            foreach ($pf in @($fs | Where-Object { -not $_.Ask -and $_.Applied -and $_.Kind -ne 'Folder' -and -not $_.Persist -and (& $sameRoot $_ $bf) })) {
                 Set-HMStoredPathValue $pf.Key $pf.Scope $pf.Suggest
                 Out-Console "$($pf.Key): jetzt dauerhaft im Programmordner gespeichert ($($pf.Suggest))." 'Info'
             }

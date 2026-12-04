@@ -67,7 +67,7 @@ function Import-TaskConfig {
     $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot
     $script:Settings = $rp.Settings
     foreach ($pf in @($rp.Findings)) {
-        Write-TaskLog "Kopierte Installation? $($pf.Key) zeigt auf $($pf.Old) (anderer HUMig-Ordner bzw. fehlendes Laufwerk), im Programmordner waere es $($pf.Resolved). Nicht umgelenkt (geplanter Lauf) - HUMig einmal von Hand starten und die Frage beantworten bzw. die Einstellung pruefen." 'Warning'
+        Write-TaskLog "Kopierte Installation? $($pf.Key) zeigt auf $($pf.Old) (anderer HUMig-Ordner bzw. fehlendes Laufwerk oder fehlender Ordner), im Programmordner waere es $($pf.Resolved). Nicht umgelenkt (geplanter Lauf) - HUMig einmal von Hand starten und die Frage beantworten bzw. die Einstellung pruefen." 'Warning'
     }
     $script:Exceptions = Merge-Config (Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.default.json')) (Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.json'))
     $modDef = Read-JsonFile (Join-Path $script:ConfigDir 'modules.default.json')

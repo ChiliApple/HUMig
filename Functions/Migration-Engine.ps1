@@ -101,12 +101,14 @@ function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$
 }
 # Kopierte Installation? Ein absoluter Wert ausserhalb des Programmordners, der
 #  (a) in einen ANDEREN HUMig-Programmordner zeigt (im Pfad aufwaerts liegt ein Ordner mit HUMig.ps1) oder
-#  (b) auf ein nicht vorhandenes Laufwerk zeigt UND im Pfad einen Ordner enthaelt, der so heisst wie der Programmordner
-#      (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter relativ zum Programmordner es gibt.
-#      Normale externe Ziele mit fehlendem Laufwerk (USB-Platte nicht angesteckt) sind KEIN Befund.
-# Rueckgabe: $null oder Old, Kind (Folder|Drive), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
+#  (b) auf einen nicht vorhandenen Pfad zeigt (Laufwerk fehlt: Kind Drive; Laufwerk da, der Pfad selbst nicht: Kind Missing) UND im Pfad
+#      einen Ordner enthaelt, der so heisst wie der Programmordner (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter
+#      relativ zum Programmordner es gibt. Existiert der gespeicherte Pfad, ist es KEIN Befund; liegt der Programmordner selbst im
+#      gespeicherten Ort, auch nicht (Standardfall C:\Tools\HUMig mit C:\Tools\HUMig\BACKUPS, BACKUPS darf noch fehlen).
+#      Normale externe Ziele (USB-Platte nicht angesteckt, Pfad ohne den Programmordner-Namen) sind KEIN Befund.
+# Rueckgabe: $null oder Old, Kind (Folder|Drive|Missing), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
 # OldRoot: alter Programmordner am Anfang des Werts (Ordner mit HUMig.ps1 bzw. Laufwerk + Pfad bis zum Programmordner-Namen).
-# Persist: $true = der Wert darf dauerhaft relativ gespeichert werden (der Wert haengt dann nicht mehr am Buchstaben). Fuer Befunde "Laufwerk fehlt"
+# Persist: $true = der Wert darf dauerhaft relativ gespeichert werden (der Wert haengt dann nicht mehr am Buchstaben). Fuer Befunde "Laufwerk fehlt" und "Ordner fehlt"
 # setzt Resolve-HMSettingPaths das bei allen Schluesseln ausser BackupRoot auf $false (nur Sitzung); dauerhaft nur nach Ja beim Backup-Ordner
 # mit demselben OldRoot (Invoke-HMPathCopyCheck in HUMig.ps1).
 function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
@@ -129,7 +131,12 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
     if ($null -eq $rest -and $full -match '^([A-Za-z]):') {
         $dl = $Matches[1].ToUpperInvariant()
         $have = @([System.IO.DriveInfo]::GetDrives() | Where-Object { try { $_.IsReady } catch { $false } } | ForEach-Object { $_.Name.Substring(0, 1).ToUpperInvariant() })
-        if ($have -notcontains $dl) {
+        # Laufwerk fehlt: Kind 'Drive'. Laufwerk da, aber der gespeicherte Pfad selbst nicht: Kind 'Missing' (gleiche Regel, siehe (b)).
+        # Existiert der gespeicherte Pfad, gibt es keinen Befund (auch nicht bei vorhandenem Laufwerk).
+        $driveMissing = ($have -notcontains $dl)
+        $pathMissing = $true
+        if (-not $driveMissing) { try { $pathMissing = -not (Test-Path -LiteralPath $full) } catch { $pathMissing = $false } }
+        if ($driveMissing -or $pathMissing) {
             $segs = @($full.Substring(2).Split('\') | Where-Object { $_ })
             $leaf = ''
             try { $leaf = [System.IO.Path]::GetFileName($root.TrimEnd('\')) } catch { $leaf = '' }
@@ -140,7 +147,9 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
                 if ($suf) { try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false } }
                 if ($ex) { $rest = $suf; $oldRoot = "${dl}:\" + ($segs[0..$k] -join '\') }
             }
-            if ($null -ne $rest) { $kind = 'Drive'; $other = "${dl}:" }
+            if ($null -ne $rest) {
+                if ($driveMissing) { $kind = 'Drive'; $other = "${dl}:" } else { $kind = 'Missing'; $other = $oldRoot }
+            }
         }
     }
     if ($null -eq $rest) { return $null }
@@ -171,7 +180,7 @@ function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileK
             $ok = $false; try { $ok = Test-Path -LiteralPath $f.Resolved } catch { $ok = $false }
             if ($ok) { $eff = $f.Resolved; $auto = $true }
         }
-        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; OldRoot = $f.OldRoot; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = ($f.Persist -and ($Key -eq 'BackupRoot' -or $f.Kind -ne 'Drive')); Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
+        if ($f) { $finds.Add([pscustomobject]@{ Key = $Key; Scope = $(if ($ProfileKeys -contains $Key) { 'Profile' } else { 'Base' }); Old = $f.Old; Kind = $f.Kind; Other = $f.Other; OldRoot = $f.OldRoot; Suggest = $f.Suggest; Resolved = $f.Resolved; Persist = ($f.Persist -and ($Key -eq 'BackupRoot' -or $f.Kind -eq 'Folder')); Applied = $auto; Ask = ($Key -eq 'BackupRoot') }) }
         return $eff
     }
     foreach ($key in @('BackupRoot', 'UsmtPath', 'SoftwareFolder', 'DriverFolder')) {
@@ -4933,40 +4942,70 @@ function Add-HMLinkSkipped([hashtable]$Ctx, [string]$Name) {
 function Find-HMUnsafeLinks([hashtable]$Ctx, [string]$DstLocal, [string]$RootLocal, [string[]]$RelDirs = $null) {
     try { return @(Invoke-HMTarget $Ctx $script:HMUnsafeLinkScript @($DstLocal, $RootLocal, 50, $RelDirs)) } catch { return @([pscustomobject]@{ Path = $DstLocal; Target = '?'; Dir = $true; Error = "$($_.Exception.Message)" }) }
 }
-# Ordner aus HUMig-vorher loeschen, ohne einem Reparse-Punkt zu folgen: nur flache Staende (Dateien ohne Reparse-Attribut) werden entfernt,
-# enthaelt der Ordner etwas anderes (Unterordner, Verknuepfung), bleibt er unangetastet liegen. Rueckgabe: geloescht ja/nein
+# Baum ohne Verknuepfungen aufzaehlen (nie in einen Reparse-Punkt hinein): Files (Info, Rel = relativer Pfad), Dirs (voller Pfad, ohne $Root),
+# Links (Reparse-Punkte, Dateien wie Ordner, nicht betreten). -SkipDirNames: Ordner mit diesem Namen werden auf jeder Ebene weder betreten noch aufgelistet.
+# -NoRecurse: nur die Ebene von $Root. Fehler beim Lesen werden NICHT verschluckt (der Aufrufer behandelt sie als gescheitert).
+function Get-HMPlainTree {
+    param([string]$Root, [switch]$NoRecurse, [string[]]$SkipDirNames = @())
+    $reparse = [int][System.IO.FileAttributes]::ReparsePoint
+    $files = New-Object System.Collections.Generic.List[object]
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $links = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $stack.Push([pscustomobject]@{ P = $Root; R = '' })
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        foreach ($i in @((New-Object System.IO.DirectoryInfo($cur.P)).GetFileSystemInfos())) {
+            if ((([int]$i.Attributes) -band $reparse) -ne 0) { $links.Add($i.FullName); continue }
+            $rel = $(if ($cur.R) { "$($cur.R)\$($i.Name)" } else { $i.Name })
+            if ($i -is [System.IO.DirectoryInfo]) {
+                if ($SkipDirNames -contains $i.Name) { continue }
+                $dirs.Add($i.FullName)
+                if (-not $NoRecurse) { $stack.Push([pscustomobject]@{ P = $i.FullName; R = $rel }) }
+            } else { $files.Add([pscustomobject]@{ Info = $i; Rel = $rel }) }
+        }
+    }
+    return [pscustomobject]@{ Files = $files.ToArray(); Dirs = $dirs.ToArray(); Links = $links.ToArray() }
+}
+# Ordner aus HUMig-vorher loeschen, ohne einem Reparse-Punkt zu folgen: Staende mit Unterordnern werden ganz entfernt (Dateien, dann Ordner
+# von unten nach oben, nie rekursiv). Ist der Ordner selbst oder etwas darin ein Reparse-Punkt, bleibt der ganze Stand unangetastet liegen.
+# Rueckgabe: geloescht ja/nein
 function Remove-HMBeforeDir {
     param([string]$Path)
     try {
         $reparse = [System.IO.FileAttributes]::ReparsePoint
         $it = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
         if (($it.Attributes -band $reparse) -or -not $it.PSIsContainer) { return $false }
-        foreach ($c in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) {
-            if ($c.PSIsContainer -or ($c.Attributes -band $reparse)) { return $false }
+        $t = Get-HMPlainTree -Root $Path
+        if (@($t.Links).Count) { return $false }
+        foreach ($f in @($t.Files)) {
+            if ($f.Info.IsReadOnly) { $f.Info.IsReadOnly = $false }
+            [System.IO.File]::Delete($f.Info.FullName)
         }
-        foreach ($c in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) { Remove-Item -LiteralPath $c.FullName -Force -ErrorAction Stop }
-        Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+        foreach ($d in @($t.Dirs | Sort-Object -Property Length -Descending)) { [System.IO.Directory]::Delete($d) }
+        [System.IO.Directory]::Delete($Path)
         return $true
     } catch { return $false }
 }
 # Vorhandene Zieldateien eines Eintrags mit IgnoreKeepNewer vor dem Ersetzen sichern: je Restore-Lauf ein eigener Unterordner
 # HUMig-vorher\<yyyyMMdd-HHmmss> im selben Verzeichnis, die $Keep neuesten bleiben (nur dort wird aufgeraeumt, nie ueber einen Reparse-Punkt).
-# Gesichert werden nur die Dateien direkt im Ordner (Files = Dateimuster des Eintrags, leer = alle Dateien des Ordners), keine Unterordner,
-# keine Verknuepfungen (Attribut ReparsePoint); HUMig-vorher selbst ist ein Ordner und wird nie mitgesichert.
+# Gesichert werden die Dateien des Ordners samt Unterordnern (Files = Dateimuster des Eintrags, leer = alle Dateien; -NoRecurse = nur die
+# Ebene des Ordners, wie ein Restore ohne Unterordner). Verknuepfungen (Attribut ReparsePoint, Dateien wie Ordner) werden weder betreten noch
+# kopiert; ein Ordner HUMig-vorher wird auf keiner Ebene mitgesichert.
 # Atomar: erst in <Zeit>.tmp, nach Erfolg umbenannt; ein halber Hilfsordner wird geloescht. Ein alter flacher Stand (Dateien direkt in
 # HUMig-vorher aus einem Teststand) bleibt unangetastet. Fehler stoppen den Restore nicht, der Aufrufer ueberschreibt dann aber nichts.
 # Rueckgabe: Saved (Anzahl), Dir (neuer Unterordner), Removed (aelter als $Keep geloescht), Error
 function Save-HMShellStateBefore {
-    param([string]$Dst, [string[]]$Files = @(), [int]$Keep = 3)
+    param([string]$Dst, [string[]]$Files = @(), [int]$Keep = 3, [switch]$NoRecurse)
     $bdir = Join-Path $Dst 'HUMig-vorher'
     $res = [pscustomobject]@{ Saved = 0; Dir = $bdir; Removed = 0; Error = '' }
     $tmp = $null
+    $reparse = [System.IO.FileAttributes]::ReparsePoint
     try {
         if (-not (Test-Path -LiteralPath $Dst -PathType Container)) { return $res }
-        $reparse = [System.IO.FileAttributes]::ReparsePoint
-        $cand = if (@($Files).Count) { @(foreach ($p in $Files) { Get-ChildItem -LiteralPath $Dst -Filter $p -File -Force -ErrorAction Stop }) }
-                else { @(Get-ChildItem -LiteralPath $Dst -File -Force -ErrorAction Stop) }
-        $all = @($cand | Where-Object { $_ -and -not ($_.Attributes -band $reparse) } | Sort-Object FullName -Unique)
+        $tree = Get-HMPlainTree -Root $Dst -NoRecurse:$NoRecurse -SkipDirNames @('HUMig-vorher')
+        $pats = @($Files | Where-Object { "$_" })
+        $all = @($tree.Files | Where-Object { $n = $_.Info.Name; (-not $pats.Count) -or (@($pats | Where-Object { $n -like $_ }).Count -gt 0) })
         if ($all.Count -eq 0) { return $res }
         if (Test-Path -LiteralPath $bdir) {
             if ((Get-Item -LiteralPath $bdir -Force).Attributes -band $reparse) { throw 'HUMig-vorher ist eine Verknuepfung' }
@@ -4984,7 +5023,10 @@ function Save-HMShellStateBefore {
         $tmp = Join-Path $bdir "$name.tmp"
         New-Item -ItemType Directory -Path $tmp -Force -ErrorAction Stop | Out-Null
         foreach ($f in $all) {
-            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $tmp $f.Name) -ErrorAction Stop
+            $to = Join-Path $tmp $f.Rel
+            $tp = Split-Path -Parent $to
+            if (-not (Test-Path -LiteralPath $tp -PathType Container)) { New-Item -ItemType Directory -Path $tp -Force -ErrorAction Stop | Out-Null }
+            Copy-Item -LiteralPath $f.Info.FullName -Destination $to -ErrorAction Stop
             $res.Saved++
         }
         Rename-Item -LiteralPath $tmp -NewName $name -ErrorAction Stop
@@ -4992,12 +5034,19 @@ function Save-HMShellStateBefore {
         $res.Dir = Join-Path $bdir $name
     } catch {
         $res.Error = "$($_.Exception.Message)"; $res.Saved = 0
-        if ($tmp) { [void](Remove-HMBeforeDir $tmp) }
-        try { if ((Test-Path -LiteralPath $bdir -PathType Container) -and -not (Get-ChildItem -LiteralPath $bdir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $bdir -Force } } catch { }
+        # nur aufraeumen, wenn HUMig-vorher selbst kein Reparse-Punkt ist (sonst wuerde durch die Verknuepfung hindurch geloescht)
+        $bi = $null; try { $bi = Get-Item -LiteralPath $bdir -Force -ErrorAction Stop } catch { $bi = $null }
+        if ($bi -and -not ($bi.Attributes -band $reparse)) {
+            if ($tmp) { [void](Remove-HMBeforeDir $tmp) }
+            try { if ((Test-Path -LiteralPath $bdir -PathType Container) -and -not (Get-ChildItem -LiteralPath $bdir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $bdir -Force } } catch { }
+        }
         return $res
     }
     # Aufraeumen: nur fertige Staende (Zeitname) und liegengebliebene Hilfsordner; die $Keep neuesten Staende bleiben. Fehler hier aendern das Ergebnis nicht.
+    # HUMig-vorher wird vorher erneut geprueft: ist es inzwischen ein Reparse-Punkt, wird nichts geloescht.
     try {
+        $bi2 = Get-Item -LiteralPath $bdir -Force -ErrorAction Stop
+        if ($bi2.Attributes -band $reparse) { return $res }
         $dirs = @(Get-ChildItem -LiteralPath $bdir -Directory -Force -ErrorAction Stop | Where-Object { -not ($_.Attributes -band $reparse) })
         $done = @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}(-\d+)?$' } |
             Sort-Object -Descending -Property @{ Expression = { $_.Name.Substring(0, 15) } }, @{ Expression = { if ($_.Name.Length -gt 16) { [int]$_.Name.Substring(16) } else { 1 } } })
@@ -5062,14 +5111,15 @@ function Restore-HMFolderItem {
     $shellNote = ''; $shellWarn = $false
     if ($Item.PSObject.Properties['IgnoreKeepNewer'] -and [bool]$Item.IgnoreKeepNewer) {
         $keepNewer = $false
-        $sv = Save-HMShellStateBefore -Dst $dst -Files $files
+        $sv = Save-HMShellStateBefore -Dst $dst -Files $files -NoRecurse:$noRec
         if ($sv.Error) {
-            # Sicherung gescheitert: nichts ueberschreiben, /XO bleibt fuer diesen Eintrag an
-            $keepNewer = $true; $shellWarn = $true
-            $shellNote = " | $($Item.Name): vorhandene Zieldatei(en) konnten nicht gesichert werden ($($sv.Error)) - deshalb nichts ueberschrieben, neuere Dateien am Ziel bleiben (Warnung)"
+            # Sicherung gescheitert: der Eintrag wird ganz ausgelassen (kein Robocopy-Lauf), damit nichts ohne Sicherung ersetzt wird
+            $skipMsg = "$($Item.Name): nicht zurueckgespielt, weil die Sicherung der vorhandenen Dateien in $dstLocal scheiterte ($($sv.Error)) - nichts ueberschrieben, die Daten liegen im Backup: $src"
+            Write-HMLog $Job "   $skipMsg" 'Warning'
+            return [pscustomobject]@{ Name = $Item.Name; Status = 'Warning'; Msg = $skipMsg }
         }
         elseif ($sv.Saved -gt 0) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt, alte gesichert ($($sv.Saved) in $($sv.Dir), die 3 neuesten Staende bleiben)" }
-        if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" $(if ($shellWarn) { 'Warning' } else { 'Info' }) }
+        if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" 'Info' }
     }
     $rc = Invoke-HMRobocopy -Job $Job -Source $src -Dest $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -ExcludeOlder:$keepNewer -Threads $Ctx.Threads -LogFile $Ctx.RoboLog
     # Nachpruefung: waehrend des Kopierens im Ziel angelegte Verknuepfung? (Robocopy /XJ wirkt nur auf die Quelle)

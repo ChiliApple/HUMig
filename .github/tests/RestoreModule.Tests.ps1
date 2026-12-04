@@ -526,17 +526,77 @@ Describe 'H: Sicherung vor dem Ersetzen (Save-HMShellStateBefore): Unterordner j
         @(Get-ChildItem -LiteralPath (Join-Path $d 'HUMig-vorher') -Force | Where-Object { $_.Name -like '*.tmp' }).Count | Should -Be 0
         @(Get-ChildItem -LiteralPath (Join-Path $d 'HUMig-vorher') -File -Force).Count | Should -Be 0
     }
-    It 'nur die Dateien direkt im Ordner: keine Unterordner, HUMig-vorher nie mitgesichert; Dateimuster beachtet' {
+    It 'Unterordner werden mitgesichert (Ordnerstruktur im Stand), HUMig-vorher auf keiner Ebene; Dateimuster beachtet' {
         $d = New-RmDir 'sn'
-        New-Item -ItemType Directory -Path (Join-Path $d 'sub'), (Join-Path $d 'HUMig-vorher\20200101-000000') -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $d 'sub\tief.dat') -Value 'x'; Set-Content -LiteralPath (Join-Path $d 'oben.dat') -Value 'o'
+        New-Item -ItemType Directory -Path (Join-Path $d 'sub\tiefer'), (Join-Path $d 'HUMig-vorher\20200101-000000'), (Join-Path $d 'sub\HUMig-vorher') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $d 'sub\tiefer\tief.dat') -Value 'x'; Set-Content -LiteralPath (Join-Path $d 'oben.dat') -Value 'o'
         Set-Content -LiteralPath (Join-Path $d 'HUMig-vorher\20200101-000000\alt.dat') -Value 'alt'
+        Set-Content -LiteralPath (Join-Path $d 'sub\HUMig-vorher\x.dat') -Value 'nie'
         $r = Save-HMShellStateBefore -Dst $d
-        $r.Saved | Should -Be 1
-        @(Get-ChildItem -LiteralPath $r.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('oben.dat')
+        $r.Error | Should -Be ''; $r.Saved | Should -Be 2
+        (Get-Content -LiteralPath (Join-Path $r.Dir 'sub\tiefer\tief.dat') -Raw).Trim() | Should -Be 'x'
+        (Get-Content -LiteralPath (Join-Path $r.Dir 'oben.dat') -Raw).Trim() | Should -Be 'o'
+        @(Get-ChildItem -LiteralPath $r.Dir -Recurse -Force | Where-Object { $_.Name -in @('HUMig-vorher', 'alt.dat', 'x.dat') }).Count | Should -Be 0
         $d2 = New-RmDir 'sm'; Set-Content -LiteralPath (Join-Path $d2 'start2.bin') -Value 's'; Set-Content -LiteralPath (Join-Path $d2 'andere.txt') -Value 'a'
         $r2 = Save-HMShellStateBefore -Dst $d2 -Files @('start*.bin')
         @(Get-ChildItem -LiteralPath $r2.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('start2.bin')
+    }
+    It '-NoRecurse (Eintrag vom Typ Files): nur die Ebene des Ordners, keine Unterordner' {
+        $d = New-RmDir 'sq'
+        New-Item -ItemType Directory -Path (Join-Path $d 'sub') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $d 'sub\tief.dat') -Value 'x'; Set-Content -LiteralPath (Join-Path $d 'oben.dat') -Value 'o'
+        $r = Save-HMShellStateBefore -Dst $d -NoRecurse
+        $r.Saved | Should -Be 1
+        @(Get-ChildItem -LiteralPath $r.Dir -Force | ForEach-Object { $_.Name }) | Should -Be @('oben.dat')
+    }
+    It 'Junction im Unterordner wird weder betreten noch kopiert, das Ziel der Junction bleibt unberuehrt' {
+        $d = New-RmDir 'sk'; $t = New-RmDir 'kt'
+        Set-Content -LiteralPath (Join-Path $t 'fremd.dat') -Value 'FREMD'
+        New-Item -ItemType Directory -Path (Join-Path $d 'sub') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $d 'sub\a.dat') -Value 'A'
+        $j = Join-Path $d 'sub\link'
+        try { New-Item -ItemType Junction -Path $j -Target $t -ErrorAction Stop | Out-Null } catch { Set-ItResult -Skipped -Because "Junction nicht moeglich: $($_.Exception.Message)"; return }
+        try {
+            $r = Save-HMShellStateBefore -Dst $d
+            $r.Error | Should -Be ''; $r.Saved | Should -Be 1
+            (Test-Path -LiteralPath (Join-Path $r.Dir 'sub\a.dat')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $r.Dir 'sub\link')) | Should -BeFalse
+            (Test-Path -LiteralPath (Join-Path $t 'fremd.dat')) | Should -BeTrue
+        } finally { if (Test-Path -LiteralPath $j) { try { [System.IO.Directory]::Delete($j) } catch { } } }
+    }
+    It 'Aufraeumen entfernt auch Staende mit Unterordnern, nie durch eine Junction im Stand hindurch (ein solcher Stand bleibt liegen)' {
+        $d = New-RmDir 'su'; $t = New-RmDir 'ut'
+        Set-Content -LiteralPath (Join-Path $t 'fremd.dat') -Value 'FREMD'
+        $bd = Join-Path $d 'HUMig-vorher'
+        $alt1 = Join-Path $bd '20200101-000001'; $alt2 = Join-Path $bd '20200101-000002'
+        New-Item -ItemType Directory -Path (Join-Path $alt1 'sub\tiefer'), (Join-Path $alt2 'sub') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $alt1 'sub\tiefer\x.dat') -Value 'x'; Set-Content -LiteralPath (Join-Path $alt1 'sub\y.dat') -Value 'y'
+        (Get-Item -LiteralPath (Join-Path $alt1 'sub\y.dat')).IsReadOnly = $true
+        Set-Content -LiteralPath (Join-Path $alt2 'sub\z.dat') -Value 'z'
+        $j = Join-Path $alt2 'sub\link'
+        try { New-Item -ItemType Junction -Path $j -Target $t -ErrorAction Stop | Out-Null } catch { Set-ItResult -Skipped -Because "Junction nicht moeglich: $($_.Exception.Message)"; return }
+        try {
+            Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'
+            1..3 | ForEach-Object { $r = Save-HMShellStateBefore -Dst $d -Keep 1; $r.Error | Should -Be '' }
+            (Test-Path -LiteralPath $alt1) | Should -BeFalse
+            (Test-Path -LiteralPath (Join-Path $alt2 'sub\z.dat')) | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $t 'fremd.dat')) | Should -BeTrue
+            (Remove-HMBeforeDir $alt2) | Should -BeFalse
+            (Test-Path -LiteralPath (Join-Path $alt2 'sub\z.dat')) | Should -BeTrue
+        } finally { if (Test-Path -LiteralPath $j) { try { [System.IO.Directory]::Delete($j) } catch { } } }
+    }
+    It 'HUMig-vorher ist eine Junction: Sicherung scheitert, es wird nichts entfernt (weder die Junction noch etwas dahinter)' {
+        $d = New-RmDir 'sv2'; $t = New-RmDir 'vt'
+        Set-Content -LiteralPath (Join-Path $d 'a.dat') -Value 'A'
+        $bd = Join-Path $d 'HUMig-vorher'
+        try { New-Item -ItemType Junction -Path $bd -Target $t -ErrorAction Stop | Out-Null } catch { Set-ItResult -Skipped -Because "Junction nicht moeglich: $($_.Exception.Message)"; return }
+        try {
+            $r = Save-HMShellStateBefore -Dst $d
+            $r.Error | Should -Match 'Verknuepfung'; $r.Saved | Should -Be 0
+            (Test-Path -LiteralPath $bd) | Should -BeTrue
+            (Test-Path -LiteralPath $t) | Should -BeTrue
+            @(Get-ChildItem -LiteralPath $t -Force).Count | Should -Be 0
+        } finally { if (Test-Path -LiteralPath $bd) { try { [System.IO.Directory]::Delete($bd) } catch { } } }
     }
     It 'Verknuepfungen werden nicht gesichert und nie verfolgt (Junction im Ziel und als Staende-Name)' {
         $d = New-RmDir 'sj'; $t = New-RmDir 'jt'
@@ -593,7 +653,7 @@ Describe 'H: Sicherung vor dem Ersetzen (Save-HMShellStateBefore): Unterordner j
         (Test-Path -LiteralPath $stale) | Should -BeFalse
         @(Get-RmBeforeDirs $d).Count | Should -Be 2
     }
-    It 'Restore-HMFolderItem: scheitert die Sicherung, wird NICHT ueberschrieben (/XO bleibt an), Warnung nennt das klar' {
+    It 'Restore-HMFolderItem: scheitert die Sicherung, wird der Eintrag ganz ausgelassen (kein Robocopy-Lauf, auch nichts Neues kopiert), Warnung nennt das klar' {
         $s = New-RmDir 'rs'; $d = New-RmDir 'rd'
         foreach ($n in 'a.dat', 'z.dat') {
             Set-Content -LiteralPath (Join-Path $s $n) -Value "ALT-$n"; (Get-Item -LiteralPath (Join-Path $s $n)).LastWriteTime = [datetime]'2020-01-01 10:00:00'
@@ -601,16 +661,30 @@ Describe 'H: Sicherung vor dem Ersetzen (Save-HMShellStateBefore): Unterordner j
         }
         $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $d; IgnoreKeepNewer = $true }
         $fs = [System.IO.File]::Open((Join-Path $d 'z.dat'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        Set-Content -LiteralPath (Join-Path $s 'nur-im-backup.dat') -Value 'N'
         try { $r = Invoke-RmRestore $it $s $d $false } finally { $fs.Dispose() }
         (Get-Content -LiteralPath (Join-Path $d 'a.dat') -Raw).Trim() | Should -Be 'NEU-a.dat'
+        (Test-Path -LiteralPath (Join-Path $d 'nur-im-backup.dat')) | Should -BeFalse
         $r.Status | Should -Be 'Warning'
-        $r.Msg | Should -Match 'nicht gesichert werden'
+        $r.Msg | Should -Match 'nicht zurueckgespielt, weil die Sicherung der vorhandenen Dateien'
         $r.Msg | Should -Match 'nichts ueberschrieben'
         @(Get-RmBeforeDirs $d).Count | Should -Be 0
         # zweiter Lauf ohne Sperre: Sicherung gelingt, jetzt wird ersetzt
         $r2 = Invoke-RmRestore $it $s $d $false
         (Get-Content -LiteralPath (Join-Path $d 'a.dat') -Raw).Trim() | Should -Be 'ALT-a.dat'
         @(Get-RmBeforeDirs $d).Count | Should -Be 1
+    }
+    It 'Restore-HMFolderItem (Ordner mit Unterordner, Robocopy /E): die ersetzte Datei im Unterordner steht vorher im Stand' {
+        $s = New-RmDir 'ru'; $d = New-RmDir 'rv'
+        New-Item -ItemType Directory -Path (Join-Path $s 'sub'), (Join-Path $d 'sub') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $s 'sub\u.dat') -Value 'ALT-u'; (Get-Item -LiteralPath (Join-Path $s 'sub\u.dat')).LastWriteTime = [datetime]'2020-01-01 10:00:00'
+        Set-Content -LiteralPath (Join-Path $d 'sub\u.dat') -Value 'NEU-u'
+        $it = [pscustomobject]@{ Name = 'QUICKACCESS'; Type = 'Folder'; Path = $d; IgnoreKeepNewer = $true }
+        $r = Invoke-RmRestore $it $s $d $true
+        $r.Status | Should -BeIn @('OK', 'Warning')
+        (Get-Content -LiteralPath (Join-Path $d 'sub\u.dat') -Raw).Trim() | Should -Be 'ALT-u'
+        $sd = @(Get-RmBeforeDirs $d); $sd.Count | Should -Be 1
+        (Get-Content -LiteralPath (Join-Path $sd[0].FullName 'sub\u.dat') -Raw).Trim() | Should -Be 'NEU-u'
     }
 }
 
