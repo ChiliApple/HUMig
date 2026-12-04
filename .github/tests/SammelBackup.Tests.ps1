@@ -1,0 +1,372 @@
+﻿#Requires -Version 5.1
+# Pester-Tests (Pester 5): Sammel-Paket A - (1) Programme ohne Fenster (Infobereich, z.B. PowerToys) lassen sich bei "Schliessen" beenden,
+# (2) Hinweis, wenn USMT aelter ist als das Windows. Die ECHTEN Funktionen kommen aus Migration-Engine.ps1 (kein Nachbau).
+# Ohne feste Laufwerksbuchstaben ($TestDrive), ohne Adminrechte, ohne Fenster, ohne Netz. Selbst gestartete Prozesse werden immer beendet.
+
+BeforeAll {
+    $script:Root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')
+    function New-SaJob { @{ Log = (New-Object System.Collections.Queue); Cancel = $false; Progress = 0; Status = ''; LogFile = $null } }
+    function Get-SaLog($j) { @($j.Log.ToArray()) }
+    # versteckter, fensterloser Prozess (Konsolenprogramm ohne sichtbares Fenster): laeuft 60 s, wenn ihn niemand beendet
+    function Start-SaHidden {
+        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\ping.exe') -ArgumentList @('-n', '60', '127.0.0.1') -WindowStyle Hidden -PassThru
+    }
+    function Test-SaAlive([int]$Id) { return [bool](Get-Process -Id $Id -ErrorAction SilentlyContinue) }
+    $script:SaPids = New-Object System.Collections.Generic.List[int]
+}
+
+AfterAll {
+    foreach ($i in @($script:SaPids)) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }
+}
+
+Describe 'Get-HMWindowlessProcs: nur Programme, die ganz ohne Fenster laufen' {
+    It 'Prozess ohne Fenster in der eigenen Sitzung zaehlt' {
+        $s = @([pscustomobject]@{ Id = 1; Name = 'PowerToys'; SameSession = $true; HasWindow = $false })
+        @(Get-HMWindowlessProcs $s).Count | Should -Be 1
+    }
+    It 'Prozess mit Fenster zaehlt nicht' {
+        $s = @([pscustomobject]@{ Id = 1; Name = 'notepad'; SameSession = $true; HasWindow = $true })
+        @(Get-HMWindowlessProcs $s).Count | Should -Be 0
+    }
+    It 'andere Sitzung: Fensterzustand unbekannt, zaehlt nicht' {
+        $s = @([pscustomobject]@{ Id = 1; Name = 'PowerToys'; SameSession = $false; HasWindow = $false })
+        @(Get-HMWindowlessProcs $s).Count | Should -Be 0
+    }
+    It 'Unterprozesse eines Programms mit Fenster (gleicher Name) zaehlen nicht' {
+        $s = @(
+            [pscustomobject]@{ Id = 1; Name = 'chrome'; SameSession = $true; HasWindow = $true },
+            [pscustomobject]@{ Id = 2; Name = 'chrome'; SameSession = $true; HasWindow = $false },
+            [pscustomobject]@{ Id = 3; Name = 'PowerToys'; SameSession = $true; HasWindow = $false })
+        $r = @(Get-HMWindowlessProcs $s)
+        $r.Count | Should -Be 1
+        $r[0].Id | Should -Be 3
+    }
+    It 'leere Eingabe ergibt nichts' {
+        @(Get-HMWindowlessProcs @()).Count | Should -Be 0
+        @(Get-HMWindowlessProcs $null).Count | Should -Be 0
+    }
+}
+
+Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
+    BeforeEach { $script:Ctx = @{ IsRemote = $false; Account = '' } }
+    It 'echter Prozess ohne Fenster wird nach dem hoeflichen Versuch beendet und gemeldet' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 20 $true)
+        $left.Count | Should -Be 0
+        Test-SaAlive $p.Id | Should -BeFalse
+        $m = @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'hat kein Fenster \(Infobereich\) - wird beendet' })
+        $m.Count | Should -Be 1
+        "$($m[0].Msg)" | Should -Match 'ping'
+    }
+    It 'Prozess MIT Fenster wird ohne Force nie beendet (Fensterzustand vorgegeben)' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'SameSession =') { return @([pscustomobject]@{ Id = [int]$ArgumentList[0][0]; Name = 'ping'; SameSession = $true; HasWindow = $true }) }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 4 $true)
+        @($left) | Should -Contain $p.Id
+        Test-SaAlive $p.Id | Should -BeTrue
+        @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'kein Fenster' }).Count | Should -Be 0
+    }
+    It 'ohne KillWindowless (alter Aufruf, z.B. App-Updates) bleibt das Verhalten unveraendert: kein Beenden' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 3)
+        @($left) | Should -Contain $p.Id
+        Test-SaAlive $p.Id | Should -BeTrue
+    }
+    It 'Force (CloseForce) beendet wie bisher, ohne Meldung "kein Fenster"' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 2 $true)
+        $left.Count | Should -Be 0
+        Test-SaAlive $p.Id | Should -BeFalse
+        @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'kein Fenster' }).Count | Should -Be 0
+    }
+    It 'Fehler beim Beenden erscheint als Warnzeile mit Fehlertext, der Prozess bleibt in der Rueckgabe' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match "Result = 'Skipped'") { return @([pscustomobject]@{ Id = [int]$ArgumentList[0][0].Id; Name = 'ping'; Result = 'Failed'; Msg = 'Zugriff verweigert' }) }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 4 $true)
+        @($left) | Should -Contain $p.Id
+        $w = @(Get-SaLog $job | Where-Object { $_.Lvl -eq 'Warning' -and "$($_.Msg)" -match 'liess sich nicht beenden: Zugriff verweigert' })
+        $w.Count | Should -Be 1
+    }
+    It 'Beenden nach Prozessnummer: anderer Name oder andere Startzeit unter der Nummer wird NICHT beendet (Gone), derselbe Prozess schon (Killed)' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))[0]
+        if ($st.HasWindow) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        $st.Start | Should -Not -Be 0
+        $r1 = @(& $script:HMKillWindowlessScript @([pscustomobject]@{ Id = $p.Id; Name = 'anderer-name'; Start = $st.Start }))
+        $r1[0].Result | Should -Be 'Gone'
+        $r2 = @(& $script:HMKillWindowlessScript @([pscustomobject]@{ Id = $p.Id; Name = $st.Name; Start = ($st.Start + 12345678) }))
+        $r2[0].Result | Should -Be 'Gone'
+        Test-SaAlive $p.Id | Should -BeTrue
+        $r3 = @(& $script:HMKillWindowlessScript @([pscustomobject]@{ Id = $p.Id; Name = $st.Name; Start = $st.Start }))
+        $r3[0].Result | Should -Be 'Killed'
+        $p.WaitForExit(5000) | Out-Null
+        Test-SaAlive $p.Id | Should -BeFalse
+    }
+    It 'Close-HMProcs: Gone vom Kill-Skript wird gemeldet, Prozess bleibt, keine Warnung' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match "Result = 'Skipped'") { return @([pscustomobject]@{ Id = [int]$ArgumentList[0][0].Id; Name = 'ping'; Result = 'Gone'; Msg = '' }) }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 4 $true)
+        @($left) | Should -Contain $p.Id
+        @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'nicht mehr derselbe Prozess' }).Count | Should -Be 1
+        @(Get-SaLog $job | Where-Object { $_.Lvl -eq 'Warning' }).Count | Should -Be 0
+        @($script:Ctx.LastKilled).Count | Should -Be 0
+    }
+    It 'Beenden schlaegt ganz fehl (Ausnahme): Warnzeile statt stiller Fehler' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match "Result = 'Skipped'") { throw 'Verbindung getrennt' }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        [void](Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 4 $true)
+        @(Get-SaLog $job | Where-Object { $_.Lvl -eq 'Warning' -and "$($_.Msg)" -match 'Verbindung getrennt' }).Count | Should -Be 1
+    }
+}
+
+Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeichen, ohne Force, nicht fuer Outlook' {
+    BeforeEach {
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'PowerToys'; Id = 77 }) }
+        Mock Close-HMProcs { @() }
+        $script:J = @{ Log = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue)); Cancel = $false }
+        $script:M = [pscustomobject]@{ Id = 'App_PowerToys'; Name = 'PowerToys'; Group = 'Apps'; CloseProcess = @('PowerToys'); CloseDefault = 'Close'; Items = @() }
+    }
+    It 'Entscheidung Close, Katalog erlaubt es (CloseNoWindow): KillWindowless = true' {
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true -and $TimeoutSec -eq 20 }
+    }
+    It 'Entscheidung Close ohne Kennzeichen im Katalog: KillWindowless = false' {
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys' })
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false }
+    }
+    It 'ohne Katalog im Ctx wird Config\apps.default.json gelesen: nur PowerToys hat das Kennzeichen' {
+        Test-HMCloseNoWindow @{ ToolRoot = $script:Root } $script:M | Should -BeTrue
+        $names = @((Get-Content -LiteralPath (Join-Path $script:Root 'Config\apps.default.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Apps | Where-Object { $_.CloseNoWindow -eq $true } | ForEach-Object { "$($_.Id)" })
+        $names | Should -Be @('App_PowerToys')
+        Test-HMCloseNoWindow @{ ToolRoot = $script:Root } ([pscustomobject]@{ Id = 'App_Everything'; CloseProcess = @('Everything') }) | Should -BeFalse
+        Test-HMCloseNoWindow @{ } ([pscustomobject]@{ Id = 'Unbekannt' }) | Should -BeFalse
+    }
+    It 'eigener Eintrag in apps.json ohne Kennzeichen ueberschreibt den Standard (spaeter gewinnt)' {
+        $tr = Join-Path $TestDrive 'tr'; New-Item -ItemType Directory -Path (Join-Path $tr 'Config') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $tr 'Config\apps.default.json') -Value '{"Apps":[{"Id":"App_X","CloseNoWindow":true}]}'
+        Test-HMCloseNoWindow @{ ToolRoot = $tr } ([pscustomobject]@{ Id = 'App_X' }) | Should -BeTrue
+        Set-Content -LiteralPath (Join-Path $tr 'Config\apps.json') -Value '{"Apps":[{"Id":"App_X"}]}'
+        Test-HMCloseNoWindow @{ ToolRoot = $tr } ([pscustomobject]@{ Id = 'App_X' }) | Should -BeFalse
+    }
+    It 'Katalog-Editor behaelt CloseNoWindow beim Speichern (Extra), UI-AppEditor.ps1 unveraendert' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\UI-AppEditor.ps1'), [ref]$null, [ref]$null)
+        foreach ($n in 'Get-HMAeList', 'ConvertTo-HMAeItem', 'ConvertTo-HMAeEntry', 'ConvertFrom-HMAeEntry') {
+            $fd = @($ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true))[0]
+            . ([scriptblock]::Create($fd.Extent.Text))
+        }
+        $a = (Get-Content -LiteralPath (Join-Path $script:Root 'Config\apps.default.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Apps | Where-Object { $_.Id -eq 'App_PowerToys' }
+        $back = ConvertFrom-HMAeEntry (ConvertTo-HMAeEntry $a)
+        $back.CloseNoWindow | Should -BeTrue
+    }
+    It 'ohne Kennzeichen: ein Programm ohne Fenster bleibt offen, klare Warnung mit dem Namen der Auswahl, nichts wird beendet' {
+        Mock Close-HMProcs { @(77) }
+        Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $false }) }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @([pscustomobject]@{ Id = 'App_PowerToys' }) } $script:J $script:M @{} 'Backup'
+        $r.Skip | Should -BeTrue
+        @($r.Warn).Count | Should -Be 1
+        $r.Warn[0] | Should -Be "PowerToys laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen."
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $KillWindowless -eq $false }
+    }
+    It 'Beenden ohne Fenster gelungen: Meldung und Aktion sagen "beendet", nicht "geschlossen"' {
+        Mock Close-HMProcs { $Ctx.LastKilled = @('PowerToys'); @() }
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup'
+        $r.Skip | Should -BeFalse
+        $r.ProcAction | Should -Be 'beendet (Programm ohne Fenster)'
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys beendet$' }).Count | Should -Be 1
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys geschlossen' }).Count | Should -Be 0
+    }
+    It 'normal geschlossen (nichts beendet): weiter "geschlossen"' {
+        Mock Close-HMProcs { @() }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup'
+        $r.ProcAction | Should -Be 'geschlossen'
+    }
+    It 'Beenden gescheitert (z.B. Zugriff verweigert): Warnung rät "Programm selbst beenden", nicht "notfalls beenden"' {
+        Mock Close-HMProcs { $Ctx.LastKillFailed = @('Zugriff verweigert'); @(77) }
+        Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $false }) }
+        $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup'
+        $r.Warn[0] | Should -Be 'PowerToys laeuft ohne Fenster (Infobereich) und liess sich nicht beenden (Zugriff verweigert) - Modul uebersprungen. Programm selbst beenden.'
+        $r.Warn[0] | Should -Not -Match 'notfalls'
+    }
+    It 'Programm mit Fenster, das offen bleibt: bisherige Warnung' {
+        Mock Close-HMProcs { @(77) }
+        Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $true }) }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup'
+        $r.Warn[0] | Should -Be 'PowerToys liess sich nicht schliessen - Modul uebersprungen'
+    }
+    It 'Entscheidung CloseForce: KillWindowless = false, Force wie bisher' {
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'CloseForce' }; UserSid = 'S-1-5-21-1' } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $false }
+    }
+    It 'Modul mit RestoreClose (Outlook): nie' {
+        $o = [pscustomobject]@{ Id = 'Office'; Name = 'Office'; Group = 'Office'; CloseProcess = @('outlook'); CloseDefault = 'Copy'; RestoreClose = $true; Items = @() }
+        [void](Enter-HMModule @{ ProcDecisions = @{ Office = 'Close' }; UserSid = 'S-1-5-21-1' } $script:J $o @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false -and $TimeoutSec -eq 60 }
+    }
+    It 'Entscheidung CloseSoft (Restore Outlook): KillWindowless wird nicht gesetzt' {
+        $o = [pscustomobject]@{ Id = 'Office'; Name = 'Office'; Group = 'Office'; CloseProcess = @('outlook'); CloseDefault = 'Copy'; RestoreClose = $true; Items = @() }
+        $o | Add-Member -NotePropertyName RestoreCloseSkip -NotePropertyValue @('PST')
+        [void](Enter-HMModule @{ ProcDecisions = @{}; UserSid = 'S-1-5-21-1' } $script:J $o @{} 'Restore')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { -not $KillWindowless }
+    }
+}
+
+Describe 'Get-HMUsmtAgeNote: USMT aelter als das Windows' {
+    It 'aelter: Hinweis mit beiden Builds und dem Weg zur Loesung' {
+        $n = Get-HMUsmtAgeNote -UsmtVersion '10.0.26100.1' -OsVersion '10.0.26300'
+        $n | Should -Match 'USMT \(Build 26100\) ist aelter als dieses Windows \(Build 26300\)'
+        $n | Should -Match 'Windows ADK'
+        $n | Should -Match 'BIN\\USMT'
+        $n | Should -Match 'Falls verfuegbar: neueres USMT'
+    }
+    It 'Aktivierungspaket auf demselben Grundstand: 22631 gegen 22621, 26200 gegen 26100, 19045 gegen 19041 ergeben keinen Hinweis' {
+        Get-HMUsmtAgeNote '10.0.22621.1' '10.0.22631' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.26100.1' '10.0.26200' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.19041.1' '10.0.19045' | Should -BeNullOrEmpty
+        foreach ($b in 19042, 19043, 19044) { Get-HMUsmtAgeNote '10.0.19041.1' "10.0.$b" | Should -BeNullOrEmpty }
+    }
+    It 'unbekannter hoeherer Build (26300 gegen 26100) und echt aelteres USMT (22621 gegen 26100) ergeben einen Hinweis mit den echten Builds' {
+        Get-HMUsmtAgeNote '10.0.26100.1' '10.0.26300' | Should -Match 'Build 26100\) ist aelter als dieses Windows \(Build 26300\)'
+        Get-HMUsmtAgeNote '10.0.22621.1' '10.0.26100' | Should -Match 'Build 22621\) ist aelter als dieses Windows \(Build 26100\)'
+        Get-HMUsmtAgeNote '10.0.22621.1' '10.0.26200' | Should -Match 'Build 26200'
+    }
+    It 'Grundstand-Tabelle: Get-HMBaseBuild bildet ab, unbekannte Builds bleiben' {
+        Get-HMBaseBuild 22631 | Should -Be 22621
+        Get-HMBaseBuild 26300 | Should -Be 26300
+        Get-HMBaseBuild 0 | Should -Be 0
+    }
+    It 'gleicher Build: kein Hinweis' { Get-HMUsmtAgeNote '10.0.26100.1' '10.0.26100' | Should -BeNullOrEmpty }
+    It 'USMT neuer als Windows: kein Hinweis' { Get-HMUsmtAgeNote '10.0.26300.1' '10.0.26100' | Should -BeNullOrEmpty }
+    It 'leere Versionen: kein Hinweis, kein Fehler' {
+        Get-HMUsmtAgeNote '' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.26100.1' '' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote $null $null | Should -BeNullOrEmpty
+    }
+    It 'unlesbare Versionen: kein Hinweis, kein Fehler' {
+        { Get-HMUsmtAgeNote 'abc' '10.0.26300' } | Should -Not -Throw
+        Get-HMUsmtAgeNote 'abc' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0' '10.0.26300' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.26100.1' 'x.y.z' | Should -BeNullOrEmpty
+        Get-HMUsmtAgeNote '10.0.99999999999999999999.1' '10.0.26300' | Should -BeNullOrEmpty
+    }
+    It 'eigene Bezeichnung fuer das Windows der Quelle' {
+        (Get-HMUsmtAgeNote '10.0.22621.1' '10.0.26100' 'das Windows des gesicherten PCs') | Should -Match 'aelter als das Windows des gesicherten PCs \(Build 26100\)'
+    }
+    It 'Build mit fuehrenden Leerzeichen und vier Stellen wird gelesen' { ConvertTo-HMBuildNumber ' 10.0.26100.1234 ' | Should -Be 26100 }
+}
+
+Describe 'USMT-Hinweis im Backup und Restore: nur Protokollzeile (Info), kein Ergebnis' {
+    BeforeAll {
+        # Ausdruecke der Berichtszeile "USMT" aus Migration-Engine.ps1 (echter Code) zum Auswerten mit eigenen Werten
+        $me = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\Migration-Engine.ps1'), [ref]$null, [ref]$null)
+        $script:SaBackupFacts = @($me.FindAll({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -eq '$facts' -and $x.Extent.Text -match "'Computer \(Quelle\)'" }, $true))[0].Extent.Text
+        $script:SaRestoreUsmt = @($me.FindAll({ param($x) $x -is [System.Management.Automation.Language.IfStatementAst] -and $x.Extent.Text -like 'if ($Ctx.UsmtVersion)*' }, $true))[0].Extent.Text
+    }
+    BeforeEach {
+        # entferntes Ziel nur zum Schein: kein Netzzugriff, keine Namensaufloesung (Aufrufe und Loeschen am UNC-Pfad attrappt)
+        Mock Invoke-HMTarget { 'C:\Windows' }
+        Mock Invoke-HMRobocopy { $null }
+        Mock Remove-Item { }
+    }
+    It 'Backup: Hinweis genau einmal als Info-Zeile, Rueckgabewert und Status wie ohne Hinweis, Hinweis fuer den Bericht gemerkt' {
+        $usmt = Join-Path $TestDrive 'usmt\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMTargetOsVersion { '10.0.26300' }
+        $mod = [pscustomobject]@{ Id = 'Usmt'; Name = 'Usmt' }
+        $mk = { @{ IsRemote = $true; Computer = 'pc-test'; Account = 'TEST\a'; ToolRoot = $TestDrive; BackupPath = (Join-Path $TestDrive ('bk' + [guid]::NewGuid().ToString('N').Substring(0, 6))); Manifest = @{}; UsmtSkipped = @() } }
+        Mock Get-HMUsmtVersion { '10.0.26100.1' }
+        $ctx = & $mk; $job = New-SaJob
+        $r = Backup-HMUsmt $ctx $job $mod
+        $notes = @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'ist aelter als dieses Windows' })
+        $notes.Count | Should -Be 1
+        $notes[0].Lvl | Should -Be 'Info'
+        "$($ctx.UsmtNote)" | Should -Match 'Build 26100'
+        @(Get-SaLog $job | Where-Object { $_.Lvl -eq 'Warning' -and "$($_.Msg)" -match 'aelter als' }).Count | Should -Be 0
+        # gleicher echter Aufruf mit nicht aelterem USMT: Status und Meldung des Ergebnisses sind identisch, die Hinweiszeile aendert sie nicht
+        Mock Get-HMUsmtVersion { '10.0.26300.1' }
+        $ctx2 = & $mk; $job2 = New-SaJob
+        $r2 = Backup-HMUsmt $ctx2 $job2 $mod
+        "$($r.Status)" | Should -Be "$($r2.Status)"
+        "$($r.Msg)" | Should -Be "$($r2.Msg)"
+        "$($r.Msg)" | Should -Not -Match 'aelter als dieses Windows'
+        (Get-HMOverallStatus @($r) $false) | Should -Be (Get-HMOverallStatus @($r2) $false)
+        @(@($r) | Where-Object { $_.Status -eq 'Warning' }).Count | Should -Be @(@($r2) | Where-Object { $_.Status -eq 'Warning' }).Count
+    }
+    It 'Backup ohne Hinweis, wenn USMT nicht aelter ist (auch Grundstand gleich): keine Zeile' {
+        $usmt = Join-Path $TestDrive 'usmt2\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMUsmtVersion { '10.0.22621.1' }
+        Mock Get-HMTargetOsVersion { '10.0.22631' }
+        $ctx = @{ IsRemote = $true; Computer = 'pc-test'; Account = 'TEST\a'; ToolRoot = $TestDrive; BackupPath = (Join-Path $TestDrive 'bk2'); Manifest = @{}; UsmtSkipped = @() }
+        $job = New-SaJob
+        [void](Backup-HMUsmt $ctx $job ([pscustomobject]@{ Id = 'Usmt'; Name = 'Usmt' }))
+        @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'aelter als' }).Count | Should -Be 0
+        "$($ctx.UsmtNote)" | Should -BeNullOrEmpty
+    }
+    It 'Restore: Ziel-Build und Quell-Build (Manifest) zaehlen, der neuere Grundstand gewinnt; eine Info-Zeile' {
+        $usmt = Join-Path $TestDrive 'usmt3\amd64'; New-Item -ItemType Directory -Path $usmt -Force | Out-Null
+        $bk = Join-Path $TestDrive 'bk3'; New-Item -ItemType Directory -Path (Join-Path $bk 'Usmt\STORE') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $bk 'Usmt\STORE\USMT.MIG') -Value 'x'
+        Mock Find-HMUsmt { $usmt }
+        Mock Get-HMUsmtVersion { '10.0.22621.1' }
+        Mock Get-HMTargetOsVersion { '10.0.22631' }
+        Mock Invoke-HMTarget { 0 }
+        $ctx = @{ IsRemote = $false; Computer = 'pc-test'; Account = 'TEST\a'; ToolRoot = $TestDrive; Threads = 2; UsmtSkipped = @()
+            Backup = [pscustomobject]@{ Path = $bk; Legacy = $false; Account = 'TEST\a'; Manifest = [pscustomobject]@{ SourceOSVersion = '10.0.26100' } } }
+        $job = New-SaJob
+        try { [void](Restore-HMUsmt $ctx $job) } catch { }
+        $notes = @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'ist aelter als' })
+        $notes.Count | Should -Be 1
+        "$($notes[0].Msg)" | Should -Match 'das Windows des gesicherten PCs \(Build 26100\)'
+        $notes[0].Lvl | Should -Be 'Info'
+    }
+    It 'Berichtszeile USMT im Backup: Version plus " - Hinweis: ..." nur mit Hinweis' {
+        $allBytes = 0; $verify = $null
+        $m = @{ UsmtVersion = '10.0.26100.1'; SyncRoots = @(); Catalog = $null }
+        $Ctx = @{ BackupPath = 'X'; UsmtNote = 'USMT (Build 26100) ist aelter als dieses Windows (Build 26300) - Test' }
+        . ([scriptblock]::Create($script:SaBackupFacts))
+        $facts['USMT'] | Should -Be 'Version 10.0.26100.1 - Hinweis: USMT (Build 26100) ist aelter als dieses Windows (Build 26300) - Test'
+        $Ctx = @{ BackupPath = 'X' }
+        . ([scriptblock]::Create($script:SaBackupFacts))
+        $facts['USMT'] | Should -Be 'Version 10.0.26100.1'
+    }
+    It 'Berichtszeile USMT im Restore: Version plus " - Hinweis: ..." nur mit Hinweis' {
+        $Ctx = @{ UsmtVersion = '10.0.22621.1'; UsmtNote = 'Hinweistext' }; $facts = [ordered]@{}
+        . ([scriptblock]::Create($script:SaRestoreUsmt))
+        $facts['USMT'] | Should -Be 'Version 10.0.22621.1 - Hinweis: Hinweistext'
+        $Ctx = @{ UsmtVersion = '10.0.22621.1' }; $facts = [ordered]@{}
+        . ([scriptblock]::Create($script:SaRestoreUsmt))
+        $facts['USMT'] | Should -Be 'Version 10.0.22621.1'
+    }
+}
