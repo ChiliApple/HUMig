@@ -124,13 +124,101 @@ function Update-HMBusyUi {
     }
 }
 
+# ---- Trenner (GridSplitter) merken: EINE Stelle fuer alle Trenner der App ----
+# Jeder Trenner im XAML wird mit Register-HMSplitter angemeldet (Wachter-Test: ein nicht angemeldeter Trenner macht die CI rot).
+# Gemerkt wird beim Loslassen (DragCompleted) und beim Beenden, wiederhergestellt beim Start; Datei Config\WindowState.json, Schluessel Splitters.<Name>.
+# Zwei Arten: nur -First = Pixelhoehe/-breite dieser Zeile bzw. Spalte (Konsole); -First und -Second = Anteil von First an beiden (immer 0,1 bis 0,9,
+# waechst und schrumpft mit dem Fenster mit). Werte ausserhalb des sinnvollen Bereichs werden verworfen, der Standard aus dem XAML bleibt dann.
+$script:HMSplitters = [ordered]@{}
+function Register-HMSplitter {
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Splitter, [Parameter(Mandatory)]$First, $Second = $null, [double]$Min = 40, [string]$LegacyKey = '')
+    if (-not $Splitter -or -not $First) { return }
+    $script:HMSplitters[$Name] = [pscustomobject]@{ Name = $Name; Splitter = $Splitter; First = $First; Second = $Second; Min = $Min; LegacyKey = $LegacyKey }
+    $Splitter.Add_DragCompleted({ Save-HMSplitterState })
+}
+# Groesse einer Zeilen-/Spaltendefinition in Pixeln (0, solange sie nicht angeordnet ist, z. B. Reiter nicht sichtbar)
+function Get-HMDefSize($Def) {
+    if ($Def -is [System.Windows.Controls.RowDefinition]) { return [double]$Def.ActualHeight }
+    if ($Def -is [System.Windows.Controls.ColumnDefinition]) { return [double]$Def.ActualWidth }
+    return [double]0
+}
+# Gueltiger Wert oder $null. Mode 'Pixel': Min bis Max, 'Ratio': 0,1 bis 0,9
+function Test-HMSplitterValue([string]$Mode, $Value, [double]$Min, [double]$Max) {
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    $d = 0.0
+    if (-not [double]::TryParse(("$Value" -replace ',', '.'), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $null }
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return $null }
+    if ($Mode -eq 'Ratio') { if ($d -lt 0.1 -or $d -gt 0.9) { return $null } }
+    elseif ($d -lt $Min -or $d -gt $Max) { return $null }
+    return $d
+}
+# aktueller Wert eines angemeldeten Trenners oder $null (nicht angeordnet / unsinnig)
+function Get-HMSplitterCurrent($E) {
+    $a = Get-HMDefSize $E.First
+    if ($E.Second) {
+        $b = Get-HMDefSize $E.Second
+        if ($a -le 0 -or $b -le 0) { return $null }
+        return (Test-HMSplitterValue 'Ratio' ($a / ($a + $b)) 0 0)
+    }
+    $max = $(if ($E.First -is [System.Windows.Controls.RowDefinition]) { [System.Windows.SystemParameters]::VirtualScreenHeight } else { [System.Windows.SystemParameters]::VirtualScreenWidth })
+    return (Test-HMSplitterValue 'Pixel' $a $E.Min $max)
+}
+function Get-HMSplitterSaved($State, $E) {
+    $mode = $(if ($E.Second) { 'Ratio' } else { 'Pixel' })
+    $max = $(if ($E.First -is [System.Windows.Controls.ColumnDefinition]) { [System.Windows.SystemParameters]::VirtualScreenWidth } else { [System.Windows.SystemParameters]::VirtualScreenHeight })
+    $v = $null
+    if ($State -and $State.PSObject.Properties['Splitters'] -and $State.Splitters -and $State.Splitters.PSObject.Properties[$E.Name]) { $v = Test-HMSplitterValue $mode $State.Splitters.($E.Name) $E.Min $max }
+    if ($null -eq $v -and $E.LegacyKey -and $State -and $State.PSObject.Properties[$E.LegacyKey]) { $v = Test-HMSplitterValue $mode $State.($E.LegacyKey) $E.Min $max }
+    return $v
+}
+# Werte aller angemeldeten Trenner: aktueller Wert, sonst der zuletzt gemerkte (Reiter gerade nicht sichtbar), sonst nichts
+function Get-HMSplitterSnapshot($State) {
+    $o = [ordered]@{}
+    foreach ($k in @($script:HMSplitters.Keys)) {
+        $e = $script:HMSplitters[$k]
+        $v = Get-HMSplitterCurrent $e
+        if ($null -eq $v) { $v = Get-HMSplitterSaved $State $e }
+        if ($null -ne $v) { $o[$k] = [Math]::Round($v, 3) }
+    }
+    return $o
+}
+function Save-HMSplitterState {
+    try {
+        $f = Join-Path $script:ConfigDir 'WindowState.json'
+        $s = Read-JsonFile $f
+        $o = [ordered]@{}
+        if ($s) { foreach ($p in $s.PSObject.Properties) { if ($p.Name -ne 'Splitters') { $o[$p.Name] = $p.Value } } }
+        $sn = Get-HMSplitterSnapshot $s
+        $o['Splitters'] = [pscustomobject]$sn
+        foreach ($k in @($script:HMSplitters.Keys)) { $e = $script:HMSplitters[$k]; if ($e.LegacyKey -and $sn.Contains($k)) { $o[$e.LegacyKey] = $sn[$k] } }
+        Write-JsonFile $f ([pscustomobject]$o)
+    } catch { }
+}
+function Restore-HMSplitters($State) {
+    foreach ($k in @($script:HMSplitters.Keys)) {
+        $e = $script:HMSplitters[$k]
+        $v = Get-HMSplitterSaved $State $e
+        if ($null -eq $v) { continue }
+        if ($e.Second) {
+            $g1 = New-Object System.Windows.GridLength $v, ([System.Windows.GridUnitType]::Star)
+            $g2 = New-Object System.Windows.GridLength (1.0 - $v), ([System.Windows.GridUnitType]::Star)
+            if ($e.First -is [System.Windows.Controls.ColumnDefinition]) { $e.First.Width = $g1; $e.Second.Width = $g2 } else { $e.First.Height = $g1; $e.Second.Height = $g2 }
+        } elseif ($e.First -is [System.Windows.Controls.ColumnDefinition]) { $e.First.Width = New-Object System.Windows.GridLength $v }
+        else { $e.First.Height = New-Object System.Windows.GridLength $v }
+    }
+}
+
 function Save-HMWindowState {
     try {
         $w = $script:Window
         $isMax = ($w.WindowState -eq [System.Windows.WindowState]::Maximized)
         $rb = if ($isMax) { $w.RestoreBounds } else { New-Object System.Windows.Rect $w.Left, $w.Top, $w.Width, $w.Height }
-        $o = [ordered]@{ Left = $rb.Left; Top = $rb.Top; Width = $rb.Width; Height = $rb.Height; Maximized = $isMax; ConsoleHeight = $null }
-        if ($script:RowConsole) { $o.ConsoleHeight = $script:RowConsole.ActualHeight }
+        $o = [ordered]@{ Left = $rb.Left; Top = $rb.Top; Width = $rb.Width; Height = $rb.Height; Maximized = $isMax }
+        $s = Read-JsonFile (Join-Path $script:ConfigDir 'WindowState.json')
+        $sn = Get-HMSplitterSnapshot $s
+        $o['Splitters'] = [pscustomobject]$sn
+        # alter Schluessel der Konsolenhoehe bleibt mitgeschrieben (aeltere Versionen lesen ihn)
+        foreach ($k in @($script:HMSplitters.Keys)) { $e = $script:HMSplitters[$k]; if ($e.LegacyKey) { $o[$e.LegacyKey] = $(if ($sn.Contains($k)) { $sn[$k] } else { $null }) } }
         Write-JsonFile (Join-Path $script:ConfigDir 'WindowState.json') ([pscustomobject]$o)
     } catch { }
 }
@@ -147,10 +235,9 @@ function Restore-HMWindowState {
             $w.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
             $w.Left = [double]$s.Left; $w.Top = [double]$s.Top; $w.Width = [double]$s.Width; $w.Height = [Math]::Min([double]$s.Height, [double]$vh)
             if ($s.Maximized) { $w.WindowState = [System.Windows.WindowState]::Maximized }
-            if ($s.ConsoleHeight -and $script:RowConsole -and [double]$s.ConsoleHeight -ge 90) { $script:RowConsole.Height = New-Object System.Windows.GridLength ([double]$s.ConsoleHeight) }
         }
-    }
-    if (-not $ok) {
+        Restore-HMSplitters $s
+    }    if (-not $ok) {
         # Erststart: gross (ca. 90 % des Arbeitsbereichs), zentriert
         $w.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
         $w.Width = [Math]::Max([Math]::Min(1500, $wa.Width * 0.9), [Math]::Min($w.MinWidth, $wa.Width))

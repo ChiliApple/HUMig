@@ -73,6 +73,29 @@
         <!-- Knopfgruppen: senkrechter Trenner und kurze Beschriftung vor der Gruppe -->
         <Style x:Key="GroupSep" TargetType="Border"><Setter Property="Width" Value="1"/><Setter Property="Height" Value="22"/><Setter Property="Background" Value="{StaticResource CatSurface2}"/><Setter Property="Margin" Value="4,0,8,4"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
         <Style x:Key="GroupCaption" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource CatSubtext}"/><Setter Property="FontSize" Value="10"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,0,6,4"/></Style>
+        <!-- Trenner (GridSplitter): erkennbarer Griff, an einer Stelle fuer alle Trenner der App. Waagerechte Leiste, Groesse aendert die Zeilen darueber und darunter -->
+        <Style x:Key="HMSplitter" TargetType="GridSplitter">
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="ResizeDirection" Value="Rows"/>
+            <Setter Property="ShowsPreview" Value="False"/>
+            <Setter Property="Cursor" Value="SizeNS"/>
+            <Setter Property="Background" Value="{StaticResource CatSurface0}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="3">
+                            <Border x:Name="Grip" Width="48" Height="2" CornerRadius="1" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{StaticResource CatSubtext}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource CatBlue}"/></Trigger>
+                            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource CatBlue}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <Style x:Key="DarkTextBox" TargetType="TextBox">
             <Setter Property="Background" Value="{StaticResource CatSurface0}"/>
@@ -429,7 +452,7 @@
                 <TabItem Header="Restore">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="310"/></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition x:Name="rowRestoreList" Height="*" MinHeight="120"/><RowDefinition Height="6"/><RowDefinition x:Name="rowRestoreModules" Height="*" MinHeight="100"/></Grid.RowDefinitions>
                         <DockPanel Grid.Row="0" Grid.Column="0">
                             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                 <TextBlock Text="BACKUPS" Style="{StaticResource SectionLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -466,8 +489,14 @@
                                 </DataGrid.Columns>
                             </DataGrid>
                         </DockPanel>
-                        <TextBlock x:Name="lblRestoreInfo" Grid.Row="1" Grid.Column="0" Text="Backup auswaehlen - vorhandene Module werden angehakt." Foreground="{StaticResource CatSubtext}" Margin="0,6,0,4" TextWrapping="Wrap"/>
+                        <GridSplitter x:Name="splRestore" Grid.Row="1" Grid.Column="0" Style="{StaticResource HMSplitter}" ToolTip="Grenze zwischen Backup-Liste und Modulen verschieben (wird gemerkt)"/>
                         <DockPanel Grid.Row="2" Grid.Column="0">
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,2,0,0">
+                                <TextBlock Text="MODULE" Style="{StaticResource SectionLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <Button x:Name="btnRestoreAllOn" Content="Alle" Style="{StaticResource BtnDefault}" IsEnabled="False" ToolTip="Alle Module anhaken, die das markierte Backup enthaelt"/>
+                                <Button x:Name="btnRestoreAllOff" Content="Keine" Style="{StaticResource BtnDefault}" IsEnabled="False" ToolTip="Alle Haken der Module des markierten Backups entfernen"/>
+                            </StackPanel>
+                            <TextBlock x:Name="lblRestoreInfo" DockPanel.Dock="Top" Text="Backup auswaehlen - vorhandene Module werden angehakt." Foreground="{StaticResource CatSubtext}" Margin="0,0,0,4" TextWrapping="Wrap"/>
                             <Border x:Name="brdMonRestore" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{StaticResource CatMantle}" CornerRadius="4" Padding="10,6" Margin="0,6,0,0" ToolTip="Live-Anzeige waehrend Backup/Restore - CPU und Arbeitsspeicher des PCs, auf dem HUMig laeuft"/>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel x:Name="pnlRestoreModules"/>
@@ -786,7 +815,7 @@
                 </TabItem>
             </TabControl>
 
-            <GridSplitter Grid.Row="2" Height="6" HorizontalAlignment="Stretch" Background="{StaticResource CatBase}" Cursor="SizeNS" ToolTip="Grenze verschieben"/>
+            <GridSplitter x:Name="splConsole" Grid.Row="2" Style="{StaticResource HMSplitter}" ToolTip="Grenze zwischen Reiter und Konsole verschieben (wird gemerkt)"/>
 
             <Border Grid.Row="3" Background="{StaticResource CatCrust}" CornerRadius="6" Padding="4">
                 <RichTextBox x:Name="rtbConsole" Background="{StaticResource CatCrust}" Foreground="{StaticResource CatText}" BorderThickness="0"

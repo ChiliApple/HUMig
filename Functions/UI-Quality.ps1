@@ -75,6 +75,27 @@ function Update-HMExtraTargetsUi {
         $ui.lblExtraTargets.Foreground = Get-ConsoleBrush $(if ($sh) { '#FF89B4FA' } else { '#FF6C7086' })
     } catch { }
 }
+# Alle/Keine im Reiter Restore: haekt nur die Module an bzw. ab, die gerade waehlbar sind (Zeile sichtbar und Haken nicht gesperrt),
+# also nicht die ausgeblendeten, nicht die im Backup fehlenden. Module "mit Fehlern gesichert" sind waehlbar und werden mitgeschaltet.
+# Optionen und Nacharbeiten (Neuere behalten usw.) sind keine Module und stehen nicht in $Store.
+# $AfterChange (optional) laeuft genau einmal am Ende, nicht je Haken. Rueckgabe: Zahl der geaenderten Haken.
+function Set-HMModuleChecks([hashtable]$Store, [bool]$Checked, [scriptblock]$AfterChange = $null) {
+    $n = 0
+    foreach ($k in @($Store.Keys)) {
+        $c = $Store[$k]
+        if (-not $c -or -not $c.IsEnabled) { continue }
+        $row = $c.Parent
+        if ($row -is [System.Windows.UIElement] -and "$($row.Visibility)" -ne 'Visible') { continue }
+        if ($c.IsChecked -ne $Checked) { $c.IsChecked = $Checked; $n++ }
+    }
+    if ($AfterChange) { & $AfterChange }
+    return $n
+}
+# Alle/Keine im Restore sind nur bedienbar, wenn genau ein Backup markiert ist (nur dann gelten die Module)
+function Update-HMRestoreSelButtons {
+    $on = (@($ui.dgBackups.SelectedItems).Count -eq 1)
+    foreach ($bn in 'btnRestoreAllOn', 'btnRestoreAllOff') { if ($ui[$bn]) { $ui[$bn].IsEnabled = $on } }
+}
 # Laufwerk am Ziel-PC vorhanden? (lokal direkt, sonst ueber die Admin-Freigabe) - $null = nicht pruefbar
 function Test-HMTargetDrive([string]$Computer, [string]$Letter, [hashtable]$Cache) {
     $l = "$Letter".ToUpper()
