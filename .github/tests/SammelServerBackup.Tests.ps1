@@ -38,3 +38,38 @@ Describe 'Server-Backup: Art der VM-Sicherung in Rueckfrage und Protokoll' {
         $script:UiSrc | Should -Match 'Get-HMSbVmModeText \$viSel'
     }
 }
+
+Describe 'Server-Backup: Vorab-Pruefung mit Wartezeiger, Konsolenzeile und Zeitmessung' {
+    It 'Get-HMSbPreflight meldet die Dauer der Teilpruefungen in -Timing, ohne das Ergebnis zu aendern' {
+        Mock Find-HMSbForeignBackups { @() }
+        Mock Get-HMSbShadowRisks { @() }
+        $t = @{}
+        $a = @(Get-HMSbPreflight $null @() @() 'X:' (Get-Date) 60 -Timing $t)
+        $b = @(Get-HMSbPreflight $null @() @() 'X:' (Get-Date) 60)
+        $t.ContainsKey('Aufgabenplanung') | Should -BeTrue
+        $t.ContainsKey('Schattenkopien') | Should -BeTrue
+        [double]$t['Aufgabenplanung'] | Should -BeGreaterOrEqual 0
+        $a.Count | Should -Be $b.Count
+    }
+    It 'Start-HMSbBackup: Konsolenzeile vor den Abfragen, Wartezeiger ueber alle bis zur Rueckfrage, sicher zurueckgesetzt' {
+        $u = $script:UiSrc
+        $i0 = $u.IndexOf("Out-Console 'Server-Backup: Vorab-Pruefung laeuft ...'")
+        $i1 = $u.IndexOf('Get-HMSbPendingReboot) (Get-HMSbActiveHours)')
+        $i2 = $u.IndexOf('Get-HMSbPreflight $p $vi $vols')
+        $i3 = $u.IndexOf('Get-HMSbAliveRuns (Split-Path')
+        $i4 = $u.IndexOf('$bgWhy = Get-HMSbBackgroundBlock')
+        $i5 = $u.IndexOf('Vorab-Pruefung nach {0:N1} s abgeschlossen')
+        $i6 = $u.IndexOf("Show-HMDialogBox -Owner `$script:Window -Text `$m2 -Title 'Server-Backup'")
+        $i0 | Should -BeGreaterThan 0
+        $i0 | Should -BeLessThan $i1
+        $i1 | Should -BeLessThan $i2
+        $i2 | Should -BeLessThan $i3
+        $i3 | Should -BeLessThan $i4
+        $i4 | Should -BeLessThan $i5
+        $i5 | Should -BeLessThan $i6
+        $u | Should -Match '(?s)OverrideCursor = \[System\.Windows\.Input\.Cursors\]::Wait.{0,200}DispatcherPriority\]::Render'
+        $u | Should -Match '(?s)\} finally \{\s+try \{ \[System\.Windows\.Input\.Mouse\]::OverrideCursor = \$null \} catch \{ \}\s+Out-Console \(''Server-Backup: Vorab-Pruefung nach'
+        # der Preflight setzt den Zeiger nicht mehr selbst zurueck (sonst waere er vor den restlichen Abfragen weg)
+        $u | Should -Not -Match 'try \{ \$pf = @\(Get-HMSbPreflight .* finally \{ \[System\.Windows\.Input\.Mouse\]'
+    }
+}

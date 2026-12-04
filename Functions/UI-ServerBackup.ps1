@@ -909,6 +909,15 @@ function Start-HMSbBackup {
     if ($d.FileSystem -and $d.FileSystem -notmatch '^(NTFS|ReFS)$') { Out-Console "Server-Backup: Dateisystem $($d.FileSystem) auf $($d.Letter): wird nicht unterstuetzt - Platte einrichten (NTFS)." 'Error'; return }
     if (-not $vms.Count -and -not $vols.Count -and -not $hs -and -not $hc) { Out-Console 'Server-Backup: nichts gewaehlt (VMs, Laufwerke, Host-Konfiguration oder System). Nur exportieren: Button "VMs exportieren ...".' 'Warning'; return }
     if ($script:SbPrereq -and ($script:SbPrereq.Feature -eq $false -or -not $script:SbPrereq.Wbadmin)) { Out-Console 'Windows Server-Sicherung fehlt - Button "Windows Server-Sicherung installieren".' 'Error'; return }
+    # Die Vorab-Pruefung laeuft synchron (Aufgabenplanung, CIM, Platten): sofort eine Zeile, Wartezeiger bis zur Rueckfrage,
+    # Oberflaeche einmal zeichnen lassen (Render-Prioritaet), danach die Dauer als Debug-Zeile (Gesamt und je Teilpruefung)
+    Out-Console 'Server-Backup: Vorab-Pruefung laeuft ...' 'Info'
+    $sbSw = [System.Diagnostics.Stopwatch]::StartNew(); $sbStep = [System.Diagnostics.Stopwatch]::StartNew()
+    $sbTimes = New-Object System.Collections.Generic.List[string]; $tmg = @{}
+    $lap = { param($n) $sbTimes.Add(('{0} {1:N1} s' -f $n, $sbStep.Elapsed.TotalSeconds)); $sbStep.Restart() }
+    try { [System.Windows.Input.Mouse]::OverrideCursor = [System.Windows.Input.Cursors]::Wait } catch { }
+    try { $script:Window.Dispatcher.Invoke([action]{ }, [System.Windows.Threading.DispatcherPriority]::Render) } catch { }
+    try {
     $pName = if ($p) { $p.Name } else { '(ohne Profil)' }
     # "online, laufen weiter" nur, wenn keine gewaehlte VM nur offline sicherbar ist (sonst ehrlich, Einzelheiten stehen weiter unten)
     $viSel = @($vms | ForEach-Object { $n = $_; @($script:SbVms | Where-Object { $_.Name -eq $n })[0] } | Where-Object { $_ })
@@ -920,16 +929,20 @@ function Start-HMSbBackup {
     elseif ($after -eq 'Offline') { $msg += "`n`nNach der Sicherung wird die Platte automatisch offline geschaltet." }
     $exp = if ($p) { Get-HMSbExportOptions $p } else { $null }
     if ($exp) { $msg += "`n`nNach der Sicherung: VM-Export $(@($exp.VMs) -join ', ') -> $(Get-HMSbExportBase $exp.Folder $d.Letter) (behalten je VM: $($exp.Keep))" }
+    & $lap 'Rueckfrage-Text'
     $pend = ''; try { $pend = Format-HMSbPendingReboot @(Get-HMSbPendingReboot) (Get-HMSbActiveHours) } catch { }
+    & $lap 'Neustart-Pruefung'
     if ($pend) { $msg += "`n`nACHTUNG - $pend" }
     # Sperrzeit, andere geplante Sicherungen im erwarteten Laufzeitraum, fremde Schattenkopien der Quelllaufwerke
     try {
         $vi = @($vms | ForEach-Object { $n = $_; @($script:SbVms | Where-Object { $_.Name -eq $n })[0] } | Where-Object { $_ })
         $sz = [long]0; foreach ($v in $vi) { $sz += [long]$v.SizeBytes }
         $ahx = Get-HMSbAllHistory; $est = Get-HMSbEstimateMinutes $ahx $pName $sz
-        [System.Windows.Input.Mouse]::OverrideCursor = [System.Windows.Input.Cursors]::Wait
-        try { $pf = @(Get-HMSbPreflight $p $vi $vols "$($d.Letter):" (Get-Date) $est @(Get-HMSbConflictWords) -HostSystem:$hs) } finally { [System.Windows.Input.Mouse]::OverrideCursor = $null }
-        $pw = @($pf | Where-Object { $_.Lvl -ne 'Info' }); $pi = @($pf | Where-Object { $_.Lvl -eq 'Info' })
+        & $lap 'Verlauf und Schaetzung'
+        $pf = @(Get-HMSbPreflight $p $vi $vols "$($d.Letter):" (Get-Date) $est @(Get-HMSbConflictWords) -HostSystem:$hs -Timing $tmg)
+        & $lap 'Vorab-Pruefung'
+        if ($tmg.Count) { $sbTimes[$sbTimes.Count - 1] += ' [' + (@($tmg.GetEnumerator() | Sort-Object Key | ForEach-Object { '{0} {1:N1} s' -f $_.Key, $_.Value }) -join ', ') + ']' }
+        $pw =@($pf | Where-Object { $_.Lvl -ne 'Info' }); $pi = @($pf | Where-Object { $_.Lvl -eq 'Info' })
         if ($pw.Count) { $msg += "`n`nACHTUNG - Stoerung moeglich (erwartete Dauer ca. $(Format-HMDuration $est)):`n" + (@($pw | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
         if ($pi.Count) { $msg += "`n`nHinweis:`n" + (@($pi | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
         foreach ($x in $pf) { Out-Console "Server-Backup Vorab-Pruefung: $($x.Text)" $(if ($x.Lvl -eq 'Info') { 'Info' } else { 'Warning' }) }
@@ -947,6 +960,7 @@ function Start-HMSbBackup {
     if ($p) {
         $alive = @(); try { $alive = @(Get-HMSbAliveRuns (Split-Path $script:SbHistFile -Parent) $p.Name) } catch { }
         $tRun = @(); try { $pre = 'Server-Backup - {0} - ' -f (ConvertTo-HMSbTaskPart $p.Name); $tRun = @(Get-ScheduledTask -TaskPath $script:SbTaskPath -ErrorAction Stop | Where-Object { "$($_.TaskName)".StartsWith($pre, [StringComparison]::OrdinalIgnoreCase) -and "$($_.State)" -in @('Running', 'Queued') }) } catch { }
+        & $lap 'laufende Laeufe'
         if ($alive.Count -or $tRun.Count) {
             $wer = if ($alive.Count) { "seit $(try { ([datetime]$alive[0].Started).ToString('HH:mm') } catch { '?' }) ($(if ("$($alive[0].Kind)" -eq 'Zeitplan') { 'Zeitplan/Hintergrund, als SYSTEM' } else { 'in HUMig' }), Platte $($alive[0].Disk))" } else { "(Aufgabe $($tRun[0].TaskName))" }
             Out-Console "Server-Backup '$($p.Name)' laeuft bereits $wer - nicht ein zweites Mal gestartet. Fortschritt: Logs\ServerBackup\Aufgabe_*.log bzw. Verlauf." 'Warning'
@@ -956,6 +970,11 @@ function Start-HMSbBackup {
     # im Hintergrund als SYSTEM moeglich? (Abmelden waehrend der Sicherung)
     $bgWhy = Get-HMSbBackgroundBlock $p $d $exp $pend (@($vms) + @($vols))
     $bgNote = @(Get-HMSbBackgroundNotes $exp $d)
+    & $lap 'Hintergrund-Pruefung'
+    } finally {
+        try { [System.Windows.Input.Mouse]::OverrideCursor = $null } catch { }
+        Out-Console ('Server-Backup: Vorab-Pruefung nach {0:N1} s abgeschlossen ({1})' -f $sbSw.Elapsed.TotalSeconds, ($sbTimes -join ', ')) 'Debug'
+    }
     $bg = $false
     if (-not $bgWhy) {
         $m2 = $msg + "`n`nWo soll die Sicherung laufen?`nIm Hintergrund: als SYSTEM - du kannst dich danach abmelden (Fortschritt: Verlauf, Teams, Logs\ServerBackup\Aufgabe_*.log)`nHier in HUMig: Fenster offen und angemeldet lassen"

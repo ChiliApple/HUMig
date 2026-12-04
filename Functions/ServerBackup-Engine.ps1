@@ -735,9 +735,10 @@ function Find-HMSbForeignBackups([datetime]$From, [datetime]$To, [string[]]$Word
     return @(@($out | Where-Object { -not $_.Unknown } | Sort-Object Start) + @($out | Where-Object { $_.Unknown }))
 }
 # Alle Vorab-Hinweise fuer einen Lauf ab $Start: Liste @{ Lvl; Kind; Text; Fix }
-function Get-HMSbPreflight($ProfileData, $VmInfos, [string[]]$Volumes, [string]$Target, [datetime]$Start, [double]$Minutes, [string[]]$Words = $null, [switch]$HostSystem) {
+function Get-HMSbPreflight($ProfileData, $VmInfos, [string[]]$Volumes, [string]$Target, [datetime]$Start, [double]$Minutes, [string[]]$Words = $null, [switch]$HostSystem, [hashtable]$Timing = $null) {
     $out = New-Object System.Collections.Generic.List[object]
-    $end = $Start.AddMinutes([Math]::Max(30, $Minutes))
+    $swPf = [System.Diagnostics.Stopwatch]::StartNew()   # nur fuer die Zeitmessung ($Timing: Teilpruefung -> Sekunden), aendert nichts am Ergebnis
+    $end =$Start.AddMinutes([Math]::Max(30, $Minutes))
     $endTxt = (Format-HMSbWhen $end)
     if ($ProfileData -and "$($ProfileData.BlockText)".Trim()) {
         $bw = ConvertFrom-HMSbBlockText "$($ProfileData.BlockText)"
@@ -756,6 +757,7 @@ function Get-HMSbPreflight($ProfileData, $VmInfos, [string[]]$Volumes, [string]$
             $out.Add([pscustomobject]@{ Lvl = 'Warning'; Kind = 'Task'; Text = "Die geplante Aufgabe '$($f.Task)' ($($f.Trigger)) startet $(Format-HMSbWhen $f.Start) - waehrend dieses Laufs (erwartetes Ende $endTxt). Zwei Sicherungen gleichzeitig bremsen sich und koennen sich gegenseitig die Schattenkopie verwerfen."; Fix = "Lauf so legen, dass er vor dem Start der anderen Sicherung fertig ist (Sperrzeit im Profil eintragen), oder die andere Sicherung verschieben. Aufruf: $($f.Action)" })
         }
     } catch { $out.Add([pscustomobject]@{ Lvl = 'Info'; Kind = 'NotChecked'; Text = "Andere geplante Sicherungen nicht pruefbar: $($_.Exception.Message)"; Fix = 'Zeitplan-Pruefung von Hand ansehen.' }) }
+    if ($Timing) { $Timing['Aufgabenplanung'] = $swPf.Elapsed.TotalSeconds; $swPf.Restart() }
     try {
         foreach ($r in @(Get-HMSbShadowRisks (Get-HMSbSourceLetters $VmInfos $Volumes $Target -HostSystem:$HostSystem))) {
             $lv = switch ($r.Kind) { 'Exposed' { 'Warning' } default { 'Info' } }
@@ -763,6 +765,7 @@ function Get-HMSbPreflight($ProfileData, $VmInfos, [string[]]$Volumes, [string]$
             $out.Add([pscustomobject]@{ Lvl = $lv; Kind = $r.Kind; Text = $r.Text; Fix = $fx })
         }
     } catch { $out.Add([pscustomobject]@{ Lvl = 'Info'; Kind = 'NotChecked'; Text = "Schattenkopien der Quelllaufwerke nicht pruefbar: $($_.Exception.Message)"; Fix = 'vssadmin list shadowstorage von Hand pruefen.' }) }
+    if ($Timing) { $Timing['Schattenkopien'] = $swPf.Elapsed.TotalSeconds; $swPf.Restart() }
     return $out.ToArray()
 }
 
