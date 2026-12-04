@@ -24,6 +24,7 @@ BeforeAll {
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . ([scriptblock]::Create((Get-SoFnText (Get-SoAst 'Functions\Migration-Engine.ps1') @('Test-HMReparse'))))
     . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'New-HMLockedDir', 'New-HMViewCopy', 'Remove-HMViewTree', 'Clear-HMViewCopies', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
     $script:Me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -234,5 +235,57 @@ Describe 'Punkt 1: Einbindung in Open-HMFile und Beenden' {
         ([regex]::Matches($t, 'Get-HMViewablePath')).Count | Should -Be 1
         $m = @($script:MainAst.FindAll({ param($x) $x -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($x.Member)" -eq 'Add_Closing' }, $true))[0]
         $m.Arguments[0].Extent.Text | Should -Match 'Clear-HMViewCopies'
+    }
+}
+
+Describe 'Punkt 2: Alle offenen Programme schliessen' {
+    BeforeAll {
+        function New-SoProc([int]$Id, [string]$Name, [string]$Title, [bool]$CloseOk = $true) {
+            $o = [pscustomobject]@{ Id = $Id; ProcessName = $Name; MainWindowTitle = $Title; Closed = 0 }
+            $o | Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value ([scriptblock]::Create("`$this.Closed++; return `$$CloseOk")) -Force
+            return $o
+        }
+    }
+    It 'Kandidaten: nur Programme mit Fenstertitel, ohne PowerShell, pwsh, ISE, Explorer und ohne den eigenen Prozess' {
+        Mock Get-Process {
+            @((New-SoProc 1001 'notepad' 'Unbenannt - Editor'), (New-SoProc 1002 'powershell' 'HUMig'), (New-SoProc 1003 'pwsh' 'x'), (New-SoProc 1004 'powershell_ise' 'x'),
+              (New-SoProc 1005 'explorer' 'Ordner'), (New-SoProc 1006 'dienst' ''), (New-SoProc $PID 'chrome' 'eigener Prozess'), (New-SoProc 1007 'chrome' 'Tab'))
+        }
+        @(Get-HMCloseCandidates | ForEach-Object { $_.Id }) | Should -Be @(1001, 1007)
+    }
+    It 'Zaehlung: nur Programme, bei denen die Aufforderung ankam (CloseMainWindow = wahr)' {
+        $a = New-SoProc 11 'a' 'A'; $b = New-SoProc 12 'b' 'B' $false; $c = New-SoProc 13 'c' 'C'
+        $ids = @(Request-HMCloseWindows @($a, $b, $c))
+        $ids | Should -Be @(11, 13)
+        $b.Closed | Should -Be 1
+        @(Request-HMCloseWindows @()).Count | Should -Be 0
+    }
+    It 'Noch offen: laufendes Programm mit Fenstertitel zaehlt, beendetes oder ohne Fenster nicht' {
+        Mock Get-Process {
+            switch ($Id) { 21 { New-SoProc 21 'a' 'noch da' } 22 { New-SoProc 22 'b' '' } default { $null } }
+        }
+        Get-HMStillOpenCount @(21, 22, 23) | Should -Be 1
+        Get-HMStillOpenCount @() | Should -Be 0
+    }
+    It 'Meldungen als Satz gelesen (keine, eins, mehrere, offen)' {
+        (Get-HMCloseReport 0 0)[0] | Should -Be 'Kein Programm mit Fenster gefunden, das zum Schliessen aufgefordert werden konnte'
+        (Get-HMCloseReport 1 0)[0] | Should -Be '1 Programm zum Schliessen aufgefordert: das Fenster ist zu'
+        (Get-HMCloseReport 3 0)[0] | Should -Be '3 Programme zum Schliessen aufgefordert: alle Fenster sind zu'
+        (Get-HMCloseReport 3 0)[1] | Should -Be 'Success'
+        (Get-HMCloseReport 3 1)[0] | Should -Be '3 Programme zum Schliessen aufgefordert: 2 zu, 1 noch offen (z.B. wegen einer Speichern-Abfrage)'
+        (Get-HMCloseReport 1 1)[0] | Should -Be '1 Programm zum Schliessen aufgefordert: 0 zu, 1 noch offen (z.B. wegen einer Speichern-Abfrage)'
+        (Get-HMCloseReport 2 9)[0] | Should -Match ': 0 zu, 2 noch offen'
+        (Get-HMCloseReport 3 1)[1] | Should -Be 'Info'
+    }
+    It 'Knopf: ehrliche Texte (keine Behauptung von Datenverlust oder Schliessen ohne Rueckfrage), Zeitgeber statt Warten' {
+        $t = [System.IO.File]::ReadAllText((Join-Path $script:Root 'HUMig.ps1'))
+        $i = $t.IndexOf('$bc = New-Object System.Windows.Controls.Button'); $j = $t.IndexOf('[void]$ui.pnlSysTools.Children.Add($bc)')
+        $i | Should -BeGreaterThan 0; $j | Should -BeGreaterThan $i
+        $blk = $t.Substring($i, $j - $i)
+        $blk | Should -Not -Match 'OHNE Rueckfrage|ohne Rueckfrage|gehen verloren'
+        $blk | Should -Match 'fragen selbst nach'
+        $blk | Should -Match 'Infobereich bleiben offen'
+        $blk | Should -Match 'DispatcherTimer'
+        $blk | Should -Not -Match 'Start-Sleep'
     }
 }

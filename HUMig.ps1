@@ -2805,14 +2805,49 @@ $bx.Content = '.exe als Admin starten'; $bx.Style = $script:Window.FindResource(
 $bx.ToolTip = 'Programm, Installer oder Skript (.exe, .msi, .cmd, .bat) waehlen und an diesem PC als Administrator starten'
 $bx.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'Programme (*.exe;*.msi;*.cmd;*.bat)|*.exe;*.msi;*.cmd;*.bat'; if ($d.ShowDialog() -eq $true) { Start-Process -FilePath $d.FileName -Verb RunAs } })
 [void]$ui.pnlSysTools.Children.Add($bx)
+# "Alle offenen Programme schliessen": bittet jedes Programm mit Fenster (CloseMainWindow), sich zu schliessen - kein hartes Beenden.
+# Programme mit ungespeicherten Daten zeigen ihre eigene Speichern-Abfrage, Programme im Infobereich und anderer Sitzungen bleiben.
+function Get-HMCloseCandidates {
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.Id -ne $PID -and $_.ProcessName -notmatch '^(powershell|pwsh|powershell_ise|explorer)$' })
+}
+# Bittet die Programme, sich zu schliessen; Rueckgabe: Prozess-IDs, bei denen die Aufforderung ankam (CloseMainWindow = $true)
+function Request-HMCloseWindows($Processes) {
+    $ids = New-Object System.Collections.Generic.List[int]
+    foreach ($pr in @($Processes)) { try { if ($pr.CloseMainWindow()) { $ids.Add([int]$pr.Id) } } catch { } }
+    return $ids.ToArray()
+}
+# Wie viele der angefragten Programme haben ihr Fenster noch offen (laufen und zeigen ein Hauptfenster)?
+function Get-HMStillOpenCount([int[]]$Ids) {
+    $n = 0
+    foreach ($id in @($Ids)) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowTitle) { $n++ } }
+    return $n
+}
+# Meldung der Konsole: Rueckgabe @(Text, Stufe). Asked = Aufforderungen, StillOpen = davon noch mit offenem Fenster
+function Get-HMCloseReport([int]$Asked, [int]$StillOpen) {
+    if ($Asked -le 0) { return @('Kein Programm mit Fenster gefunden, das zum Schliessen aufgefordert werden konnte', 'Info') }
+    $a = $(if ($Asked -eq 1) { '1 Programm' } else { "$Asked Programme" })
+    $open = [Math]::Max(0, [Math]::Min($StillOpen, $Asked))
+    if ($open -eq 0) { return @("$a zum Schliessen aufgefordert: $(if ($Asked -eq 1) { 'das Fenster ist zu' } else { 'alle Fenster sind zu' })", 'Success') }
+    $closed = $Asked - $open
+    return @("$a zum Schliessen aufgefordert: $closed zu, $open noch offen (z.B. wegen einer Speichern-Abfrage)", 'Info')
+}
 $bc = New-Object System.Windows.Controls.Button
 $bc.Content = 'Alle offenen Programme schliessen'; $bc.Style = $script:Window.FindResource('BtnDanger')
-$bc.ToolTip = 'Schliesst alle Programme mit Fenster ohne Rueckfrage (ausser PowerShell/HUMig) - z.B. vor einem lokalen Backup'
+$bc.ToolTip = "Bittet alle Programme mit Fenster, sich zu schliessen (ausser PowerShell, HUMig und Explorer), z.B. vor einem lokalen Backup. Programme mit ungespeicherten Daten fragen selbst nach, Programme im Infobereich bleiben offen. Nach etwa 3 Sekunden meldet die Konsole, wie viele zu sind."
 $bc.Add_Click({
-    if (-not (Confirm-Action 'Alle Programme mit Fenster OHNE Rueckfrage schliessen (nicht gespeicherte Daten gehen verloren)?')) { return }
-    $n = 0
-    foreach ($pr in @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -ne $PID -and $_.ProcessName -notmatch '^(powershell|pwsh|powershell_ise|explorer)$' })) { try { $pr.CloseMainWindow() | Out-Null; $n++ } catch { } }
-    Out-Console "$n Programme zum Schliessen aufgefordert" 'Success'
+    if (-not (Confirm-Action "Alle Programme mit Fenster bitten, sich zu schliessen (ausser PowerShell, HUMig und Explorer)?`n`nProgramme mit nicht gespeicherten Daten fragen selbst nach, ob gespeichert werden soll. Programme im Infobereich bleiben offen.")) { return }
+    $ids = @(Request-HMCloseWindows (Get-HMCloseCandidates))
+    if (-not $ids.Count) { $r = Get-HMCloseReport 0 0; Out-Console $r[0] $r[1]; return }
+    # Ergebnis nach kurzer Wartezeit, ohne die Oberflaeche anzuhalten (Zeitgeber statt Warten)
+    $script:CloseAskedIds = $ids
+    $t = New-Object System.Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromSeconds(3)
+    $t.Add_Tick({
+        param($src)
+        $src.Stop()
+        try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { }
+    })
+    $t.Start()
 })
 [void]$ui.pnlSysTools.Children.Add($bc)
 
