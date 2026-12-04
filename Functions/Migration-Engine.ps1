@@ -1487,15 +1487,69 @@ $script:HMCloseInSessionScript = {
         } catch { } finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
     }
 }
-function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [int]$TimeoutSec = 20) {
+# Fensterzustand der Prozesse (am Ziel-PC, in der Sitzung des Aufrufers): Id, Name, SameSession, HasWindow.
+# MainWindowHandle ist nur fuer Prozesse der EIGENEN Sitzung aussagekraeftig (andere Sitzung: immer 0) - darum SameSession mitliefern.
+$script:HMProcStateScript = {
+    param([int[]]$Ids)
+    $mySess = (Get-Process -Id $PID).SessionId
+    foreach ($i in $Ids) {
+        $p = Get-Process -Id $i -ErrorAction SilentlyContinue
+        if ($p) { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; SameSession = ($p.SessionId -eq $mySess); HasWindow = ($p.MainWindowHandle.ToInt64() -ne 0) } }
+    }
+}
+# Aus dem Fensterzustand: Programme (nach Name), die KEIN Fenster haben und auch nie eines zeigen koennen (Infobereich, z.B. PowerToys).
+# Ein Name zaehlt nur, wenn ALLE Prozesse dieses Namens in der eigenen Sitzung laufen und KEINER ein Hauptfenster hat - Unterprozesse eines
+# Programms mit Fenster (z.B. Browser) werden so nie einzeln beendet, sie enden mit dem hoeflich geschlossenen Hauptfenster.
+function Get-HMWindowlessProcs([object[]]$State) {
+    $out = @()
+    foreach ($g in @($State | Where-Object { $_ } | Group-Object -Property Name)) {
+        $m = @($g.Group)
+        if (-not @($m | Where-Object { -not $_.SameSession -or $_.HasWindow }).Count) { $out += $m }
+    }
+    return @($out)
+}
+# Nur beenden, wenn der Prozess in der eigenen Sitzung laeuft und (jetzt noch) kein Hauptfenster hat. Ergebnis je Id: Killed, Skipped, Failed (mit Fehlertext).
+$script:HMKillWindowlessScript = {
+    param([int[]]$Ids)
+    $mySess = (Get-Process -Id $PID).SessionId
+    foreach ($i in $Ids) {
+        $p = Get-Process -Id $i -ErrorAction SilentlyContinue
+        if (-not $p) { continue }
+        if ($p.SessionId -ne $mySess -or $p.MainWindowHandle.ToInt64() -ne 0) { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Skipped'; Msg = '' }; continue }
+        try { Stop-Process -Id $i -Force -ErrorAction Stop; [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Killed'; Msg = '' } }
+        catch { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Failed'; Msg = "$($_.Exception.Message)" } }
+    }
+}
+# KillWindowless: Programme ohne Fenster (Infobereich) koennen keine Speichern-Rueckfrage zeigen und lassen sich nur beenden - nach dem hoeflichen
+# Versuch (ca. 2 s) gezielt beenden und melden. Programme mit Fenster werden ohne Force nie hart beendet. Mit Force gilt das alte Verhalten.
+function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [int]$TimeoutSec = 20, [bool]$KillWindowless = $false) {
     $ids = @($Procs | ForEach-Object { [int]$_.Id } | Select-Object -Unique)
     if (-not $ids.Count) { return @() }
+    $wl = @()
+    if ($KillWindowless -and -not $Force) {
+        try { $wl = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, $ids))) } catch { $wl = @(); Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug' }
+    }
     try { Invoke-HMTarget $Ctx $script:HMCloseInSessionScript @("$($Ctx.Account)", $ids) | Out-Null } catch { Write-HMLog $Job "      Schliessen nicht moeglich: $($_.Exception.Message)" 'Debug' }
     $left = $ids
     $t0 = Get-Date
+    $killPending = ($wl.Count -gt 0)
     while ($left.Count -and ((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec -and -not (Test-HMCancel $Job)) {
         Start-Sleep -Milliseconds 700
         $left = @(Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { if (Get-Process -Id $i -ErrorAction SilentlyContinue) { $i } } } @(, $ids) | Where-Object { $_ })
+        if ($killPending -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge 2) {
+            $killPending = $false
+            $todo = @($wl | Where-Object { $left -contains [int]$_.Id })
+            if ($todo.Count) {
+                foreach ($n in @($todo | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) { Write-HMLog $Job "      $n hat kein Fenster (Infobereich) - wird beendet" 'Info' }
+                try {
+                    $kr = @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, [int[]]@($todo | ForEach-Object { [int]$_.Id })) | Where-Object { $_ })
+                    foreach ($k in $kr) {
+                        if ("$($k.Result)" -eq 'Failed') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) liess sich nicht beenden: $($k.Msg)" 'Warning' }
+                        elseif ("$($k.Result)" -eq 'Skipped') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) zeigt jetzt ein Fenster - nicht beendet" 'Info' }
+                    }
+                } catch { Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Warning' }
+            }
+        }
     }
     if ($left.Count -and $Force) {
         try { Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue } } @(, $left) | Out-Null } catch { }
@@ -1550,7 +1604,8 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                 { $_ -in @('Close', 'CloseForce') } {
                     Write-HMLog $Job "   $pn wird geschlossen ..." 'Info'
                     # Outlook (RestoreClose) braucht laenger zum sauberen Beenden (PST/OST schliessen) als ein Browser
-                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }))
+                    # 'Close' (ohne Force): Programme ohne Fenster (Infobereich, z.B. PowerToys) werden nach dem hoeflichen Versuch beendet; Outlook (RestoreClose) nie
+                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($dec -eq 'Close' -and $Module.RestoreClose -ne $true))
                     if ($left.Count) {
                         $st.Skip = $true; $st.ProcAction = 'uebersprungen (liess sich nicht schliessen)'
                         $st.Warn += "$pn liess sich nicht schliessen - Modul uebersprungen"
