@@ -3620,6 +3620,7 @@ $script:Window.Add_Closing({
         Wait-HMJobEnd $script:CurrentJob 30
     }
     try { Stop-HMRemote 'HUMig beendet' } catch { }
+    try { Clear-HMViewCopies } catch { }   # Ansicht-Kopien von Berichten (%ProgramData%\HUMig\Ansicht) dieser Sitzung loeschen
     Save-HMWindowState
     try { $us = Get-HMUiScaleSetting; if ([double]$us -ne [double]$script:SettingsBase.UiScale) { Save-LocalSetting 'UiScale' $us } } catch { }
     Remove-HMNotification
