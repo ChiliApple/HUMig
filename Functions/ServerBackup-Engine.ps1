@@ -136,7 +136,7 @@ function Get-HMSbVmList {
         try { $cp = @(Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue).Count } catch { }
         $list += [pscustomobject]@{
             Name = "$($vm.Name)"; State = "$($vm.State)"; SizeBytes = $size; Checkpoints = $cp
-            Paths = $paths; VmPath = "$($vm.Path)"; ConfigPath = "$($vm.ConfigurationLocation)"; Id = "$($vm.Id)"
+            Paths = $paths; VmPath = "$($vm.Path)"; ConfigPath = "$($vm.ConfigurationLocation)"; SnapshotPath = "$($vm.SnapshotFileLocation)"; Id = "$($vm.Id)"
             OfflineHint = (Get-HMSbOfflineHintText $reasons["$($vm.Name)"])
             OfflineDetail = $(if ($reasons["$($vm.Name)"]) { (@($reasons["$($vm.Name)"].Messages) -join ' | ') } else { '' })
         }
@@ -766,6 +766,13 @@ function Get-HMSbPreflight($ProfileData, $VmInfos, [string[]]$Volumes, [string]$
         }
     } catch { $out.Add([pscustomobject]@{ Lvl = 'Info'; Kind = 'NotChecked'; Text = "Schattenkopien der Quelllaufwerke nicht pruefbar: $($_.Exception.Message)"; Fix = 'vssadmin list shadowstorage von Hand pruefen.' }) }
     if ($Timing) { $Timing['Schattenkopien'] = $swPf.Elapsed.TotalSeconds; $swPf.Restart() }
+    # VMs und Host-System im selben Lauf: Dateien gewaehlter VMs auf dem Laufwerk der Host-Sicherung (nur Warnung, keine Sperre)
+    if ($HostSystem -and @($VmInfos | Where-Object { $_ }).Count) {
+        try {
+            $ho = @(Get-HMSbHostSysOverlap $VmInfos)
+            if ($ho.Count) { $out.Add([pscustomobject]@{ Lvl = 'Warning'; Kind = 'HostVolume'; Text = (Format-HMSbHostSysOverlap $ho); Short = (Format-HMSbHostSysOverlap $ho -Short); Fix = 'Speicher der VM (Konfiguration, Pruefpunkte, Festplatten) im Hyper-V-Manager (Verschieben) oder mit Move-VMStorage auf ein anderes Laufwerk verlegen, danach neu sichern - oder VMs und Host-System in getrennten Laeufen auf getrennte Platten sichern.' }) }
+        } catch { $out.Add([pscustomobject]@{ Lvl = 'Info'; Kind = 'NotChecked'; Text = "VM-Dateien auf dem Laufwerk der Host-Sicherung nicht pruefbar: $($_.Exception.Message)"; Fix = 'Pfade der VMs im Hyper-V-Manager von Hand ansehen.' }) }
+    }
     return $out.ToArray()
 }
 
@@ -1740,6 +1747,35 @@ function Format-HMSbSysDriveVms($List, [string]$SysDrive = $env:SystemDrive) {
     }
     return ($t -join "`n")
 }
+# Gewaehlte VMs mit Dateien auf dem Systemlaufwerk, das auch die Host-Sicherung (-allCritical) sichert. Belegt aus zwei Fehllaeufen:
+# lag die Konfiguration einer VM auf C: und liefen VMs und Host-System in einem Profil auf dieselbe Platte, nahm wbadmin C: in die
+# VM-Sicherung auf; beim naechsten Lauf scheiterte die VM-Sicherung beim Ausraeumen der alten Host-Sicherung (0x80070091).
+# $VmInfos: Objekte aus Get-HMSbVmList (Name, Paths, VmPath, ConfigPath, Checkpoints, SnapshotPath). Pruefpunkt-Pfad nur bei vorhandenen Pruefpunkten.
+# Rueckgabe: Liste @{ Name; Kinds (Festplatte, Konfiguration, VM-Ordner, Pruefpunkte); Drive }
+function Get-HMSbHostSysOverlap($VmInfos, [string]$SysDrive = $env:SystemDrive) {
+    $sd = "$SysDrive".Trim().TrimEnd('\').ToUpper() + '\'
+    if ($sd -eq '\') { return @() }
+    $on = { param($p) "$p".Trim().ToUpper().StartsWith($sd) }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($v in @($VmInfos | Where-Object { $_ })) {
+        if (-not "$($v.Name)") { continue }
+        $kinds = @()
+        if (@(@($v.Paths) | Where-Object { & $on $_ }).Count) { $kinds += 'Festplatte' }
+        if (& $on $v.ConfigPath) { $kinds += 'Konfiguration' } elseif (& $on $v.VmPath) { $kinds += 'VM-Ordner' }
+        if ([int]"0$($v.Checkpoints)" -gt 0 -and $v.PSObject.Properties['SnapshotPath'] -and (& $on $v.SnapshotPath)) { $kinds += 'Pruefpunkte' }
+        if ($kinds.Count) { $out.Add([pscustomobject]@{ Name = "$($v.Name)"; Kinds = $kinds; Drive = $sd.TrimEnd('\') }) }
+    }
+    return $out.ToArray()
+}
+# Text dazu: VM-Name, Art der Datei, Laufwerk, Abhilfe. -Short: nur der erste Teil (fuer die Karte)
+function Format-HMSbHostSysOverlap($List, [switch]$Short) {
+    $l = @($List | Where-Object { $_ })
+    if (-not $l.Count) { return '' }
+    $sd = "$($l[0].Drive)"
+    $head = "VM-Dateien auf ${sd}, das auch die Host-Sicherung sichert: $(@($l | ForEach-Object { "$($_.Name) ($(@($_.Kinds) -join ', '))" }) -join '; ')."
+    if ($Short) { return $head }
+    return "$head Werden VMs und Host-System im selben Lauf auf dieselbe Platte gesichert, kann wbadmin ${sd} schon in die VM-Sicherung aufnehmen; beim naechsten Lauf scheitert die VM-Sicherung dann beim Ausraeumen der alten Host-Sicherung (Fehler 0x80070091, keine VM gesichert). Abhilfe: VM-Dateien auf ein anderes Laufwerk verschieben oder VMs und Host-System auf getrennte Platten sichern."
+}
 # Veto-Grund von CM_Request_Device_Eject lesbar machen (PNP_VETO_TYPE)
 function Format-HMSbVeto([string]$Result) {
     if ($Result -notmatch 'Veto (\d+)') { return $Result }
@@ -2616,7 +2652,7 @@ function Start-HMServerBackup {
         foreach ($pf in @(Get-HMSbPreflight $Ctx.ProfileData $info $vols $target $t0 $estMin @($Ctx.ConflictWords) -HostSystem:([bool]$Ctx.HostSystem))) {
             Write-HMSbLog "Vorab-Pruefung: $($pf.Text)" $(if ($pf.Lvl -eq 'Info') { 'Info' } else { 'Warning' })
             $hints += [pscustomobject]@{ Lvl = $pf.Lvl; Text = $pf.Text; Fix = $pf.Fix }
-            if ($pf.Lvl -ne 'Info') { $notes += "Hinweis: $(switch ($pf.Kind) { 'Block' { 'Sperrzeit' } 'Task' { 'andere Sicherung im Laufzeitraum' } 'Exposed' { 'fremde Schattenkopie eingebunden' } default { 'Vorab-Pruefung' } })" }
+            if ($pf.Lvl -ne 'Info') { $notes += "Hinweis: $(switch ($pf.Kind) { 'Block' { 'Sperrzeit' } 'Task' { 'andere Sicherung im Laufzeitraum' } 'Exposed' { 'fremde Schattenkopie eingebunden' } 'HostVolume' { $(if ($pf.Short) { $pf.Short } else { 'VM-Dateien auf dem Laufwerk der Host-Sicherung' }) } default { 'Vorab-Pruefung' } })" }
         }
     } catch { Write-HMSbLog "Vorab-Pruefung (Sperrzeit, andere Sicherungen): $($_.Exception.Message)" 'Warning' }
     $hostCfgOk = $false; $verId = ''; $volOk = $false; $hostSysOk = $false

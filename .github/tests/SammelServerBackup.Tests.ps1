@@ -224,3 +224,79 @@ Describe 'Server-Backup: Erinnerung "Platte wechseln" nicht fuer die aktuelle Pl
         $u | Should -Match '\$script:SbDrives'
     }
 }
+
+Describe 'Server-Backup: VM-Dateien auf dem Laufwerk der Host-Sicherung (Warnung, keine Sperre)' {
+    BeforeAll {
+        $script:Sys = "$env:SystemDrive"
+        if (-not $script:Sys) { $script:Sys = 'C:' }
+        $script:Oth = $(if ($script:Sys.ToUpper() -eq 'D:') { 'E:' } else { 'D:' })
+        function New-HVm([string]$Name, [string[]]$Paths, [string]$VmPath, [string]$Cfg, [int]$Cp = 0, [string]$Snap = '') {
+            [pscustomobject]@{ Name = $Name; Paths = $Paths; VmPath = $VmPath; ConfigPath = $Cfg; Checkpoints = $Cp; SnapshotPath = $Snap; OfflineHint = '' }
+        }
+    }
+    It 'erkennt Konfiguration auf dem Systemlaufwerk (der Fall aus den Fehllaeufen), auch ohne Festplatte dort' {
+        $v = New-HVm 'VM-A' @("$($script:Oth)\VMs\a.vhdx") "$($script:Oth)\VMs" "$($script:Sys)\ProgramData\Microsoft\Windows\Hyper-V"
+        $r = @(Get-HMSbHostSysOverlap @($v) $script:Sys)
+        $r.Count | Should -Be 1
+        $r[0].Name | Should -Be 'VM-A'
+        @($r[0].Kinds) | Should -Be @('Konfiguration')
+        $r[0].Drive | Should -Be $script:Sys.ToUpper()
+    }
+    It 'erkennt Festplatte, VM-Ordner und Pruefpunkte, Pruefpunkt-Pfad nur bei vorhandenen Pruefpunkten' {
+        $v = New-HVm 'VM-B' @("$($script:Sys)\VMs\b.vhdx") "$($script:Sys)\VMs" "$($script:Oth)\cfg" 2 "$($script:Sys)\Snap"
+        $r = @(Get-HMSbHostSysOverlap @($v) $script:Sys)
+        @($r[0].Kinds) | Should -Be @('Festplatte', 'VM-Ordner', 'Pruefpunkte')
+        $v0 = New-HVm 'VM-B' @() "$($script:Oth)\VMs" "$($script:Oth)\cfg" 0 "$($script:Sys)\Snap"
+        @(Get-HMSbHostSysOverlap @($v0) $script:Sys).Count | Should -Be 0
+    }
+    It 'keine Treffer, wenn alle Dateien auf anderen Laufwerken liegen' {
+        $v = New-HVm 'VM-C' @("$($script:Oth)\a.vhdx") "$($script:Oth)\VMs" "$($script:Oth)\VMs" 1 "$($script:Oth)\Snap"
+        @(Get-HMSbHostSysOverlap @($v) $script:Sys).Count | Should -Be 0
+        @(Get-HMSbHostSysOverlap @() $script:Sys).Count | Should -Be 0
+        @(Get-HMSbHostSysOverlap $null $script:Sys).Count | Should -Be 0
+    }
+    It 'Text nennt VM, Art der Datei, Laufwerk und Abhilfe; Kurzfassung ohne Abhilfe' {
+        $v = New-HVm 'VM-A' @() '' "$($script:Sys)\cfg"
+        $r = @(Get-HMSbHostSysOverlap @($v) $script:Sys)
+        $t = Format-HMSbHostSysOverlap $r
+        $t | Should -Match 'VM-A \(Konfiguration\)'
+        $t | Should -Match ([regex]::Escape($script:Sys.ToUpper()))
+        $t | Should -Match 'VM-Dateien auf ein anderes Laufwerk verschieben oder VMs und Host-System auf getrennte Platten sichern'
+        $s = Format-HMSbHostSysOverlap $r -Short
+        $s | Should -Match 'VM-A \(Konfiguration\)'
+        $s | Should -Not -Match 'Abhilfe'
+        Format-HMSbHostSysOverlap @() | Should -Be ''
+    }
+    It 'Vorab-Pruefung: Warnung nur mit VMs UND Host-System, keine Sperre (Lvl Warning), Text im Ergebnis' {
+        Mock Find-HMSbForeignBackups { @() }
+        Mock Get-HMSbShadowRisks { @() }
+        Mock Get-HMSbHostSysOverlap { @([pscustomobject]@{ Name = 'VM-A'; Kinds = @('Konfiguration'); Drive = 'C:' }) }
+        $v = New-HVm 'VM-A' @() '' ''
+        $pf = @(Get-HMSbPreflight $null @($v) @() 'X:' (Get-Date) 60 -HostSystem)
+        $h = @($pf | Where-Object { $_.Kind -eq 'HostVolume' })
+        $h.Count | Should -Be 1
+        $h[0].Lvl | Should -Be 'Warning'
+        $h[0].Text | Should -Match 'VM-A \(Konfiguration\)'
+        $h[0].Short | Should -Not -Match 'Abhilfe'
+        @(Get-HMSbPreflight $null @($v) @() 'X:' (Get-Date) 60 | Where-Object { $_.Kind -eq 'HostVolume' }).Count | Should -Be 0
+        @(Get-HMSbPreflight $null @() @() 'X:' (Get-Date) 60 -HostSystem | Where-Object { $_.Kind -eq 'HostVolume' }).Count | Should -Be 0
+    }
+    It 'Lauf und Zeitplan: Warnung kommt ins Protokoll (Vorab-Pruefung), in die Hinweise und als Notiz in die Karte; Pruefpunkt-Pfad wird gelesen' {
+        $script:EngSrc | Should -Match "'HostVolume' \{ \`$\(if \(\`$pf\.Short\)"
+        $script:EngSrc | Should -Match 'SnapshotPath = "\$\(\$vm\.SnapshotFileLocation\)"'
+        $m = New-HMSbNotifyMessage -Result ([pscustomobject]@{ Status = 'OK'; Notes = @('Hinweis: VM-Dateien auf C:, das auch die Host-Sicherung sichert: VM-A (Konfiguration).'); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = 'VM-A' }) -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1'
+        @($m.Lines | Where-Object { $_ -match '^Hinweis: VM-Dateien auf C:' }).Count | Should -Be 1
+        $m.Level | Should -Be 'OK'
+    }
+    It 'Get-HMSbVmList liefert den Pruefpunkt-Pfad der VM mit' {
+        # Ersatz-Befehle, falls das Hyper-V-Modul fehlt (Pester kann nur vorhandene Befehle mocken)
+        function Get-VM { param($ErrorAction) }; function Get-VMHardDiskDrive { param($VM, $ErrorAction) }; function Get-VMSnapshot { param($VM, $ErrorAction) }
+        Mock Get-HMSbOfflineReasons { @{} }
+        Mock Get-VM { @([pscustomobject]@{ Name = 'VM-A'; State = 'Running'; Path = 'X:\VMs'; ConfigurationLocation = 'X:\VMs'; SnapshotFileLocation = 'X:\Snap'; Id = [guid]::NewGuid() }) }
+        Mock Get-VMHardDiskDrive { @() }
+        Mock Get-VMSnapshot { @([pscustomobject]@{ Name = 's1' }) }
+        $l = @(Get-HMSbVmList)
+        $l[0].SnapshotPath | Should -Be 'X:\Snap'
+        $l[0].Checkpoints | Should -Be 1
+    }
+}
