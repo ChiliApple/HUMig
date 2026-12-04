@@ -733,18 +733,73 @@ function Get-HMViewAuthInfo {
     $script:HMViewAuthInfo = [pscustomobject]@{ DomainJoined = $dom; Authorities = $auth.ToArray() }
     return $script:HMViewAuthInfo
 }
+# Kennungen aus dem Anmelde-Token des Desktop-Benutzers $Sid: er selbst und seine Gruppen, auch nur noch "deny only" gefuehrte (lokale Gruppen,
+# Domaenengruppen, Jeder, Benutzer ...; lokal gelesen, ohne Netz). Quelle: Token eines explorer.exe dieser Sitzung, das diesem Benutzer
+# gehoert. Nicht ermittelbar (kein Explorer, Token nicht lesbar, Token gehoert jemand anderem): leeres Feld, dann gilt die vorsichtige
+# Regel ohne Token. -Reader (nur Tests): liefert die Kennungen zu einer Prozessnummer. Gemerkt je Sitzung und Benutzer.
+function Get-HMDesktopTokenSids([string]$Sid, [scriptblock]$Reader = $null) {
+    if (-not $Sid) { return @() }
+    if (-not $Reader -and $script:HMViewTokSids -and $script:HMViewTokSids.ContainsKey($Sid)) { return @($script:HMViewTokSids[$Sid]) }
+    $res = @()
+    try {
+        if (-not $Reader) {
+            if (-not ('HMViewPT' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HMViewPT {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint a, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static IntPtr Token(int pid) {
+        IntPtr p = OpenProcess(0x1000, false, pid);
+        if (p == IntPtr.Zero) return IntPtr.Zero;
+        try { IntPtr t; if (!OpenProcessToken(p, 8, out t)) return IntPtr.Zero; return t; } finally { CloseHandle(p); }
+    }
+    public static void Close(IntPtr h) { if (h != IntPtr.Zero) CloseHandle(h); }
+}
+'@ -ErrorAction Stop
+            }
+            $Reader = {
+                param($ProcId)
+                $h = [HMViewPT]::Token([int]$ProcId)
+                if ($h -eq [IntPtr]::Zero) { return @() }
+                try {
+                    $id = New-Object System.Security.Principal.WindowsIdentity($h)
+                    # auch Gruppen, die im Token nur noch "deny only" sind: ein selbst eingeschraenktes Token darf keine Gruppe verstecken
+                    try { return @($id.User.Value) + @($id.Groups | ForEach-Object { $_.Value }) + @($id.Claims | Where-Object { "$($_.Type)" -match '(?i)denyonly[a-z]*sid$' } | ForEach-Object { $_.Value }) } finally { $id.Dispose() }
+                } finally { [HMViewPT]::Close($h) }
+            }
+        }
+        $sess = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -OperationTimeoutSec 5 -ErrorAction Stop | Where-Object { $_.SessionId -eq $sess })) {
+            $l = @(& $Reader $p.ProcessId | Where-Object { $_ } | ForEach-Object { "$_" })
+            # das Token muss genau diesem Benutzer gehoeren (erste Kennung = Benutzer), sonst zaehlt es nicht
+            if (($l.Count -gt 1) -and ($l[0] -eq $Sid)) { $res = $l; break }
+        }
+    } catch { $res = @() }
+    if (-not $PSBoundParameters.ContainsKey('Reader')) {
+        if (-not $script:HMViewTokSids) { $script:HMViewTokSids = @{} }
+        $script:HMViewTokSids[$Sid] = $res
+    }
+    return @($res)
+}
 # Schutz der QUELLDATEI aus ihrem Security Descriptor (SDDL): '' = geschuetzt, sonst kurzer Grund. Rein (kein Zugriff auf Dateien).
 # Geschuetzt heisst: kein Allow-Eintrag mit Schreiben, Loeschen, Rechte aendern oder Besitz uebernehmen (auch GENERIC_WRITE/ALL) fuer
 # eine SID, die auf DIESEM PC (oder in dessen Domaene) etwas bewirken kann. Erlaubt sind SYSTEM, Administratoren, TrustedInstaller und das
 # eigene Konto (-OwnSid). Jeder, Authentifizierte Benutzer, Benutzer, INTERAKTIV, der Desktop-Benutzer (-DesktopSid) und jede andere SID
-# zaehlen als Risiko. EINZIGE Ausnahme: eine S-1-5-21-Kennung einer FREMDEN Autoritaet (Konto des PCs, auf dem das Backup entstand), nur wenn
+# zaehlen als Risiko. Ausnahme OHNE -UserSids: eine S-1-5-21-Kennung einer FREMDEN Autoritaet (Konto des PCs, auf dem das Backup entstand), nur wenn
 # dieser PC kein Domaenen-Mitglied ist und die Autoritaet (-Authorities) weder lokal noch die des eigenen Kontos ist. Keine DACL oder nicht
 # lesbar: Risiko. Der Besitzer ist keine Bedingung, ausser er ist der Desktop-Benutzer selbst (er koennte die Rechte aendern).
-function Get-HMSdRisk([string]$Sddl, [string]$DesktopSid = '', [string]$OwnSid = '', [string[]]$Authorities = @(), [bool]$DomainJoined = $true) {
+# -UserSids (Kennungen aus dem Anmelde-Token des Desktop-Benutzers: er selbst und seine Gruppen, Get-HMDesktopTokenSids): sind sie bekannt,
+# entscheidet bei S-1-5-21-Kennungen NUR, ob der Eintrag dem Desktop-Benutzer oder einer seiner Gruppen gehoert - gleich auf PCs mit und
+# ohne Domaene (ein Konto oder eine Gruppe, zu der er nicht gehoert, gibt IHM kein Schreibrecht). Ohne -UserSids gilt die Regel oben.
+function Get-HMSdRisk([string]$Sddl, [string]$DesktopSid = '', [string]$OwnSid = '', [string[]]$Authorities = @(), [bool]$DomainJoined = $true, [string[]]$UserSids = @()) {
     try {
         $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
         $owner = $(if ($sd.Owner) { "$($sd.Owner.Value)" } else { '' })
         if ($DesktopSid -and ($owner -eq $DesktopSid)) { return "Besitzer ist der Desktop-Benutzer ($owner)" }
+        if (($owner -match '^S-1-5-21-') -and (@($UserSids) -contains $owner)) { return "Besitzer ist eine Gruppe des Desktop-Benutzers ($owner)" }
         $dacl = $sd.DiscretionaryAcl
         if ($null -eq $dacl) { return 'keine DACL (jeder darf schreiben)' }
         # Der Parser ueberliest Unlesbares still: stimmt die Zahl der Eintraege nicht mit den Klammern im Text, gilt der Text als nicht lesbar
@@ -762,6 +817,10 @@ function Get-HMSdRisk([string]$Sddl, [string]$DesktopSid = '', [string]$OwnSid =
             if ($DesktopSid -and ($s -eq $DesktopSid)) { return "darf von $s (Desktop-Benutzer) geaendert werden" }
             if ($ok -contains $s) { continue }
             if ($s -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') {
+                if (@($UserSids | Where-Object { $_ }).Count -gt 0) {
+                    if (@($UserSids) -contains $s) { return "darf von $s (Gruppe des Desktop-Benutzers) geaendert werden" }
+                    continue
+                }
                 if ((-not $DomainJoined) -and (@($Authorities).Count -gt 0) -and (@($Authorities) -notcontains $Matches[1])) { continue }
             }
             return "darf von $s geaendert werden"
@@ -795,8 +854,9 @@ function Test-HMViewSource([string]$Path, [scriptblock]$OwnerCheck = $null, [lon
             }
             $sddl = $(if ($SdProvider) { [string](& $SdProvider $Path) } else { Get-HMStreamSddl $Stream })
             $ai = Get-HMViewAuthInfo
-            $why = Get-HMSdRisk $sddl $Sid ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $ai.Authorities $ai.DomainJoined
-            if ($why) { return (Set-HMViewWhy "Quelle: $why") }
+            $tok = @(Get-HMDesktopTokenSids $Sid)
+            $why = Get-HMSdRisk $sddl $Sid ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $ai.Authorities $ai.DomainJoined $tok
+            if ($why) { return (Set-HMViewWhy ("Quelle: $why" + $(if ($tok.Count -eq 0) { ', Gruppen des Desktop-Benutzers nicht lesbar (vorsichtige Regel)' } else { '' }))) }
             return $true
         }
         if (-not $OwnerCheck) { $OwnerCheck = { param($p) Test-HMTrustedOwner $p } }

@@ -23,7 +23,7 @@ BeforeAll {
     $script:MainAst = Get-SoAst 'HUMig.ps1'
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
-    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'Read-HMViewBytes', 'Copy-HMViewLinks', 'Get-HMViewLinkNote', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMDesktopTokenSids', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'Read-HMViewBytes', 'Copy-HMViewLinks', 'Get-HMViewLinkNote', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
     . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
@@ -629,6 +629,46 @@ Describe 'Ansichtskopie: Quelle nach Schutz der Datei pruefen (Get-HMSdRisk) und
             Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;0x1200a9;;;$sid")) | Should -Be '' -Because "lesen $sid"
         }
     }
+    It 'Mit den Kennungen aus dem Token des Desktop-Benutzers zaehlt nur, was ihm oder seiner Gruppe gehoert - auch auf einem Domaenen-PC' {
+        $dom = 'S-1-5-21-4000000001-4000000002-4000000003'      # Domaene
+        $tok = @($script:Desk, "$dom-513", "$dom-2001", 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+        function Get-SoTokRisk([string]$Sddl) { Get-HMSdRisk $Sddl $script:Desk $script:Own @() $true $tok }
+        # Backup von einem anderen PC, Konten des Quell-PCs mit Vollzugriff: auf dem Domaenen-PC jetzt geschuetzt
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;FA;;;$($script:Fremd)", "A;;0x1301bf;;;$($script:FremdB)")) | Should -Be ''
+        # Domaenenkonto und Domaenengruppe, zu denen der Benutzer NICHT gehoert, und ein anderes lokales Konto: geschuetzt
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;FA;;;$dom-1500", "A;;FA;;;$dom-2002", "A;;FA;;;$($script:LocAuth)-1010")) | Should -Be ''
+        # Gruppe aus seinem Token (Domaenen-Benutzer, eigene Gruppe): Risiko
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;0x1301bf;;;$dom-513")) | Should -Match "darf von $dom-513 \(Gruppe des Desktop-Benutzers\) geaendert werden"
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;0x2;;;$dom-2001")) | Should -Match 'Gruppe des Desktop-Benutzers'
+        # er selbst, Jeder, Benutzer, Authentifizierte Benutzer und unbekannte andere Kennungen bleiben Risiko; nur Lesen bleibt erlaubt
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;FA;;;$($script:Desk)")) | Should -Match 'Desktop-Benutzer'
+        foreach ($sid in 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-4', 'S-1-12-1-1-2-3-4', 'S-1-15-2-1') {
+            Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;0x1301bf;;;$sid")) | Should -Match 'geaendert werden' -Because $sid
+        }
+        Get-SoTokRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;0x1200a9;;;$dom-513")) | Should -Be ''
+        Get-SoTokRisk (New-SoSddl $script:Desk @('A;;FA;;;SY')) | Should -Match 'Besitzer ist der Desktop-Benutzer'
+        Get-SoTokRisk (New-SoSddl "$dom-2001" @('A;;FA;;;SY')) | Should -Match 'Besitzer ist eine Gruppe des Desktop-Benutzers'
+        Get-SoTokRisk (New-SoSddl "$dom-2002" @('A;;FA;;;SY')) | Should -Be ''
+        # ohne Token (leer oder nur leere Eintraege): alte vorsichtige Regel
+        Get-HMSdRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;FA;;;$($script:Fremd)")) $script:Desk $script:Own @() $true @() | Should -Match 'geaendert werden'
+        Get-HMSdRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;FA;;;$($script:Fremd)")) $script:Desk $script:Own @() $true @('') | Should -Match 'geaendert werden'
+    }
+    It 'Kennungen des Desktop-Benutzers kommen aus dem Token eines Explorers dieser Sitzung, das ihm gehoert; sonst leer' {
+        $sess = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        Mock Get-CimInstance { @([pscustomobject]@{ ProcessId = 11; SessionId = $sess + 1 }, [pscustomobject]@{ ProcessId = 22; SessionId = $sess }, [pscustomobject]@{ ProcessId = 33; SessionId = $sess }) }
+        $rd = { param($ProcId) switch ([int]$ProcId) { 11 { @('S-1-5-21-9-9-9-1002', 'S-1-1-0') } 22 { @('S-1-5-21-9-9-9-1001', 'S-1-1-0') } 33 { @('S-1-5-21-9-9-9-1002', 'S-1-5-21-8-8-8-513', 'S-1-1-0') } } }
+        (@(Get-HMDesktopTokenSids 'S-1-5-21-9-9-9-1002' $rd) -join '|') | Should -Be 'S-1-5-21-9-9-9-1002|S-1-5-21-8-8-8-513|S-1-1-0'
+        @(Get-HMDesktopTokenSids 'S-1-5-21-9-9-9-1003' $rd).Count | Should -Be 0 -Because 'kein Explorer dieses Benutzers'
+        @(Get-HMDesktopTokenSids 'S-1-5-21-9-9-9-1002' { param($ProcId) throw 'kein Zugriff' }).Count | Should -Be 0
+        @(Get-HMDesktopTokenSids 'S-1-5-21-9-9-9-1002' { param($ProcId) @('S-1-5-21-9-9-9-1002') }).Count | Should -Be 0 -Because 'Token ohne Gruppen gilt als nicht gelesen'
+        @(Get-HMDesktopTokenSids '' $rd).Count | Should -Be 0
+        ([bool]($script:HMViewTokSids -and $script:HMViewTokSids.ContainsKey('S-1-5-21-9-9-9-1002'))) | Should -BeFalse -Because 'Aufrufe mit -Reader (Tests) merken nichts'
+        # Gruppen, die im Token nur noch "deny only" sind, muessen mitgelesen werden (sonst liesse sich eine Gruppe verstecken)
+        (Get-SoFnText $script:CommonAst @('Get-HMDesktopTokenSids')) | Should -Match 'denyonly'
+        (Get-SoFnText $script:CommonAst @('Test-HMViewSource')) | Should -Match 'Get-HMDesktopTokenSids \$Sid'
+        Mock Get-CimInstance { throw 'WMI haengt' }
+        @(Get-HMDesktopTokenSids 'S-1-5-21-9-9-9-1002' $rd).Count | Should -Be 0
+    }
     It 'Objekt-Eintrag (OA) mit Schreibrecht zaehlt wie ein normaler Eintrag: Risiko fuer Jeder, kein Risiko fuer SYSTEM oder nur Lesen' {
         $g = '00000000-0000-0000-0000-00000000abcd'
         Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "OA;;FA;;$g;WD")) | Should -Match 'darf von S-1-1-0 geaendert werden'
@@ -640,6 +680,7 @@ Describe 'Ansichtskopie: Quelle nach Schutz der Datei pruefen (Get-HMSdRisk) und
         $t = Get-SoFnText $script:CommonAst @('Get-HMViewAuthInfo')
         ([regex]::Matches($t, 'Get-CimInstance')).Count | Should -Be 2
         ([regex]::Matches($t, 'Get-CimInstance[^\r\n|)]*-OperationTimeoutSec \d+')).Count | Should -Be 2
+        (Get-SoFnText $script:CommonAst @('Get-HMDesktopTokenSids')) | Should -Match 'Get-CimInstance[^\r\n|)]*-OperationTimeoutSec \d+'
     }
     It 'Jedes der Schreibrechte einzeln zaehlt: Schreiben, Anhaengen, Loeschen, Rechte aendern, Besitz, GENERIC_WRITE, GENERIC_ALL' {
         foreach ($m in '0x2', '0x4', '0x10', '0x40', '0x100', '0x10000', '0x40000', '0x80000', '0x40000000', '0x10000000') {
