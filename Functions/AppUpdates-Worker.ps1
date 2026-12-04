@@ -54,7 +54,35 @@ function Get-WWingetExe {
     if ($g) { return $g.Source }
     return ''
 }
-$res = [ordered]@{ Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name; Items = @(); Results = @(); Errors = @(); Sources = @(); Notes = @() }
+# Reaktion je winget-Rueckgabecode (Hex). Action: Wait = auf das Ende der anderen Installation warten und wiederholen.
+# Weitere Codes (z.B. 0x8A150010, 0x8A15005C) kommen hier ohne Umbau dazu (Action zum Beispiel Scope oder GiveUp, dann in Invoke-WRetry auswerten).
+$WBusyAttempts = 3                # Versuche insgesamt
+$WBusyDelays = @(30, 60, 120)     # Pause in Sekunden vor Versuch 2, 3, ... (Tests: ueber request.json RetryDelays auf 0 setzbar)
+$WRetryTable = @{
+    '0x8A150102' = @{ Action = 'Wait'; Why = 'andere Installation laeuft' }   # APPINSTALLER_CLI_ERROR_INSTALL_INSTALL_IN_PROGRESS
+}
+function ConvertTo-WHex($Code) { try { return ('0x{0:X8}' -f [uint32]([int64]$Code -band 4294967295)) } catch { return '' } }
+function Get-WRetryRule($Code) { $h = ConvertTo-WHex $Code; if ($h -and $WRetryTable.ContainsKey($h)) { return $WRetryTable[$h] }; return $null }
+# Fuehrt $Run (liefert Objekt mit Code) aus und wiederholt es nach der Tabelle. Die Pause prueft jede Sekunde $Cancelled (Abbruch wirkt sofort).
+# Rueckgabe: Result (letzter Lauf), Attempts, Cancelled
+function Invoke-WRetry {
+    param([scriptblock]$Run, [int[]]$Delays, [int]$Attempts, [scriptblock]$Cancelled, [scriptblock]$OnWait, [scriptblock]$Sleep)
+    $n = 0
+    while ($true) {
+        $n++
+        $r = & $Run
+        $rule = Get-WRetryRule $r.Code
+        if (-not $rule -or "$($rule.Action)" -ne 'Wait' -or $n -ge $Attempts) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $false } }
+        $d = if (@($Delays).Count -ge $n) { [int]$Delays[$n - 1] } elseif (@($Delays).Count) { [int]$Delays[-1] } else { 0 }
+        if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+        & $OnWait ($n + 1) $Attempts $d
+        for ($s = 0; $s -lt $d; $s++) {
+            if (& $Cancelled) { return [pscustomobject]@{ Result = $r; Attempts = $n; Cancelled = $true } }
+            & $Sleep 1
+        }
+    }
+}
+$res = [ordered]@{ Account =[Security.Principal.WindowsIdentity]::GetCurrent().Name; Items = @(); Results = @(); Errors = @(); Sources = @(); Notes = @() }
 try {
     $req = Get-Content -LiteralPath (Join-Path $Dir 'request.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not [bool]$req.Cli) {
@@ -107,14 +135,22 @@ try {
                 $a = if ("$($req.Mode)" -eq 'Install') { @('install', '--id', "$($it.Id)", '--exact', '--source', "$($it.Source)", '--scope', 'machine') } else { @('upgrade', '--id', "$($it.Id)", '--exact', '--source', "$($it.Source)") }
                 $a += @('--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
                 if ([bool]$it.Unknown) { $a += '--include-unknown' }
-                $out = @(& $wg @a 2>&1 | ForEach-Object { "$_" })
-                $code = [int]$LASTEXITCODE
+                # Installation und Update gleich: Reaktion je Rueckgabecode laut $WRetryTable (derzeit: andere Installation laeuft -> warten und wiederholen)
+                $run = { $o = @(& $wg @a 2>&1 | ForEach-Object { "$_" }); [pscustomobject]@{ Code = [int]$LASTEXITCODE; Out = $o } }
+                $delays = $WBusyDelays
+                if ($req.PSObject.Properties['RetryDelays'] -and $null -ne $req.RetryDelays) { $delays = @(@($req.RetryDelays) | ForEach-Object { [int]$_ }) }
+                $rt = Invoke-WRetry -Run $run -Delays $delays -Attempts $WBusyAttempts -Cancelled { Test-Path -LiteralPath (Join-Path $Dir 'cancel') } `
+                    -OnWait { param($k, $m, $d) Write-WLog "RETRY|$($it.Id)|$k|$m|$d" } -Sleep { param($s) Start-Sleep -Seconds $s }
+                $out = @($rt.Result.Out)
+                $code = [int]$rt.Result.Code
+                if ($rt.Cancelled) { $stopRun = $true }
                 $r.Code = $code
                 $last = @($out | Where-Object { "$_".Trim() -and "$_" -notmatch '^[\s\-\\|/]+$' -and "$_" -notmatch '[\u2580-\u259F]' } | Select-Object -Last 2) -join ' / '
                 $r.Status = 'Cli'; $r.Text = $last
             } catch { $r.Status = 'Exception'; $r.Text = "$($_.Exception.Message)" }
             $res.Results += [pscustomobject]$r
             Write-WLog "DONE|$($it.Id)|$($r.Status)|$($r.Code)|$($r.InstallerErrorCode)|$($r.ExtendedErrorCode)|$($r.Reboot)"
+            if ($stopRun) { Write-WLog 'CANCEL'; break }
         }
     } else {
         foreach ($it in @($req.Items | Where-Object { $_ })) {

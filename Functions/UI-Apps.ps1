@@ -72,20 +72,20 @@ function Get-HMAppModuleIds($App) {
 }
 
 # Software-Liste am Ziel (asynchron). OnDone: param($software, $state) - $software = $null bei Fehler
-function Get-HMSoftwareAsync([string]$Computer, [string]$Sid, [scriptblock]$OnDone, $State = $null) {
+function Get-HMSoftwareAsync([string]$Computer, [string]$Sid, [scriptblock]$OnDone, $State = $null, [switch]$IncludeAppx) {
     Invoke-AsyncCommand -ScriptBlock {
-        param($h, $cred, $text, $sid)
+        param($h, $cred, $text, $sid, $withAppx)
         $sb = [scriptblock]::Create($text)
         $isLocal = ($h -eq '.' -or $h -ieq 'localhost' -or $h -ieq $env:COMPUTERNAME -or $h -ilike "$($env:COMPUTERNAME).*")
         try {
-            $r = if ($isLocal) { & $sb $sid } else {
-                $p = @{ ComputerName = $h; ScriptBlock = $sb; ArgumentList = @($sid); ErrorAction = 'Stop' }
+            $r = if ($isLocal) { & $sb $sid $withAppx } else {
+                $p = @{ ComputerName = $h; ScriptBlock = $sb; ArgumentList = @($sid, $withAppx); ErrorAction = 'Stop' }
                 if ($cred) { $p.Credential = $cred }
                 Invoke-Command @p
             }
             @($r | ForEach-Object { "SW:$($_.Name)|$($_.Version)|$($_.Publisher)|$($_.Scope)" -replace "[\r\n]", ' ' })
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($Computer, $script:RemoteCred, $script:HMSoftwareScript.ToString(), $Sid) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
+    } -ArgumentList @($Computer, $script:RemoteCred, $script:HMSoftwareScript.ToString(), $Sid, [bool]$IncludeAppx) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
         param($r, $st)
         $lines = @($r)
         if ($lines.Count -eq 1 -and "$($lines[0])" -match '^FEHLER: ') { & $st.On $null $st; return }
@@ -108,13 +108,13 @@ function Start-HMAppDetect([switch]$Show) {
     if (-not $script:AppCatalog.Count) { if ($Show) { Out-Console 'Programm-Katalog leer (Config\apps.default.json fehlt?)' 'Warning' }; return }
     $script:AppDetectShow = [bool]$Show
     if ($Show) { Out-Console "Programme erkennen - $comp ..." 'Info' }
-    Get-HMSoftwareAsync -Computer $comp -Sid $sid -State @{ Key = "$comp|$sid" } -OnDone {
+    Get-HMSoftwareAsync -Computer $comp -Sid $sid -IncludeAppx -State @{ Key = "$comp|$sid" } -OnDone {
         param($sw, $st)
         if ($null -eq $sw) { if ($script:AppDetectShow) { Out-Console "Programm-Erkennung: $($st.Computer) nicht erreichbar" 'Warning' }; return }
         if ((Get-TargetComputer) -ne $st.Computer) { return }   # inzwischen anderer PC gewaehlt
         $found = @(Find-HMCatalogApps $sw $script:AppCatalog)
         $script:DetectedApps = $found
-        $script:DetectedSoftware = $sw
+        $script:DetectedSoftware = @($sw | Where-Object { "$($_.Scope)" -ne 'Appx' })   # Editor/Assistent zeigen nur klassische Programme
         $script:DetectedFor = $st.State.Key
         $ids = @(); foreach ($f in $found) { $a = @($script:AppCatalog | Where-Object { $_.Id -eq $f.Id })[0]; if ($a) { $ids += Get-HMAppModuleIds $a } }
         $ids = @($ids | Select-Object -Unique)
@@ -383,8 +383,25 @@ function Get-HMRestoreAppGap {
         if ($inst -contains "$($m.AppId)") { continue }
         $a = @($Catalog | Where-Object { "$($_.Id)" -eq "$($m.AppId)" })[0]
         if (-not $a -or -not "$($a.Detect)") { continue }   # ohne Erkennung nicht pruefbar -> nicht auslassen
-        [pscustomobject]@{ Id = "$($m.Id)"; Name = "$($a.Name)" }
+        [pscustomobject]@{ Id = "$($m.Id)"; Name = "$($a.Name)"; AppId = "$($m.AppId)" }
     })
+}
+# Warum fehlt ein Programm aus Get-HMRestoreAppGap? Failed = Installation wurde versucht (Paket-Schluessel in $Attempted: 'winget:<Id>' bzw. Paket-Id)
+# und das Programm fehlt trotzdem; NoPackage = Katalog hat weder WinGet-ID noch ein Paket der Softwareverteilung (wird gar nicht angeboten);
+# Other = Paket gaebe es, wurde aber nicht installiert (z. B. "Nein" gewaehlt). Rueckgabe: Listen von Namen.
+function Get-HMRestoreGapReasons {
+    param([object[]]$Gap = @(), [object[]]$Catalog = @(), [object[]]$Packages = @(), [string[]]$Attempted = @())
+    $r = @{ Failed = @(); NoPackage = @(); Other = @() }
+    foreach ($g in @($Gap | Where-Object { $_ })) {
+        $a = @($Catalog | Where-Object { "$($_.Id)" -eq "$($g.AppId)" })[0]
+        if (-not $a) { $r.Other += "$($g.Name)"; continue }
+        $wg = "$($a.WingetId)".Trim()
+        $pkg = Find-HMAppPackage $a $Packages
+        if (($wg -and @($Attempted) -contains "winget:$wg") -or ($pkg -and @($Attempted) -contains "$($pkg.Id)")) { $r.Failed += "$($g.Name)" }
+        elseif (-not $wg -and -not $pkg) { $r.NoPackage += "$($g.Name)" }
+        else { $r.Other += "$($g.Name)" }
+    }
+    return $r
 }
 
 function Start-HMAppReinstall {
@@ -481,6 +498,7 @@ function Complete-HMInstallQueue([bool]$Cancelled) {
 # Programm-Module ohne installiertes Programm auslassen (2. Lauf nach der Installation nur mit diesen Modulen).
 # ----------------------------------------------------------------------------
 $script:RestoreAfterInstall = $null
+$script:RestoreInstallAttempted = @()
 function Start-HMRestorePrep([hashtable]$Ctx) {
     $b = $Ctx.Backup
     $offer = (-not $Ctx.UserMode) -and ($script:Settings.Restore.OfferApps -ne $false)
@@ -488,7 +506,7 @@ function Start-HMRestorePrep([hashtable]$Ctx) {
     $hasAppMods = @($Ctx.Modules | Where-Object { $_.Catalog -and "$($_.AppId)" }).Count -gt 0
     if (-not $src.Count -and -not $hasAppMods) { Invoke-HMProcCheck -Ctx $Ctx -Kind 'Restore'; return }
     Out-Console "Programme am Ziel pruefen ($($Ctx.Computer)) ..." 'Info'
-    Get-HMSoftwareAsync -Computer $Ctx.Computer -Sid "$($Ctx.UserSid)" -State @{ Ctx = $Ctx; Src = $src } -OnDone {
+    Get-HMSoftwareAsync -Computer $Ctx.Computer -Sid "$($Ctx.UserSid)" -IncludeAppx -State @{ Ctx = $Ctx; Src = $src } -OnDone {
         param($sw, $st)
         $c = $st.State.Ctx
         if ($null -eq $sw) { Out-Console "Programme am Ziel nicht lesbar (WinRM?) - Restore ohne Programm-Pruefung." 'Warning'; Invoke-HMProcCheck -Ctx $c -Kind 'Restore'; return }
@@ -522,6 +540,7 @@ function Start-HMRestorePrep([hashtable]$Ctx) {
                     Start-HMRestoreAfterApps $rc
                 }
                 $ok = Start-HMReinstallQueue $script:Window $c.Computer (@($plan.Packages.Keys) + @($plan.Winget.Keys)) -NoConfirm
+                if ($ok) { $script:RestoreInstallAttempted = @(@($plan.Packages.Keys) + @($plan.Winget.Keys)) }   # fuer die Meldung "konnte nicht installiert werden"
                 if (-not $ok) { $script:SwQueueDone = $null; $script:RestoreAfterInstall = $null; Out-Console 'Installation nicht gestartet - Restore abgebrochen.' 'Warning' }
                 # Ist die Warteschlange schon beim Start gescheitert, ist die Folgeaktion bereits verbraucht (Complete-HMInstallQueue)
                 # und meldet gleich "Restore wird NICHT gestartet" - dann diese Zeile nicht ausgeben
@@ -544,7 +563,7 @@ function Get-HMRestoreModuleApps([object[]]$Modules) {
 }
 # Nach der Installation: Software neu lesen, dann wie ohne Installation weiter
 function Start-HMRestoreAfterApps([hashtable]$Ctx) {
-    Get-HMSoftwareAsync -Computer $Ctx.Computer -Sid "$($Ctx.UserSid)" -State @{ Ctx = $Ctx } -OnDone {
+    Get-HMSoftwareAsync -Computer $Ctx.Computer -Sid "$($Ctx.UserSid)" -IncludeAppx -State @{ Ctx = $Ctx } -OnDone {
         param($sw, $st)
         if ($null -eq $sw) { Out-Console 'Programme am Ziel nicht lesbar - Restore ohne Programm-Pruefung.' 'Warning'; Invoke-HMProcCheck -Ctx $st.State.Ctx -Kind 'Restore'; return }
         Resume-HMRestoreWithApps $st.State.Ctx $sw
@@ -558,7 +577,12 @@ function Resume-HMRestoreWithApps([hashtable]$Ctx, $Software) {
         $ids = @($gap | ForEach-Object { $_.Id })
         $Ctx.Modules = @($Ctx.Modules | Where-Object { $ids -notcontains $_.Id })
         $Ctx.SkippedApps = $gap
-        Out-Console "Programm nicht installiert - Einstellungen werden diesmal NICHT zurueckgespielt: $(@($gap | ForEach-Object { $_.Name }) -join ', ')" 'Warning'
+        $pk = @(); try { $pk = @(Get-SwPackages) } catch { }
+        $why = Get-HMRestoreGapReasons -Gap $gap -Catalog $script:AppCatalog -Packages $pk -Attempted @($script:RestoreInstallAttempted)
+        $script:RestoreInstallAttempted = @()
+        if ($why.Failed.Count) { Out-Console "Programm konnte nicht installiert werden (Fehler) - Einstellungen werden diesmal NICHT zurueckgespielt: $($why.Failed -join ', ')" 'Warning' }
+        if ($why.NoPackage.Count) { Out-Console "Kein Paket im Katalog - bitte von Hand installieren (Einstellungen werden diesmal NICHT zurueckgespielt): $($why.NoPackage -join ', ')" 'Warning' }
+        if ($why.Other.Count) { Out-Console "Programm nicht installiert - Einstellungen werden diesmal NICHT zurueckgespielt: $($why.Other -join ', ')" 'Warning' }
         if (-not @($Ctx.Modules).Count) {
             Out-Console 'Nichts zurueckzuspielen: alle gewaehlten Programm-Module gehoeren zu Programmen, die am Ziel fehlen. Erst installieren, dann erneut Restore starten.' 'Warning'
             return

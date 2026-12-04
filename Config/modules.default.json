@@ -51,7 +51,7 @@
       "Hint": "Hintergrundbild, Farben, Fenster-Metriken, Taskleisten-Pins. Taskleisten-Pins unter Windows 11 nur eingeschraenkt (Windows ueberschreibt sie teilweise).",
       "Items": [
         { "Type": "Folder", "Name": "THEMES", "Path": "{APPDATA}\\Microsoft\\Windows\\Themes", "Legacy": "WALLPAPER" },
-        { "Type": "Folder", "Name": "TASKBAR_PINS", "Path": "{APPDATA}\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar", "Legacy": "TASKBAR\\TaskBar" },
+        { "Type": "Folder", "Name": "TASKBAR_PINS", "Path": "{APPDATA}\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar", "Legacy": "TASKBAR\\TaskBar", "IgnoreKeepNewer": true },
         { "Type": "Reg", "Name": "Taskband", "Key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", "Legacy": "REGBACKUP\\Taskbar.reg" },
         { "Type": "Reg", "Name": "StreamsDesktop", "Key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Streams\\Desktop", "Legacy": "REGBACKUP\\Symbolbar.reg" },
         { "Type": "Reg", "Name": "Colors", "Key": "HKCU\\Control Panel\\Colors", "Legacy": "REGBACKUP\\Colors1.reg" },
@@ -68,13 +68,13 @@
     { "Id": "StartMenu", "Name": "Startmenue-Pins (best effort)", "Group": "Windows", "Default": true, "Scope": "User", "Remote": true,
       "Hint": "Windows 11: angeheftete Startmenue-Eintraege (start2.bin). Funktioniert nur zwischen gleichen Windows-11-Versionen zuverlaessig; Microsoft unterstuetzt das offiziell nicht.",
       "Items": [
-        { "Type": "Files", "Name": "STARTMENU_W11", "Path": "{LOCALAPPDATA}\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\LocalState", "Filter": [ "start*.bin" ] },
+        { "Type": "Files", "Name": "STARTMENU_W11", "Path": "{LOCALAPPDATA}\\Packages\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\LocalState", "Filter": [ "start*.bin" ], "IgnoreKeepNewer": true },
         { "Type": "Folder", "Name": "STARTMENU_USER", "Path": "{APPDATA}\\Microsoft\\Windows\\Start Menu\\Programs", "XD": [ "Startup" ] }
       ] },
     { "Id": "QuickAccess", "Name": "Schnellzugriff + Kurznotizen", "Group": "Windows", "Default": true, "Scope": "User", "Remote": true,
       "Hint": "Angeheftete Ordner im Explorer (Schnellzugriff) und Sticky Notes.",
       "Items": [
-        { "Type": "Folder", "Name": "QUICKACCESS", "Path": "{APPDATA}\\Microsoft\\Windows\\Recent\\AutomaticDestinations", "Legacy": "SCHNELLZUGRIFF" },
+        { "Type": "Folder", "Name": "QUICKACCESS", "Path": "{APPDATA}\\Microsoft\\Windows\\Recent\\AutomaticDestinations", "Legacy": "SCHNELLZUGRIFF", "IgnoreKeepNewer": true },
         { "Type": "Folder", "Name": "STICKYNOTES", "Path": "{LOCALAPPDATA}\\Packages\\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe", "XD": [ "AC", "TempState" ], "Legacy": "STICKYNOTES" }
       ] },
     { "Id": "Fonts", "Name": "Schriftarten", "Group": "Windows", "Default": false, "Scope": "Machine", "Remote": true,

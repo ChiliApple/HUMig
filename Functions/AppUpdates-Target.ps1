@@ -448,6 +448,8 @@ function Invoke-TTask([string]$Who, $Request, [bool]$UsePwsh, [int]$TimeoutSec, 
                     $pp = "$($lines[$i])".Split('|')
                     if ($pp[0] -eq 'START') { $curId = $pp[1]; $curT = Get-Date }
                     elseif ($pp[0] -eq 'DONE') { $curId = ''; $script:TDone += , $pp }
+                    # Wiederholung (z.B. andere Installation laeuft): sichtbare Zeile, Zaehler Versuch k von m
+                    elseif ($pp[0] -eq 'RETRY' -and $pp.Count -ge 4) { Out-L "$($pp[1]): wartet auf andere Installation (Versuch $($pp[2]) von $($pp[3]))" }
                 }
                 # nur weiterzaehlen: ist die Datei gerade gesperrt (Lesen liefert nichts/weniger), nicht von vorne anfangen
                 if ($lines.Count -gt $seen) { $seen = $lines.Count }
