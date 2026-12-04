@@ -181,3 +181,46 @@ Describe 'Server-Backup: Datenmenge und Tempo bei Fehllauf (geplante Menge)' {
         $script:EngSrc | Should -Match 'if \(\$rate -gt 0 -and \$status -ne ''Error''\)'
     }
 }
+
+Describe 'Server-Backup: Erinnerung "Platte wechseln" nicht fuer die aktuelle Platte' {
+    BeforeAll {
+        $script:PrfP = [pscustomobject]@{ Name = 'PROF-A'; DiskPrefix = 'DISK-A'; Disks = 3; ArchiveDisks = 0; WarnDays = 14 }
+        function New-HEnt([string]$Disk, [string]$St, [int]$DaysAgo) { [pscustomobject]@{ Date = (Get-Date).AddDays(-$DaysAgo).ToString('yyyy-MM-dd HH:mm'); Profile = 'PROF-A'; Disk = $Disk; Status = $St } }
+        $script:HistA = @((New-HEnt 'DISK-A-1' 'OK' 20), (New-HEnt 'DISK-A-3' 'OK' 25), (New-HEnt 'DISK-A-2' 'OK' 4), (New-HEnt 'DISK-A-1' 'Error' 0))
+    }
+    It 'Statusdaten ohne Angabe der aktuellen Platte: wie bisher "Platte wechseln" fuer jede alte Platte' {
+        $s = Get-HMStatusData -SbProfiles @($script:PrfP) -SbHistory $script:HistA
+        $t = @($s.Warnings | ForEach-Object { "$($_.Text)" })
+        @($t | Where-Object { $_ -match 'Platte DISK-A-1 seit \d+ Tagen nicht gesichert - Platte wechseln \(Rotation\)' }).Count | Should -Be 1
+        @($t | Where-Object { $_ -match 'Platte DISK-A-3 seit \d+ Tagen nicht gesichert - Platte wechseln \(Rotation\)' }).Count | Should -Be 1
+    }
+    It 'Statusdaten mit aktueller Platte: diese sagt "erfolgreich sichern", die anderen bleiben beim Wechsel' {
+        $s = Get-HMStatusData -SbProfiles @($script:PrfP) -SbHistory $script:HistA -SbAttachedDisks @('DISK-A-1')
+        $t = @($s.Warnings | ForEach-Object { "$($_.Text)" })
+        $a1 = @($t | Where-Object { $_ -match 'Platte DISK-A-1 ' })
+        @($a1 | Where-Object { $_ -match 'ohne erfolgreiche Sicherung \(aktuelle Platte - nicht wechseln, sondern erfolgreich sichern\)' }).Count | Should -Be 1
+        @($a1 | Where-Object { $_ -match 'Platte wechseln' }).Count | Should -Be 0
+        @($t | Where-Object { $_ -match 'Platte DISK-A-3 seit \d+ Tagen nicht gesichert - Platte wechseln \(Rotation\)' }).Count | Should -Be 1
+    }
+    It 'Karte/Zeitplan: Get-HMSbReminders nimmt die Platte des neuesten Verlaufseintrags als aktuelle Platte' {
+        $hf = Join-Path $TestDrive 'history.json'
+        foreach ($e in $script:HistA) { Add-HMSbHistory $hf $e }
+        $r = @(Get-HMSbReminders $script:PrfP $hf)
+        @($r | Where-Object { $_ -match 'DISK-A-1 .*ohne erfolgreiche Sicherung \(aktuelle Platte' }).Count | Should -Be 1
+        @($r | Where-Object { $_ -match 'DISK-A-1 .*Platte wechseln' }).Count | Should -Be 0
+        @($r | Where-Object { $_ -match 'DISK-A-3 .*Platte wechseln \(Rotation\)' }).Count | Should -Be 1
+        # ausdrucklich andere aktuelle Platte
+        $r2 = @(Get-HMSbReminders $script:PrfP $hf 'DISK-A-3')
+        @($r2 | Where-Object { $_ -match 'DISK-A-3 .*ohne erfolgreiche Sicherung' }).Count | Should -Be 1
+        @($r2 | Where-Object { $_ -match 'DISK-A-1 .*Platte wechseln \(Rotation\)' }).Count | Should -Be 1
+    }
+    It 'Karte: die neue Zeile faerbt die Karte nicht orange und wird nicht als Plattenzustand gewertet' {
+        $m = New-HMSbNotifyMessage -Result ([pscustomobject]@{ Status = 'OK'; Notes = @(); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = 'VM-A' }) -ProfileName 'PROF-A' -Disk 'DISK-A-1' -Computer 'HOST-1' -Reminders @("Server-Backup 'PROF-A': Platte DISK-A-3 seit 25 Tagen nicht gesichert - Platte wechseln (Rotation)")
+        $m.Level | Should -Be 'OK'
+    }
+    It 'Statusseite der App reicht die angesteckten Platten aus der Liste des Reiters Server-Backup durch' {
+        $u = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $script:Root 'Functions\UI-Status.ps1')
+        $u | Should -Match '-SbAttachedDisks \$sbAtt'
+        $u | Should -Match '\$script:SbDrives'
+    }
+}

@@ -1058,11 +1058,17 @@ function Test-HMSbLowSpace([long]$Free, [long]$Total, [long]$Need) {
 
 # Erinnerungen fuer die Teams-Karte (Plattenwechsel laut Rotation, Archiv faellig, auffaelliger Plattenzustand) - wie auf der
 # Statusseite, ohne die Meldungen zum Lauf selbst. Braucht Get-HMStatusData (UI-Status.ps1) im selben Runspace, sonst leer.
-function Get-HMSbReminders($ProfileData, [string]$HistoryPath) {
+# $CurrentDisk: Platte des Laufs (leer = Platte des neuesten Verlaufseintrags dieses Profils, der Lauf ist zu diesem Zeitpunkt schon eingetragen).
+# Fuer diese Platte sagt die Erinnerung nicht "Platte wechseln", sondern "erfolgreich sichern" (andere Platten wie bisher).
+function Get-HMSbReminders($ProfileData, [string]$HistoryPath, [string]$CurrentDisk = '') {
     if (-not $ProfileData -or -not $HistoryPath -or -not (Get-Command Get-HMStatusData -ErrorAction SilentlyContinue)) { return @() }
     try {
         $hh = Read-HMSbHistory $HistoryPath   # erst zuweisen (Liste kommt als EIN Objekt)
-        $sd = Get-HMStatusData -SbProfiles @($ProfileData) -SbHistory @($hh)
+        if (-not "$CurrentDisk".Trim()) {
+            $newest = @(@($hh) | Where-Object { $_ -and "$($_.Profile)" -eq "$($ProfileData.Name)" } | Sort-Object { "$($_.Date)" } -Descending | Select-Object -First 1)
+            if ($newest.Count) { $CurrentDisk = "$($newest[0].Disk)" }
+        }
+        $sd = Get-HMStatusData -SbProfiles @($ProfileData) -SbHistory @($hh) -SbAttachedDisks @($(if ("$CurrentDisk".Trim()) { "$CurrentDisk".Trim() }))
         return @(@($sd.Warnings) | Where-Object { "$($_.Area)" -eq 'Server-Backup' -and "$($_.Text)" -notmatch 'letzter Lauf fehlgeschlagen|keine erfolgreiche Sicherung|letzte erfolgreiche Sicherung vor' } | ForEach-Object { "$($_.Text)" })
     } catch { return @() }
 }
