@@ -1487,14 +1487,16 @@ $script:HMCloseInSessionScript = {
         } catch { } finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
     }
 }
-# Fensterzustand der Prozesse (am Ziel-PC, in der Sitzung des Aufrufers): Id, Name, SameSession, HasWindow.
+# Fensterzustand der Prozesse (am Ziel-PC, in der Sitzung des Aufrufers): Id, Name, Start (UTC-Ticks, 0 = nicht lesbar), SameSession, HasWindow.
 # MainWindowHandle ist nur fuer Prozesse der EIGENEN Sitzung aussagekraeftig (andere Sitzung: immer 0) - darum SameSession mitliefern.
 $script:HMProcStateScript = {
     param([int[]]$Ids)
     $mySess = (Get-Process -Id $PID).SessionId
     foreach ($i in $Ids) {
         $p = Get-Process -Id $i -ErrorAction SilentlyContinue
-        if ($p) { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; SameSession = ($p.SessionId -eq $mySess); HasWindow = ($p.MainWindowHandle.ToInt64() -ne 0) } }
+        if (-not $p) { continue }
+        $st = [long]0; try { $st = $p.StartTime.ToUniversalTime().Ticks } catch { }
+        [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Start = $st; SameSession = ($p.SessionId -eq $mySess); HasWindow = ($p.MainWindowHandle.ToInt64() -ne 0) }
     }
 }
 # Aus dem Fensterzustand: Programme (nach Name), die KEIN Fenster haben und auch nie eines zeigen koennen (Infobereich, z.B. PowerToys).
@@ -1508,16 +1510,21 @@ function Get-HMWindowlessProcs([object[]]$State) {
     }
     return @($out)
 }
-# Nur beenden, wenn der Prozess in der eigenen Sitzung laeuft und (jetzt noch) kein Hauptfenster hat. Ergebnis je Id: Killed, Skipped, Failed (mit Fehlertext).
+# Nur beenden, wenn unter der Nummer noch derselbe Prozess laeuft (Name und Startzeit wie beim ersten Lesen: Nummern werden wiederverwendet),
+# er in der eigenen Sitzung laeuft und (jetzt noch) kein Hauptfenster hat. Ziele: Objekte mit Id, Name, Start.
+# Ergebnis je Ziel: Killed, Skipped (Fenster oder andere Sitzung), Gone (anderer Prozess unter der Nummer), Failed (mit Fehlertext).
 $script:HMKillWindowlessScript = {
-    param([int[]]$Ids)
+    param([object[]]$Targets)
     $mySess = (Get-Process -Id $PID).SessionId
-    foreach ($i in $Ids) {
+    foreach ($t in $Targets) {
+        $i = [int]$t.Id
         $p = Get-Process -Id $i -ErrorAction SilentlyContinue
         if (-not $p) { continue }
-        if ($p.SessionId -ne $mySess -or $p.MainWindowHandle.ToInt64() -ne 0) { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Skipped'; Msg = '' }; continue }
-        try { Stop-Process -Id $i -Force -ErrorAction Stop; [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Killed'; Msg = '' } }
-        catch { [pscustomobject]@{ Id = [int]$i; Name = "$($p.ProcessName)"; Result = 'Failed'; Msg = "$($_.Exception.Message)" } }
+        $cur = [long]0; try { $cur = $p.StartTime.ToUniversalTime().Ticks } catch { }
+        if ("$($p.ProcessName)" -ne "$($t.Name)" -or ([long]$t.Start -ne 0 -and $cur -ne 0 -and $cur -ne [long]$t.Start)) { [pscustomobject]@{ Id = $i; Name = "$($t.Name)"; Result = 'Gone'; Msg = '' }; continue }
+        if ($p.SessionId -ne $mySess -or $p.MainWindowHandle.ToInt64() -ne 0) { [pscustomobject]@{ Id = $i; Name = "$($p.ProcessName)"; Result = 'Skipped'; Msg = '' }; continue }
+        try { Stop-Process -Id $i -Force -ErrorAction Stop; [pscustomobject]@{ Id = $i; Name = "$($p.ProcessName)"; Result = 'Killed'; Msg = '' } }
+        catch { [pscustomobject]@{ Id = $i; Name = "$($p.ProcessName)"; Result = 'Failed'; Msg = "$($_.Exception.Message)" } }
     }
 }
 # Darf ein Programm ohne Fenster bei "Schliessen" (ohne Force) hart beendet werden? Nur wenn der Katalogeintrag es ausdruecklich erlaubt
@@ -1544,6 +1551,7 @@ function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
 # Versuch (ca. 2 s) gezielt beenden und melden. Programme mit Fenster werden ohne Force nie hart beendet. Mit Force gilt das alte Verhalten.
 function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [int]$TimeoutSec = 20, [bool]$KillWindowless = $false) {
     $ids = @($Procs | ForEach-Object { [int]$_.Id } | Select-Object -Unique)
+    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @()   # fuer den Aufrufer: was wurde ohne Fenster beendet, welche Fehlertexte beim Beenden
     if (-not $ids.Count) { return @() }
     $wl = @()
     if ($KillWindowless -and -not $Force) {
@@ -1562,12 +1570,15 @@ function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [i
             if ($todo.Count) {
                 foreach ($n in @($todo | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) { Write-HMLog $Job "      $n hat kein Fenster (Infobereich) - wird beendet" 'Info' }
                 try {
-                    $kr = @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, [int[]]@($todo | ForEach-Object { [int]$_.Id })) | Where-Object { $_ })
+                    $targets = @($todo | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
+                    $kr = @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $targets) | Where-Object { $_ })
                     foreach ($k in $kr) {
-                        if ("$($k.Result)" -eq 'Failed') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) liess sich nicht beenden: $($k.Msg)" 'Warning' }
+                        if ("$($k.Result)" -eq 'Failed') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) liess sich nicht beenden: $($k.Msg)" 'Warning'; $Ctx.LastKillFailed += "$($k.Msg)" }
                         elseif ("$($k.Result)" -eq 'Skipped') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) zeigt jetzt ein Fenster - nicht beendet" 'Info' }
+                        elseif ("$($k.Result)" -eq 'Gone') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) ist nicht mehr derselbe Prozess - nicht beendet" 'Info' }
+                        elseif ("$($k.Result)" -eq 'Killed') { $Ctx.LastKilled += "$($k.Name)" }
                     }
-                } catch { Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Warning' }
+                } catch { Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Warning'; $Ctx.LastKillFailed += "$($_.Exception.Message)" }
             }
         }
     }
@@ -1627,16 +1638,20 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                     # 'Close' (ohne Force): ein Programm ohne Fenster (Infobereich) wird nach dem hoeflichen Versuch NUR beendet, wenn sein
                     # Katalogeintrag es ausdruecklich erlaubt (CloseNoWindow: true, nur PowerToys); Outlook (RestoreClose) nie
                     $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true)
+                    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @()
                     $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($plain -and (Test-HMCloseNoWindow $Ctx $Module)))
                     if ($left.Count) {
                         $st.Skip = $true; $st.ProcAction = 'uebersprungen (liess sich nicht schliessen)'
                         $noWin = @()
                         if ($plain) { try { $noWin = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($left | ForEach-Object { [int]$_ })))) } catch { $noWin = @() } }
-                        if ($noWin.Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen." }
+                        # Beenden versucht und gescheitert (z.B. Zugriff verweigert): "notfalls beenden" scheitert genauso, darum nur "selbst beenden" raten
+                        if ($noWin.Count -and @($Ctx.LastKillFailed).Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und liess sich nicht beenden ($(@($Ctx.LastKillFailed)[0])) - Modul uebersprungen. Programm selbst beenden." }
+                        elseif ($noWin.Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen." }
                         else { $st.Warn += "$pn liess sich nicht schliessen - Modul uebersprungen" }
                     } else {
-                        $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } else { 'geschlossen' })
-                        Write-HMLog $Job "   $pn geschlossen" 'Success'
+                        $killed = ($dec -ne 'CloseForce' -and @($Ctx.LastKilled).Count -gt 0)   # ohne Fenster hart beendet: nicht "geschlossen" sagen
+                        $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } elseif ($killed) { 'beendet (Programm ohne Fenster)' } else { 'geschlossen' })
+                        Write-HMLog $Job "   $pn $(if ($killed) { 'beendet' } else { 'geschlossen' })" 'Success'
                     }
                 }
                 'CloseSoftCopy' {
@@ -3512,14 +3527,24 @@ function ConvertTo-HMBuildNumber([string]$Version) {
     return 0
 }
 
+# Grundstand je Windows-Build (EINE Stelle, hier erweitern): Windows-Fassungen, die per Aktivierungspaket auf demselben Grundstand aufbauen,
+# haben eine hoehere Buildnummer als das zugehoerige ADK/USMT. Fuer den Vergleich zaehlt der Grundstand (19042 bis 19045 = 19041,
+# 22631 = 22621, 26200 = 26100). Nicht eingetragene Builds (z.B. 26300) gelten unveraendert.
+$script:HMBaseBuilds = @{ 19042 = 19041; 19043 = 19041; 19044 = 19041; 19045 = 19041; 22631 = 22621; 26200 = 26100 }
+function Get-HMBaseBuild([int]$Build) {
+    if ($script:HMBaseBuilds.ContainsKey($Build)) { return [int]$script:HMBaseBuilds[$Build] }
+    return $Build
+}
+
 # Hinweis, wenn USMT einen kleineren Build hat als das Windows (neuere Windows-Funktionen kennt es dann nicht); '' = kein Hinweis.
+# Verglichen wird der Grundstand (Get-HMBaseBuild), angezeigt werden die echten Builds.
 # Reine Funktion: leere oder unlesbare Versionen ergeben keinen Hinweis. Keine Online-Abfrage.
 function Get-HMUsmtAgeNote {
     param([string]$UsmtVersion, [string]$OsVersion, [string]$OsLabel = 'dieses Windows')
     $u = ConvertTo-HMBuildNumber $UsmtVersion
     $o = ConvertTo-HMBuildNumber $OsVersion
-    if ($u -le 0 -or $o -le 0 -or $u -ge $o) { return '' }
-    return "USMT (Build $u) ist aelter als $OsLabel (Build $o) - Einstellungen neuerer Windows-Funktionen koennen fehlen. Neueres USMT aus dem Windows ADK nach BIN\USMT legen."
+    if ($u -le 0 -or $o -le 0 -or (Get-HMBaseBuild $u) -ge (Get-HMBaseBuild $o)) { return '' }
+    return "USMT (Build $u) ist aelter als $OsLabel (Build $o) - Einstellungen neuerer Windows-Funktionen koennen fehlen. Falls verfuegbar: neueres USMT aus dem Windows ADK nach BIN\USMT legen."
 }
 
 # Windows-Version des Ziel-PCs (bei entferntem Ziel: dort lesen, nicht am Bedien-PC); '' = nicht lesbar. Wird im Ctx gemerkt.
@@ -3549,7 +3574,7 @@ function Backup-HMUsmt {
     Write-HMLog $Job "   USMT: $usmt$(if ($uver) { " (Version $uver)" })" 'Info'
     # Hinweis (nur Protokollzeile, kein Modul-Ergebnis: Status und Warnungszaehler aendern sich dadurch nicht)
     $Ctx.UsmtNote = Get-HMUsmtAgeNote $uver (Get-HMTargetOsVersion $Ctx)
-    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Warning' }
+    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Info' }
     $remoteDir = $null
     # vorhandenes USMT.MIG eines frueheren Laufs merken (wird nicht geloescht) - als Ergebnis zaehlt nur ein neu geschriebenes
     $old = Get-ChildItem -LiteralPath $store -Filter 'USMT.MIG' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -5688,8 +5713,8 @@ function Restore-HMUsmt {
     $srcOs = $(if ($Ctx.Backup -and $Ctx.Backup.Manifest) { "$($Ctx.Backup.Manifest.SourceOSVersion)" } else { '' })
     $Ctx.UsmtNote = Get-HMUsmtAgeNote $lsVer $tgtOs
     $srcNote = Get-HMUsmtAgeNote $lsVer $srcOs 'das Windows des gesicherten PCs'
-    if ($srcNote -and (ConvertTo-HMBuildNumber $srcOs) -gt (ConvertTo-HMBuildNumber $tgtOs)) { $Ctx.UsmtNote = $srcNote }
-    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Warning' }
+    if ($srcNote -and (Get-HMBaseBuild (ConvertTo-HMBuildNumber $srcOs)) -gt (Get-HMBaseBuild (ConvertTo-HMBuildNumber $tgtOs))) { $Ctx.UsmtNote = $srcNote }
+    if ($Ctx.UsmtNote) { Write-HMLog $Job "   $($Ctx.UsmtNote)" 'Info' }
     $a = @('"' + $sDir + '"') + (Get-HMUsmtXmlArgs $xDir) + @('/c', '/ue:*\*', '/v:5', ('/l:"' + $lsLog + '"'))
     if ($srcAcct -and $Ctx.Account -and ($srcAcct -ne $Ctx.Account)) { $a += ('/mu:"' + $srcAcct + ':' + $Ctx.Account + '"'); $a += ('/ui:"' + $srcAcct + '"') }
     else { $a += ('/ui:"' + $(if ($Ctx.Account) { $Ctx.Account } else { $srcAcct }) + '"') }
