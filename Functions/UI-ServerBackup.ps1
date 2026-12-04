@@ -896,6 +896,13 @@ function Show-HMSbAllRuns {
 # Aktionen
 # ----------------------------------------------------------------------------
 function Start-HMSbBackup {
+    # Sperrmerker: Die Vorab-Pruefung zeichnet die Oberflaeche zwischendurch (Dispatcher, Render) und verarbeitet dabei Nachrichten;
+    # ein zweiter Klick darf diese Funktion nicht erneut betreten (Start-EngineJob prueft das nicht noch einmal)
+    if ($script:SbStartBusy) { return }
+    $script:SbStartBusy = $true
+    $sbBtnWas = $null
+    try { $sbBtnWas = [bool]$ui.btnSbBackup.IsEnabled; $ui.btnSbBackup.IsEnabled = $false } catch { }
+    try {
     if ($script:JobRunning) { Out-Console 'Es laeuft bereits ein Vorgang.' 'Warning'; return }
     if ((Get-HMSbListState) -eq 'Loading') { Out-Console "Server-Backup: $($script:SbListWaitText)" 'Warning'; return }
     $p = Get-HMSbProfile
@@ -921,9 +928,15 @@ function Start-HMSbBackup {
     $pName = if ($p) { $p.Name } else { '(ohne Profil)' }
     # "online, laufen weiter" nur, wenn keine gewaehlte VM nur offline sicherbar ist (sonst ehrlich, Einzelheiten stehen weiter unten)
     $viSel = @($vms | ForEach-Object { $n = $_; @($script:SbVms | Where-Object { $_.Name -eq $n })[0] } | Where-Object { $_ })
-    $modeLine = if (@($viSel | Where-Object { $_.OfflineHint }).Count) { "Server laufen weiter. VMs: $(Get-HMSbVmModeText $viSel)." } else { 'VMs und Server laufen weiter (Online-Sicherung ueber VSS).' }
+    $modeLine = if (@($viSel | Where-Object { $_.OfflineHint }).Count) { "Server laufen weiter. VM-Sicherung: $(Get-HMSbVmModeText $viSel)." } else { 'VMs und Server laufen weiter (Online-Sicherung ueber VSS).' }
     $msg = "Server-Backup starten?`n`nProfil: $pName`nZiel: $($d.Letter): $($d.Label)`nVMs ($($vms.Count)): $(if ($vms.Count) { $vms -join ', ' } else { '-' })`nLaufwerke: $(if ($vols.Count) { $vols -join ', ' } else { '-' })`nHost-Konfiguration: $(if ($hc) { 'ja' } else { 'nein' })`nSystem (Bare-Metal): $(if ($hs) { 'ja' } else { 'nein' })`n`n$modeLine"
-    if ($hs) { $sv = Format-HMSbSysDriveVms (Get-HMSbSysDriveVms $script:SbVms); if ($sv) { $msg += "`n`n$sv" } }
+    if ($hs) {
+        # "nur VM-Konfiguration auf C: (klein)" gilt nicht fuer gewaehlte VMs, deren Dateien die Vorab-Pruefung unten ausfuehrlich als Warnung nennt
+        # (gleicher Befund, sonst zwei widerspruechliche Texte); fuer nicht gewaehlte VMs bleibt der Hinweis
+        $ovNames = @(); try { $ovNames = @(@(Get-HMSbHostSysOverlap $viSel) | ForEach-Object { "$($_.Name)" }) } catch { }
+        $sv = Format-HMSbSysDriveVms @(@(Get-HMSbSysDriveVms $script:SbVms) | Where-Object { -not ($_.ConfigOnly -and $ovNames -contains "$($_.Name)") })
+        if ($sv) { $msg += "`n`n$sv" }
+    }
     $after = if ($p -and (Test-HMSbLabelMatch $d.Label $p.DiskPrefix)) { Get-HMSbAfterMode $p $d.Label } else { '' }
     if ($after -eq 'Eject') { $msg += "`n`nNach der Sicherung wird die Platte automatisch ausgeworfen." }
     elseif ($after -eq 'Offline') { $msg += "`n`nNach der Sicherung wird die Platte automatisch offline geschaltet." }
@@ -942,7 +955,7 @@ function Start-HMSbBackup {
         $pf = @(Get-HMSbPreflight $p $vi $vols "$($d.Letter):" (Get-Date) $est @(Get-HMSbConflictWords) -HostSystem:$hs -Timing $tmg)
         & $lap 'Vorab-Pruefung'
         if ($tmg.Count) { $sbTimes[$sbTimes.Count - 1] += ' [' + (@($tmg.GetEnumerator() | Sort-Object Key | ForEach-Object { '{0} {1:N1} s' -f $_.Key, $_.Value }) -join ', ') + ']' }
-        $pw =@($pf | Where-Object { $_.Lvl -ne 'Info' }); $pi = @($pf | Where-Object { $_.Lvl -eq 'Info' })
+        $pw = @($pf | Where-Object { $_.Lvl -ne 'Info' }); $pi = @($pf | Where-Object { $_.Lvl -eq 'Info' })
         if ($pw.Count) { $msg += "`n`nACHTUNG - Stoerung moeglich (erwartete Dauer ca. $(Format-HMDuration $est)):`n" + (@($pw | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
         if ($pi.Count) { $msg += "`n`nHinweis:`n" + (@($pi | ForEach-Object { "  - $($_.Text)" }) -join "`n") }
         foreach ($x in $pf) { Out-Console "Server-Backup Vorab-Pruefung: $($x.Text)" $(if ($x.Lvl -eq 'Info') { 'Info' } else { 'Warning' }) }
@@ -1031,6 +1044,11 @@ function Start-HMSbBackup {
         if ($j.Result -and $j.Result.Report) { Out-Console "Berichtsordner: $($j.Result.Report)" 'Info' }
         if ($script:SbAfterRun) { Update-HMSbDrives }
         if ($script:SbArchiveRun) { Out-Console "Archiv-Platte $($script:SbArchiveRun): $(if ($script:SbAfterRun -eq 'Eject') { 'abziehen' } else { 'jetzt ""Auswerfen"", abziehen' }) und getrennt vom Server lagern (nicht angesteckt lassen)." 'Warning' }
+    }
+    } finally {
+        # Sperrmerker immer zuruecksetzen (frueher return, Ausnahme, jeder Zweig der Rueckfrage); Knopf nur zurueck, wenn kein Vorgang laeuft
+        $script:SbStartBusy = $false
+        try { if (-not $script:JobRunning -and $null -ne $sbBtnWas) { $ui.btnSbBackup.IsEnabled = $sbBtnWas } } catch { }
     }
 }
 

@@ -151,7 +151,8 @@ function Get-HMSbVmModeText($VmInfos, [string]$See = 'siehe unten') {
     if (-not $off.Count) { return 'Online-Sicherung ueber VSS, VMs laufen weiter' }
     $on = $v.Count - $off.Count
     if ($on -gt 0) { return "$on online ueber VSS, $($off.Count) nur offline ($See)" }
-    return "$($off.Count) nur offline sicherbar, die VMs werden kurz angehalten ($See)"
+    if ($off.Count -eq 1) { return "die VM ist nur offline sicherbar und wird kurz angehalten ($See)" }
+    return "alle $($off.Count) VMs nur offline sicherbar, sie werden kurz angehalten ($See)"
 }
 
 # Moegliche Ziel-Laufwerke (nicht System/Start), offline geschaltete USB-Platten werden online geschaltet
@@ -832,11 +833,18 @@ function Get-HMSbWbadminErrorText([string[]]$Lines, [int]$Max = 3, [int]$MaxLen 
         $hasCode = ($t -match '0x[0-9A-Fa-f]{8}')
         if (-not $hasCode -and $t -match '\d{1,3}\s?%') { continue }   # Fortschritt
         if (-not $hasCode -and $t -notmatch $wordPat) { continue }
+        # Ueberschriften ("Log of files for which backup failed:") und reine Verweise auf Protokolldateien sind kein Grund
+        if (-not $hasCode -and ($t -match ':$' -or $t -match '^(?:[^:\\]{0,60}:\s*)?[A-Za-z]:\\\S+\.log\.?$')) { continue }
         if ($t.Length -gt $MaxLen) { $t = $t.Substring(0, [Math]::Max(1, $MaxLen - 3)) + '...' }
         if ($coded.Contains($t) -or $worded.Contains($t)) { continue }
         if ($hasCode) { $coded.Add($t) } else { $worded.Add($t) }
     }
     return @(@($coded.ToArray()) + @($worded.ToArray()) | Select-Object -First $Max)
+}
+# Wie oben, aber im Ablauf der Sicherung: eine reine Text-/Hinweisstelle darf den Lauf nie beeinflussen (Fehler -> nur Debug-Zeile, leer)
+function Get-HMSbWbadminErrorTextSafe($Lines, [string]$Phase = '') {
+    try { return @(Get-HMSbWbadminErrorText $Lines) }
+    catch { try { Write-HMSbLog "Grund ($Phase) nicht ermittelt: $($_.Exception.Message)" 'Debug' } catch { }; return @() }
 }
 
 # Hat waehrend des Laufs die Sperrzeit des Profils begonnen? Einmal warnen
@@ -1197,7 +1205,7 @@ function New-HMSbNotifyMessage {
     $notes = @(@($Result.Notes) | Where-Object { "$_".Trim() } | ForEach-Object { "$_" })
     $diskNotes = @($notes | Where-Object { $_ -match '^Platte: ' })
     $expNotes = @($notes | Where-Object { $_ -match '^Export: ' })
-    $other = @($notes | Where-Object { $_ -notmatch '^(Platte|Export|Grund): ' })   # "Grund: ..." steht als eigene Zeile (ErrorText), nicht doppelt
+    $other = @($notes | Where-Object { $_ -notmatch '^(Platte|Export|Grund|Moegliche Ursache): ' })   # "Grund: ..." und "Moegliche Ursache: ..." stehen als eigene Zeile (ErrorText, PossibleCause), nicht doppelt
     $warnNotes = @($other | Where-Object { $_ -notmatch '^Hinweis: ' })   # reine Hinweise (z.B. VM offline gesichert) machen keine Warnung
     $expSt = "$($Result.ExportStatus)"
     # Ergebnis der Sicherung selbst (ohne Plattenzustand und VM-Export, die eigene Kategorien haben)
@@ -1209,6 +1217,7 @@ function New-HMSbNotifyMessage {
     if (& $on $coreCat) {
         $lines.Add("Platte: $Disk")
         if ("$($Result.ErrorText)".Trim()) { $lines.Add("Grund: $("$($Result.ErrorText)".Trim())") }   # Grund laut wbadmin-Ausgabe, nur bei fehlgeschlagener Phase
+        if ("$($Result.PossibleCause)".Trim()) { $lines.Add("Moegliche Ursache: $("$($Result.PossibleCause)".Trim())") }   # nur bei Fehler der VM-Sicherung mit Warnung zu VM-Dateien auf dem Host-Laufwerk
         foreach ($n in $other) { $lines.Add("Hinweis: $($n -replace '^Hinweis: ', '')") }   # Notizen wie "Hinweis: VM offline gesichert" nicht doppelt
         $lv.Add($core)
     }
@@ -1226,7 +1235,8 @@ function New-HMSbNotifyMessage {
     # ein auffaelliger Plattenzustand einer anderen Platte faerbt weiter orange
     if ($rem.Count -and (& $on 'Reminder')) {
         foreach ($r in $rem) { $lines.Add("Erinnerung: $r") }
-        $lv.Add($(if (@($rem | Where-Object { $_ -notmatch 'Platte wechseln \(Rotation\)|Archiv-Sicherung faellig' }).Count) { 'Warning' } else { 'OK' }))
+        # reine Erinnerungen faerben nicht: Plattenwechsel, Archiv faellig und der Hinweis fuer die aktuelle Platte (Text aus UI-Status.ps1, "aktuelle Platte - nicht wechseln")
+        $lv.Add($(if (@($rem | Where-Object { $_ -notmatch 'Platte wechseln \(Rotation\)|Archiv-Sicherung faellig' -and $_ -notmatch 'aktuelle Platte - nicht wechseln' }).Count) { 'Warning' } else { 'OK' }))
     }
     if ($Result.LowSpace -and (& $on 'Space')) {
         $lines.Add(("Speicherplatz knapp: {0:N0} GB frei von {1:N0} GB - die Windows Server-Sicherung loescht bald automatisch die aeltesten Versionen. Groessere Platte oder weniger sichern." -f ([long]$Result.FreeBytes / 1GB), ([long]$Result.TotalBytes / 1GB)))
@@ -1755,7 +1765,9 @@ function Format-HMSbSysDriveVms($List, [string]$SysDrive = $env:SystemDrive) {
 function Get-HMSbHostSysOverlap($VmInfos, [string]$SysDrive = $env:SystemDrive) {
     $sd = "$SysDrive".Trim().TrimEnd('\').ToUpper() + '\'
     if ($sd -eq '\') { return @() }
-    $on = { param($p) "$p".Trim().ToUpper().StartsWith($sd) }
+    # <Systemlaufwerk>:\ClusterStorage\ sind Cluster Shared Volumes (eigene Volumes), nicht das Systemlaufwerk. Andere Bereitstellungspunkte
+    # (Volume als Ordner eingebunden) werden ohne zusaetzliche Abfrage nicht erkannt: Grenze.
+    $on = { param($p) $q = "$p".Trim().ToUpper(); $q.StartsWith($sd) -and -not $q.StartsWith($sd + 'CLUSTERSTORAGE\') }
     $out = New-Object System.Collections.Generic.List[object]
     foreach ($v in @($VmInfos | Where-Object { $_ })) {
         if (-not "$($v.Name)") { continue }
@@ -2566,7 +2578,7 @@ function Start-HMServerBackup {
     $vols = @($Ctx.Volumes | Where-Object { "$_".Trim() } | ForEach-Object { ("$_".Trim().TrimEnd('\', ':')).ToUpper() + ':' } | Select-Object -Unique)
     $res = [ordered]@{ Status = 'Error'; SizeBytes = [long]0; Report = ''; VersionId = ''; HostVersionId = ''; VolVersionId = ''; Notes = @(); Health = ''; HealthText = ''
         Minutes = 0; FreeBytes = [long]0; TotalBytes = [long]0; LowSpace = $false; VersionCount = 0; OldestVersion = ''; NewestVersion = ''; VMs = ''; VmsFailed = ''; VmsUnknown = ''; Volumes = ''; HostSystem = ''
-        Export = ''; ExportStatus = ''; MBs = 0; ShadowStorage = ''; ErrorText = '' }
+        Export = ''; ExportStatus = ''; MBs = 0; ShadowStorage = ''; ErrorText = ''; PossibleCause = '' }
     $errParts = @()   # Grund aus der wbadmin-Ausgabe je fehlgeschlagener Phase (Karte: "Grund: ...")
     $Job.Result = [pscustomobject]$res
 
@@ -2644,6 +2656,7 @@ function Start-HMServerBackup {
     } catch { }
     # Vorab-Pruefung gegen Stoerungen von aussen: Sperrzeit, andere geplante Sicherungen, fremde Schattenkopien
     $script:SbBlockWindows = $null; $script:SbBlockWarned = $false
+    $hostVolWarn = $null   # Warnung "VM-Dateien auf dem Laufwerk der Host-Sicherung": nur Protokoll und Bericht, bei Fehler der VM-Sicherung auch Karte
     try {
         $hist0 = @(); if ($Ctx.LocalHistory) { try { $hist0 = Read-HMSbHistory "$($Ctx.LocalHistory)" } catch { } }
         $estMin = Get-HMSbEstimateMinutes $hist0 "$($Ctx.Profile)" ([long]$res.SizeBytes)
@@ -2652,7 +2665,8 @@ function Start-HMServerBackup {
         foreach ($pf in @(Get-HMSbPreflight $Ctx.ProfileData $info $vols $target $t0 $estMin @($Ctx.ConflictWords) -HostSystem:([bool]$Ctx.HostSystem))) {
             Write-HMSbLog "Vorab-Pruefung: $($pf.Text)" $(if ($pf.Lvl -eq 'Info') { 'Info' } else { 'Warning' })
             $hints += [pscustomobject]@{ Lvl = $pf.Lvl; Text = $pf.Text; Fix = $pf.Fix }
-            if ($pf.Lvl -ne 'Info') { $notes += "Hinweis: $(switch ($pf.Kind) { 'Block' { 'Sperrzeit' } 'Task' { 'andere Sicherung im Laufzeitraum' } 'Exposed' { 'fremde Schattenkopie eingebunden' } 'HostVolume' { $(if ($pf.Short) { $pf.Short } else { 'VM-Dateien auf dem Laufwerk der Host-Sicherung' }) } default { 'Vorab-Pruefung' } })" }
+            if ($pf.Kind -eq 'HostVolume') { $hostVolWarn = $pf; continue }   # keine Notiz: sonst "OK (Hinweis)" und Hinweiszeile bei jedem Lauf auf Hosts mit Standardpfaden
+            if ($pf.Lvl -ne 'Info') { $notes += "Hinweis: $(switch ($pf.Kind) { 'Block' { 'Sperrzeit' } 'Task' { 'andere Sicherung im Laufzeitraum' } 'Exposed' { 'fremde Schattenkopie eingebunden' } default { 'Vorab-Pruefung' } })" }
         }
     } catch { Write-HMSbLog "Vorab-Pruefung (Sperrzeit, andere Sicherungen): $($_.Exception.Message)" 'Warning' }
     $hostCfgOk = $false; $verId = ''; $volOk = $false; $hostSysOk = $false
@@ -2682,7 +2696,9 @@ function Start-HMServerBackup {
         $vmsSaved = @(); $vmsFailed = @(); $vmsUnknown = @()
         if ($vms.Count) {
             $Job.Status = 'VMs: Schattenkopie wird erstellt ...'
-            Write-HMSbLog "wbadmin: VMs sichern -> $target ($(Get-HMSbVmModeText $info 'siehe Vorab-Hinweise oben'))" 'Header'
+            $modeTxt = 'Art der Sicherung nicht ermittelt'
+            try { $modeTxt = Get-HMSbVmModeText $info 'siehe Vorab-Hinweise oben' } catch { try { Write-HMSbLog "Art der VM-Sicherung nicht ermittelt: $($_.Exception.Message)" 'Debug' } catch { } }
+            Write-HMSbLog "wbadmin: VMs sichern -> $target ($modeTxt)" 'Header'
             $argList = "start backup -backupTarget:$target -hyperv:""$($vms -join ',')"" -quiet"
             $r = Invoke-HMSbStart -Arguments $argList -Phase 'VMs' -PBase $pb -PSpan $span -LogFile (Join-Path $rep 'wbadmin-VMs.log') -Job $Job
             $wbSec += [double]$r.WbSec   # nur wbadmin, ohne Warten auf andere Vorgaenge (Schreibtempo)
@@ -2699,15 +2715,18 @@ function Start-HMServerBackup {
                 $vmsFailed = @($vr.Failed); $vmsUnknown = @($vr.Unknown)
                 $vmsSaved = @($vr.Ok)
                 $why = @(Get-HMSbErrorLogReasons @($r.LogFiles | ForEach-Object { Join-Path $rep (Split-Path $_ -Leaf) }))
-                $et = @(Get-HMSbWbadminErrorText $r.Lines)
+                $et = @(Get-HMSbWbadminErrorTextSafe $r.Lines 'VMs')
                 if ($et.Count) { $errParts += "VMs: $($et -join ' / ')"; $notes += "Grund: $($et[0])" }
+                # Fehlschlag mit Warnung "VM-Dateien auf dem Laufwerk der Host-Sicherung": als moegliche Ursache neben dem Grund nennen
+                $causeTxt = ''
+                try { if ($hostVolWarn) { $causeTxt = "$($hostVolWarn.Text)"; $res.PossibleCause = "$($hostVolWarn.Short)"; $notes += "Moegliche Ursache: $($hostVolWarn.Short)" } } catch { try { Write-HMSbLog "Moegliche Ursache nicht ermittelt: $($_.Exception.Message)" 'Debug' } catch { } }
                 $fp = @(); if ($vmsFailed.Count) { $fp += "nicht gesichert: $($vmsFailed -join ', ')" }; if ($vmsUnknown.Count) { $fp += "Ergebnis unklar (nicht in der wbadmin-Ausgabe): $($vmsUnknown -join ', ')" }; if ($vmsSaved.Count) { $fp += "gesichert: $($vmsSaved -join ', ')" }
                 $failTxt = if ($fp.Count) { $fp -join '; ' } else { 'keine VM gesichert' }
                 $notes += "VM-Sicherung fehlgeschlagen - $failTxt, wbadmin Exitcode $($r.ExitCode)"
                 # Quelle waehrend des Laufs nicht mehr lesbar (Schattenkopie des Quelllaufwerks verworfen): typische Codes deuten
                 $srcLost = [bool](@($why | Where-Object { $_ -match '(?i)0x80070015|0x800701b1|0x80042306|0x8004231f|0x80042317' }).Count)
                 if ($srcLost) { $why += 'Deutung: Das Quelllaufwerk bzw. seine Schattenkopie war mitten im Lauf nicht mehr lesbar ("Geraet nicht bereit"/"nicht vorhandenes Geraet"). Typisch, wenn Windows die Schattenkopie des Quelllaufwerks bei einem sehr langen Lauf verwirft - Lauf beschleunigen (Platte direkt an USB 3) und Speicher fuer Schattenkopien am Quelllaufwerk pruefen (vssadmin list shadowstorage).'; Write-HMSbLog '  Quelllaufwerk/Schattenkopie waehrend des Laufs verloren - langer Lauf (langsame Platte?) und Schattenkopie-Speicher des Quelllaufwerks pruefen' 'Warning' }
-                $hints += [pscustomobject]@{ Lvl = 'Error'; Text = "Die VM-Sicherung ist fehlgeschlagen (wbadmin Exitcode $($r.ExitCode)) - $failTxt.$(if ($why.Count) { ' Grund laut Windows Server-Sicherung: ' + ($why -join ' / ') } elseif ($et.Count) { ' Grund laut wbadmin-Ausgabe: ' + ($et -join ' / ') })"; Fix = 'Ursache steht in wbadmin-VMs.log und im Fehlerprotokoll der Windows Server-Sicherung (Links unten). Haeufig: Schattenkopie waehrend eines sehr langen Laufs verworfen (Platte zu langsam, z.B. USB 2.0; Speicher fuer Versionen zu klein), Platte voll, VM gesperrt, VSS-Fehler im Gast.' }
+                $hints += [pscustomobject]@{ Lvl = 'Error'; Text = "Die VM-Sicherung ist fehlgeschlagen (wbadmin Exitcode $($r.ExitCode)) - $failTxt.$(if ($why.Count) { ' Grund laut Windows Server-Sicherung: ' + ($why -join ' / ') } elseif ($et.Count) { ' Grund laut wbadmin-Ausgabe: ' + ($et -join ' / ') })$(if ($causeTxt) { ' Moegliche Ursache: ' + $causeTxt })"; Fix = 'Ursache steht in wbadmin-VMs.log und im Fehlerprotokoll der Windows Server-Sicherung (Links unten). Haeufig: Schattenkopie waehrend eines sehr langen Laufs verworfen (Platte zu langsam, z.B. USB 2.0; Speicher fuer Versionen zu klein), Platte voll, VM gesperrt, VSS-Fehler im Gast.' }
                 Write-HMSbLog "VM-Sicherung FEHLGESCHLAGEN (wbadmin Exitcode $($r.ExitCode)) - $failTxt - Details: wbadmin-VMs.log im Berichtsordner" 'Error'
                 foreach ($w in $why) { Write-HMSbLog "  Fehlerprotokoll: $w" 'Error' }
             }
@@ -2780,7 +2799,7 @@ function Start-HMServerBackup {
                 $status = 'Error'; $notes += $(if ($r3.Busy) { 'Laufwerke: anderer Sicherungsvorgang lief' } else { "Laufwerke Exitcode $($r3.ExitCode)" })
                 if ($r3.Busy) { $hints += [pscustomobject]@{ Lvl = 'Error'; Text = 'Die Sicherung der Laufwerke wurde nicht ausgefuehrt: am Host lief bereits eine andere Sicherung/Wiederherstellung.'; Fix = $script:HMSbBusyFix } }
                 else {
-                    $et3 = @(Get-HMSbWbadminErrorText $r3.Lines)
+                    $et3 = @(Get-HMSbWbadminErrorTextSafe $r3.Lines 'Laufwerke')
                     if ($et3.Count) { $errParts += "Laufwerke: $($et3 -join ' / ')"; $notes += "Grund: $($et3[0])" }
                     $hints += [pscustomobject]@{ Lvl = 'Error'; Text = "Die Sicherung der Laufwerke $($vols -join ', ') ist fehlgeschlagen (wbadmin Exitcode $($r3.ExitCode)).$(if ($et3.Count) { ' Grund laut wbadmin-Ausgabe: ' + ($et3 -join ' / ') })"; Fix = 'Ursache in wbadmin-Laufwerke.log und im Protokoll der Windows Server-Sicherung. Haeufig: Platte voll, VSS-Fehler (vssadmin list writers).' } }
                 Write-HMSbLog "Laufwerks-Sicherung FEHLGESCHLAGEN (Exitcode $($r3.ExitCode)) - wbadmin-Laufwerke.log" 'Error'
@@ -2823,7 +2842,7 @@ function Start-HMServerBackup {
                 throw 'Abgebrochen'
             }
             foreach ($lf in @($r2.LogFiles)) { try { Copy-Item -LiteralPath $lf -Destination $rep -Force -ErrorAction Stop } catch { } }
-            if ($r2.ExitCode -ne 0) { if ($status -eq 'OK') { $status = 'Warning' }; $notes += "Host-System Exitcode $($r2.ExitCode)"; $et2 = @(Get-HMSbWbadminErrorText $r2.Lines); if ($et2.Count) { $errParts += "Host-System: $($et2 -join ' / ')"; $notes += "Grund: $($et2[0])" }; $hints += [pscustomobject]@{ Lvl = 'Warning'; Text = "Die Host-System-Sicherung ist fehlgeschlagen (Exitcode $($r2.ExitCode)). Die VM-Sicherung ist davon nicht betroffen.$(if ($et2.Count) { ' Grund laut wbadmin-Ausgabe: ' + ($et2 -join ' / ') })"; Fix = $(if ($r2.Busy) { $script:HMSbBusyFix } else { 'Ursache in wbadmin-HostSystem.log.' }) }; Write-HMSbLog "Host-System-Sicherung FEHLGESCHLAGEN (Exitcode $($r2.ExitCode)) - wbadmin-HostSystem.log" 'Error' }
+            if ($r2.ExitCode -ne 0) { if ($status -eq 'OK') { $status = 'Warning' }; $notes += "Host-System Exitcode $($r2.ExitCode)"; $et2 = @(Get-HMSbWbadminErrorTextSafe $r2.Lines 'Host-System'); if ($et2.Count) { $errParts += "Host-System: $($et2 -join ' / ')"; $notes += "Grund: $($et2[0])" }; $hints += [pscustomobject]@{ Lvl = 'Warning'; Text = "Die Host-System-Sicherung ist fehlgeschlagen (Exitcode $($r2.ExitCode)). Die VM-Sicherung ist davon nicht betroffen.$(if ($et2.Count) { ' Grund laut wbadmin-Ausgabe: ' + ($et2 -join ' / ') })"; Fix = $(if ($r2.Busy) { $script:HMSbBusyFix } else { 'Ursache in wbadmin-HostSystem.log.' }) }; Write-HMSbLog "Host-System-Sicherung FEHLGESCHLAGEN (Exitcode $($r2.ExitCode)) - wbadmin-HostSystem.log" 'Error' }
             else {
                 $hostSysOk = $true
                 Write-HMSbLog 'Host-System-Sicherung erfolgreich' 'Success'

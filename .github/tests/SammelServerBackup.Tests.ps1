@@ -132,7 +132,9 @@ Describe 'Server-Backup: Grund eines wbadmin-Fehlers in Karte, Bericht und Verla
     It 'Lauf: alle drei wbadmin-Phasen liefern Grund in Ergebnis, Verlauf-Hinweis und Bericht-Hinweis' {
         $e = $script:EngSrc
         $e | Should -Match 'ErrorText = '''''
-        foreach ($v in 'r', 'r3', 'r2') { $e | Should -Match ('Get-HMSbWbadminErrorText \$' + $v + '\.Lines') }
+        foreach ($v in 'r', 'r3', 'r2') { $e | Should -Match ('Get-HMSbWbadminErrorTextSafe \$' + $v + '\.Lines') }
+        $e | Should -Not -Match 'Get-HMSbWbadminErrorText \$r'
+        $e | Should -Match 'Get-HMSbVmModeText \$info ''siehe Vorab-Hinweise oben'' \} catch'
         $e | Should -Match '\$res\.ErrorText = \(@\(\$errParts\) -join '' \| ''\)'
         ([regex]::Matches($e, '\$notes \+= "Grund: ')).Count | Should -Be 3
         ([regex]::Matches($e, "' Grund laut wbadmin-Ausgabe: '")).Count | Should -Be 3
@@ -215,8 +217,22 @@ Describe 'Server-Backup: Erinnerung "Platte wechseln" nicht fuer die aktuelle Pl
         @($r2 | Where-Object { $_ -match 'DISK-A-1 .*Platte wechseln \(Rotation\)' }).Count | Should -Be 1
     }
     It 'Karte: die neue Zeile faerbt die Karte nicht orange und wird nicht als Plattenzustand gewertet' {
-        $m = New-HMSbNotifyMessage -Result ([pscustomobject]@{ Status = 'OK'; Notes = @(); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = 'VM-A' }) -ProfileName 'PROF-A' -Disk 'DISK-A-1' -Computer 'HOST-1' -Reminders @("Server-Backup 'PROF-A': Platte DISK-A-3 seit 25 Tagen nicht gesichert - Platte wechseln (Rotation)")
+        $res = [pscustomobject]@{ Status = 'OK'; Notes = @(); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = 'VM-A' }
+        $m = New-HMSbNotifyMessage -Result $res -ProfileName 'PROF-A' -Disk 'DISK-A-1' -Computer 'HOST-1' -Reminders @("Server-Backup 'PROF-A': Platte DISK-A-3 seit 25 Tagen nicht gesichert - Platte wechseln (Rotation)")
         $m.Level | Should -Be 'OK'
+        # der NEUE Text, wie ihn Get-HMSbReminders wirklich erzeugt (nicht von Hand nachgeschrieben)
+        $hf = Join-Path $TestDrive 'history2.json'
+        foreach ($e in $script:HistA) { Add-HMSbHistory $hf $e }
+        $r = @(Get-HMSbReminders $script:PrfP $hf)
+        $neu = @($r | Where-Object { $_ -match 'aktuelle Platte - nicht wechseln' })
+        $neu.Count | Should -Be 1
+        foreach ($c in @($null, @{ SbError = $false; Reminder = $true }, @{ SbOK = $false; Reminder = $true })) {
+            $m2 = New-HMSbNotifyMessage -Result $res -ProfileName 'PROF-A' -Disk 'DISK-A-1' -Computer 'HOST-1' -Reminders $neu -Cats $c
+            $m2.Level | Should -Be 'OK'
+            @($m2.Lines | Where-Object { $_ -match '^Erinnerung: .*aktuelle Platte' }).Count | Should -Be 1
+        }
+        # auch zusammen mit den alten Erinnerungen bleibt die Karte gruen
+        (New-HMSbNotifyMessage -Result $res -ProfileName 'PROF-A' -Disk 'DISK-A-1' -Computer 'HOST-1' -Reminders $r).Level | Should -Be 'OK'
     }
     It 'Statusseite der App reicht die angesteckten Platten aus der Liste des Reiters Server-Backup durch' {
         $u = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $script:Root 'Functions\UI-Status.ps1')
@@ -281,12 +297,40 @@ Describe 'Server-Backup: VM-Dateien auf dem Laufwerk der Host-Sicherung (Warnung
         @(Get-HMSbPreflight $null @($v) @() 'X:' (Get-Date) 60 | Where-Object { $_.Kind -eq 'HostVolume' }).Count | Should -Be 0
         @(Get-HMSbPreflight $null @() @() 'X:' (Get-Date) 60 -HostSystem | Where-Object { $_.Kind -eq 'HostVolume' }).Count | Should -Be 0
     }
-    It 'Lauf und Zeitplan: Warnung kommt ins Protokoll (Vorab-Pruefung), in die Hinweise und als Notiz in die Karte; Pruefpunkt-Pfad wird gelesen' {
-        $script:EngSrc | Should -Match "'HostVolume' \{ \`$\(if \(\`$pf\.Short\)"
+    It 'Lauf: Warnung steht im Protokoll und im Bericht, aber nicht als Notiz (Verlauf, Karte, Ereignis); Pruefpunkt-Pfad wird gelesen' {
+        $script:EngSrc | Should -Match '\$hostVolWarn = \$pf; continue'
+        $script:EngSrc | Should -Not -Match "'HostVolume' \{ \`$\(if"
         $script:EngSrc | Should -Match 'SnapshotPath = "\$\(\$vm\.SnapshotFileLocation\)"'
-        $m = New-HMSbNotifyMessage -Result ([pscustomobject]@{ Status = 'OK'; Notes = @('Hinweis: VM-Dateien auf C:, das auch die Host-Sicherung sichert: VM-A (Konfiguration).'); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = 'VM-A' }) -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1'
-        @($m.Lines | Where-Object { $_ -match '^Hinweis: VM-Dateien auf C:' }).Count | Should -Be 1
-        $m.Level | Should -Be 'OK'
+        # die Schleife meldet Protokoll und Hinweis (Bericht) VOR dem continue
+        $s = $script:EngSrc
+        $s.IndexOf('Write-HMSbLog "Vorab-Pruefung: $($pf.Text)"') | Should -BeLessThan $s.IndexOf('$hostVolWarn = $pf; continue')
+    }
+    It 'Fehlschlag der VM-Sicherung: moegliche Ursache als eigene Zeile in der Karte, nicht doppelt als Hinweis' {
+        $res = [pscustomobject]@{ Status = 'Error'; Notes = @('Moegliche Ursache: VM-Dateien auf C: (VM-A)'); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 1; SizeBytes = [long]1GB; FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = ''; ErrorText = 'VMs: Fehler (0x80070091)'; PossibleCause = 'VM-Dateien auf C: (VM-A)' }
+        $m = New-HMSbNotifyMessage -Result $res -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1'
+        @($m.Lines | Where-Object { $_ -eq 'Moegliche Ursache: VM-Dateien auf C: (VM-A)' }).Count | Should -Be 1
+        @($m.Lines | Where-Object { $_ -match '^Hinweis: Moegliche' }).Count | Should -Be 0
+        @($m.Lines | Where-Object { $_ -match '^Grund: ' }).Count | Should -Be 1
+        $res.PossibleCause = ''
+        @((New-HMSbNotifyMessage -Result $res -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1').Lines | Where-Object { $_ -match 'Moegliche Ursache' }).Count | Should -Be 0
+        $script:EngSrc | Should -Match '\$res\.PossibleCause = '
+        $script:EngSrc | Should -Match "' Moegliche Ursache: ' \+ \`$causeTxt"
+    }
+    It 'Start-Rueckfrage: Hinweis "nur VM-Konfiguration auf C:" entfaellt fuer VMs, die die neue Warnung nennt' {
+        $script:UiSrc | Should -Match 'Get-HMSbHostSysOverlap \$viSel'
+        $script:UiSrc | Should -Match 'ConfigOnly -and \$ovNames -contains'
+        # Format-Funktion bleibt fuer nicht gewaehlte VMs unveraendert
+        $v = @([pscustomobject]@{ Name = 'VM-X'; Paths = @(); VmPath = "$($script:Sys)\v"; ConfigPath = "$($script:Sys)\v" })
+        Format-HMSbSysDriveVms (Get-HMSbSysDriveVms $v $script:Sys) $script:Sys | Should -Match 'nur VM-Konfiguration'
+        Format-HMSbSysDriveVms @() | Should -Be ''
+    }
+    It 'Cluster Shared Volumes unter dem Systemlaufwerk zaehlen nicht als Systemlaufwerk' {
+        $v = New-HVm 'VM-CSV' @("$($script:Sys)\ClusterStorage\Volume1\a.vhdx") "$($script:Sys)\ClusterStorage\Volume1\VM-CSV" "$($script:Sys)\ClusterStorage\Volume1\VM-CSV" 1 "$($script:Sys)\ClusterStorage\Volume1\Snap"
+        @(Get-HMSbHostSysOverlap @($v) $script:Sys).Count | Should -Be 0
+        $w = New-HVm 'VM-W' @("$($script:Sys)\ClusterStorageX\a.vhdx") '' ''
+        @(Get-HMSbHostSysOverlap @($w) $script:Sys).Count | Should -Be 1
+        $x = New-HVm 'VM-X' @("$($script:Sys.ToLower())\clusterstorage\Volume2\a.vhdx", "$($script:Sys)\VMs\b.vhdx") '' ''
+        @((Get-HMSbHostSysOverlap @($x) $script:Sys)[0].Kinds) | Should -Be @('Festplatte')
     }
     It 'Get-HMSbVmList liefert den Pruefpunkt-Pfad der VM mit' {
         # Ersatz-Befehle, falls das Hyper-V-Modul fehlt (Pester kann nur vorhandene Befehle mocken)
@@ -298,5 +342,58 @@ Describe 'Server-Backup: VM-Dateien auf dem Laufwerk der Host-Sicherung (Warnung
         $l = @(Get-HMSbVmList)
         $l[0].SnapshotPath | Should -Be 'X:\Snap'
         $l[0].Checkpoints | Should -Be 1
+    }
+}
+
+Describe 'Server-Backup: Nachbesserung - Ueberschriften, Mehrzahl, Sperrmerker, Absicherung' {
+    It 'Ueberschriftszeilen mit Doppelpunkt und reine Verweise auf Protokolldateien sind kein Grund' {
+        $in = @('Log of files for which backup failed:', 'Protokoll der Dateien, fuer die die Sicherung fehlgeschlagen ist:', 'Fehlerprotokoll: X:\Logs\Backup_Error-01-12-2026.log', 'X:\Logs\Backup_Error-01-12-2026.log',
+            'The backup operation failed with error 0x80070091: the directory is not empty.', 'Der Sicherungsvorgang ist fehlgeschlagen.')
+        $r = @(Get-HMSbWbadminErrorText $in)
+        $r.Count | Should -Be 2
+        $r[0] | Should -Match '0x80070091'
+        $r[1] | Should -Be 'Der Sicherungsvorgang ist fehlgeschlagen.'
+        @(Get-HMSbWbadminErrorText @('Log of files for which backup failed:', 'Protokoll der Dateien, fuer die die Sicherung fehlgeschlagen ist:')).Count | Should -Be 0
+        # Zeile mit Fehlercode bleibt auch mit Doppelpunkt am Ende
+        @(Get-HMSbWbadminErrorText @('Fehler 0x80070091:')).Count | Should -Be 1
+    }
+    It 'Mehrzahl und Einzahl: alle Kombinationen 0 / 1 / n als Satz' {
+        function New-HM([int]$On, [int]$Off) {
+            $l = New-Object System.Collections.ArrayList
+            for ($i = 0; $i -lt $On; $i++) { [void]$l.Add([pscustomobject]@{ Name = "ON-$i"; OfflineHint = '' }) }
+            for ($i = 0; $i -lt $Off; $i++) { [void]$l.Add([pscustomobject]@{ Name = "OFF-$i"; OfflineHint = 'x' }) }
+            , @($l.ToArray())
+        }
+        Get-HMSbVmModeText (New-HM 0 0) | Should -Be 'Online-Sicherung ueber VSS, VMs laufen weiter'
+        Get-HMSbVmModeText (New-HM 1 0) | Should -Be 'Online-Sicherung ueber VSS, VMs laufen weiter'
+        Get-HMSbVmModeText (New-HM 3 0) | Should -Be 'Online-Sicherung ueber VSS, VMs laufen weiter'
+        Get-HMSbVmModeText (New-HM 0 1) | Should -Be 'die VM ist nur offline sicherbar und wird kurz angehalten (siehe unten)'
+        Get-HMSbVmModeText (New-HM 0 2) | Should -Be 'alle 2 VMs nur offline sicherbar, sie werden kurz angehalten (siehe unten)'
+        Get-HMSbVmModeText (New-HM 1 1) | Should -Be '1 online ueber VSS, 1 nur offline (siehe unten)'
+        Get-HMSbVmModeText (New-HM 2 3) | Should -Be '2 online ueber VSS, 3 nur offline (siehe unten)'
+        $script:UiSrc | Should -Match 'Server laufen weiter\. VM-Sicherung: \$\(Get-HMSbVmModeText'
+    }
+    It 'Sperrmerker: zweiter Eintritt endet still, Zuruecksetzen in finally, Knopf fuer die Dauer gesperrt' {
+        $u = $script:UiSrc
+        $b = [regex]::Match($u, '(?s)function Start-HMSbBackup \{.*?\r?\n\}\r?\n').Value
+        $b | Should -Match 'if \(\$script:SbStartBusy\) \{ return \}'
+        $b.IndexOf('if ($script:SbStartBusy) { return }') | Should -BeLessThan $b.IndexOf('$script:SbStartBusy = $true')
+        $b.IndexOf('$script:SbStartBusy = $true') | Should -BeLessThan $b.IndexOf('Get-HMSbListState')
+        $b | Should -Match '(?s)\} finally \{.{0,300}?\$script:SbStartBusy = \$false'
+        $b | Should -Match 'btnSbBackup\.IsEnabled = \$false'
+        $b | Should -Match 'if \(-not \$script:JobRunning -and \$null -ne \$sbBtnWas\) \{ \$ui\.btnSbBackup\.IsEnabled = \$sbBtnWas \}'
+        # AST: die Funktion parst und hat genau ein try/finally auf oberster Ebene mit dem Sperrmerker
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($u, [ref]$null, [ref]$null)
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-HMSbBackup' }, $true)
+        $fn | Should -Not -BeNullOrEmpty
+        $outer = @($fn.Body.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] -and $_.Finally })
+        $outer.Count | Should -BeGreaterOrEqual 1
+        $outer[-1].Finally.Extent.Text | Should -Match 'SbStartBusy = \$false'
+    }
+    It 'Neue Text-/Hinweisstellen im Hauptblock sind abgesichert (Fehler nur Debug-Zeile)' {
+        Mock Write-HMSbLog { }
+        Mock Get-HMSbWbadminErrorText { throw 'kaputt' }
+        @(Get-HMSbWbadminErrorTextSafe @('x') 'VMs').Count | Should -Be 0
+        Should -Invoke Write-HMSbLog -Times 1 -ParameterFilter { $Lvl -eq 'Debug' -and $Msg -match 'Grund \(VMs\) nicht ermittelt' }
     }
 }
