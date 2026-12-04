@@ -1107,7 +1107,7 @@ function Show-HMRemoteDialog {
           <TextBlock x:Name="lblCode" Text="--- ---" FontSize="38" FontFamily="Consolas" FontWeight="Bold" HorizontalAlignment="Center" Foreground="#FFF9E2AF"/>
           <TextBlock x:Name="lblPair" Foreground="#FFA6ADC8" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
-            <Button x:Name="btnNewCode" Content="Neuer Code" Style="{DynamicResource BtnBlue}" Padding="12,5"/>
+            <Button x:Name="btnNewCode" Content="Neuer Code" Style="{DynamicResource BtnDefault}" Padding="12,5"/>
           </StackPanel>
           <TextBlock Text="Adresse fuer den QR-Code:" Foreground="#FFA6ADC8" Margin="0,10,0,2"/>
           <ComboBox x:Name="cmbIp" Height="26" Padding="6,3" ToolTip="Hat der PC mehrere Adressen (z. B. LAN und WLAN): die waehlen, die das Handy erreicht"/>

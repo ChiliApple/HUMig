@@ -97,8 +97,8 @@ Describe 'Signieren: Ablauf in der Oberflaeche (Attrappen statt GitHub und Zerti
         function Get-HMSignTokenFile { Join-Path $TestDrive 'token' }
         function Out-Console { param($m, $l) $script:Lines.Add("$l|$m") }
         function Invoke-UpdateCheck { }
-        function Confirm-Action { param($m, $t) $script:Confirms.Add("$m"); return $script:ConfirmAnswer }
-        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default) $script:Dialogs.Add(@{ Text = $Text; Default = $Default }); return $script:MisAnswer }
+        function Confirm-Action { param($m, $t, $YesColor) $script:Confirms.Add("$m"); return $script:ConfirmAnswer }
+        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $YesColor) $script:Dialogs.Add(@{ Text = $Text; Default = $Default }); return $script:MisAnswer }
         # Hintergrundlaeufe der Reihe nach mit vorbereiteten Antworten, keine echten Laeufe
         # mit $script:Defer werden die Laeufe nur vorgemerkt und spaeter einzeln beendet (Klick waehrend der Pruefung)
         function Invoke-AsyncCommand { param($ScriptBlock, $ArgumentList, $TimeoutSec, $State, $OnComplete) $run = @{ Args = $ArgumentList; Timeout = $TimeoutSec; State = $State; OnComplete = $OnComplete }; $script:Runs.Add($run); if ($script:Defer) { $script:Pending.Enqueue($run); return }; $res = $script:Answers.Dequeue(); & $OnComplete $res $State }

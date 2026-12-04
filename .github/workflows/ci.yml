@@ -36,7 +36,7 @@ jobs:
     name: Autor-Pruefung (nur ChiliApple)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (auf Commit festgelegt)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (auf Commit festgelegt)
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -71,7 +71,7 @@ jobs:
     name: Pruefungen (Windows PowerShell 5.1)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (auf Commit festgelegt)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (auf Commit festgelegt)
         with:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
           persist-credentials: false
@@ -97,7 +97,7 @@ jobs:
     outputs:
       tag: ${{ steps.rel.outputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (auf Commit festgelegt)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (auf Commit festgelegt)
         with:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
       - name: Release bestimmen bzw. als Vorab-Release anlegen
@@ -176,7 +176,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (auf Commit festgelegt)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (auf Commit festgelegt)
         with:
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false

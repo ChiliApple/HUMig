@@ -820,8 +820,10 @@ function Set-ConnectStatus([string]$Text, [string]$Color = '#FFA6E3A1') {
     # laeuft inzwischen ein neuer Vorgang, kein altes Ergebnis voranstellen; ein Verbindungsfehler bleibt rot
     if ($k -and -not $script:JobRunning) { Set-Status "$($k.Text) - $Text" $(if ($Color -eq '#FFF38BA8') { $Color } else { $k.Color }) } else { Set-Status $Text $Color }
 }
-function Confirm-Action([string]$Message, [string]$Title = 'HUMig', [hashtable]$Labels = $null) {
-    return ((Show-HMDialogBox -Owner $script:Window -Text $Message -Title $Title -Mode 'YesNo' -Icon 'Warning' -Labels $Labels) -eq 'Yes')
+function Confirm-Action([string]$Message, [string]$Title = 'HUMig', [hashtable]$Labels = $null, [string]$YesColor = '') {
+    # -YesColor nur weiterreichen, wenn gesetzt (Standard: Ja-Knopf rot bei Warnung, wie bisher)
+    $yc = @{}; if ($YesColor) { $yc.YesColor = $YesColor }
+    return ((Show-HMDialogBox -Owner $script:Window -Text $Message -Title $Title -Mode 'YesNo' -Icon 'Warning' -Labels $Labels @yc) -eq 'Yes')
 }
 $ui.rtbConsole.Add_MouseRightButtonUp({ Clear-ConsoleOutput -Window $script:Window; $_.Handled = $true })
 
@@ -2805,14 +2807,53 @@ $bx.Content = '.exe als Admin starten'; $bx.Style = $script:Window.FindResource(
 $bx.ToolTip = 'Programm, Installer oder Skript (.exe, .msi, .cmd, .bat) waehlen und an diesem PC als Administrator starten'
 $bx.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'Programme (*.exe;*.msi;*.cmd;*.bat)|*.exe;*.msi;*.cmd;*.bat'; if ($d.ShowDialog() -eq $true) { Start-Process -FilePath $d.FileName -Verb RunAs } })
 [void]$ui.pnlSysTools.Children.Add($bx)
-$bc = New-Object System.Windows.Controls.Button
-$bc.Content = 'Alle offenen Programme schliessen'; $bc.Style = $script:Window.FindResource('BtnDanger')
-$bc.ToolTip = 'Schliesst alle Programme mit Fenster ohne Rueckfrage (ausser PowerShell/HUMig) - z.B. vor einem lokalen Backup'
-$bc.Add_Click({
-    if (-not (Confirm-Action 'Alle Programme mit Fenster OHNE Rueckfrage schliessen (nicht gespeicherte Daten gehen verloren)?')) { return }
+# "Alle offenen Programme schliessen": bittet jedes Programm mit Fenster (CloseMainWindow), sich zu schliessen - kein hartes Beenden.
+# Programme mit ungespeicherten Daten zeigen ihre eigene Speichern-Abfrage, Programme im Infobereich und anderer Sitzungen bleiben.
+function Get-HMCloseCandidates {
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.Id -ne $PID -and $_.ProcessName -notmatch '^(powershell|pwsh|powershell_ise|explorer)$' })
+}
+# Bittet die Programme, sich zu schliessen; Rueckgabe: Prozess-IDs, bei denen die Aufforderung ankam (CloseMainWindow = $true)
+function Request-HMCloseWindows($Processes) {
+    $ids = New-Object System.Collections.Generic.List[int]
+    foreach ($pr in @($Processes)) { try { if ($pr.CloseMainWindow()) { $ids.Add([int]$pr.Id) } } catch { } }
+    return $ids.ToArray()
+}
+# Wie viele der angefragten Programme haben ihr Fenster noch offen (laufen und zeigen ein Hauptfenster)?
+function Get-HMStillOpenCount([int[]]$Ids) {
     $n = 0
-    foreach ($pr in @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -ne $PID -and $_.ProcessName -notmatch '^(powershell|pwsh|powershell_ise|explorer)$' })) { try { $pr.CloseMainWindow() | Out-Null; $n++ } catch { } }
-    Out-Console "$n Programme zum Schliessen aufgefordert" 'Success'
+    foreach ($id in @($Ids)) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowTitle) { $n++ } }
+    return $n
+}
+# Meldung der Konsole: Rueckgabe @(Text, Stufe). Asked = Aufforderungen, StillOpen = davon noch mit offenem Fenster
+function Get-HMCloseReport([int]$Asked, [int]$StillOpen, [int]$Found = 0) {
+    if ($Asked -le 0 -and $Found -gt 0) { return @($(if ($Found -eq 1) { '1 Programm mit Fenster gefunden, es hat die Aufforderung zum Schliessen aber nicht angenommen' } else { "$Found Programme mit Fenster gefunden, aber keines hat die Aufforderung zum Schliessen angenommen" }), 'Info') }
+    if ($Asked -le 0) { return @('Kein Programm mit Fenster gefunden', 'Info') }
+    $a = $(if ($Asked -eq 1) { '1 Programm' } else { "$Asked Programme" })
+    $open = [Math]::Max(0, [Math]::Min($StillOpen, $Asked))
+    if ($open -eq 0) { return @("$a zum Schliessen aufgefordert: $(if ($Asked -eq 1) { 'das Fenster ist zu' } else { 'alle Fenster sind zu' })", 'Success') }
+    $closed = $Asked - $open
+    return @("$a zum Schliessen aufgefordert: $closed zu, $open noch offen (z.B. wegen einer Speichern-Abfrage)", 'Info')
+}
+$bc = New-Object System.Windows.Controls.Button; $script:BtnCloseApps = $bc
+$bc.Content = 'Alle offenen Programme schliessen'; $bc.Style = $script:Window.FindResource('BtnDanger')
+$bc.ToolTip = "Bittet alle Programme mit Fenster, sich zu schliessen (ausser PowerShell, HUMig und Explorer), z.B. vor einem lokalen Backup. Programme mit ungespeicherten Daten fragen selbst nach, Programme im Infobereich bleiben offen. Nach etwa 3 Sekunden meldet die Konsole, wie viele zu sind."
+$bc.Add_Click({
+    if (-not (Confirm-Action "Alle Programme mit Fenster bitten, sich zu schliessen (ausser PowerShell, HUMig und Explorer)?`n`nProgramme mit nicht gespeicherten Daten fragen selbst nach, ob gespeichert werden soll. Programme im Infobereich bleiben offen.")) { return }
+    $cand = @(Get-HMCloseCandidates)
+    $ids = @(Request-HMCloseWindows $cand)
+    if (-not $ids.Count) { $r = Get-HMCloseReport 0 0 $cand.Count; Out-Console $r[0] $r[1]; return }
+    # bis zur Meldung gesperrt: ein zweiter Klick wuerde die gemerkten Programme ueberschreiben (zwei Meldungen)
+    $script:BtnCloseApps.IsEnabled = $false
+    # Ergebnis nach kurzer Wartezeit, ohne die Oberflaeche anzuhalten (Zeitgeber statt Warten)
+    $script:CloseAskedIds = $ids
+    $t = New-Object System.Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromSeconds(3)
+    $t.Add_Tick({
+        param($src)
+        $src.Stop()
+        try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { } finally { try { $script:BtnCloseApps.IsEnabled = $true } catch { } }
+    })
+    $t.Start()
 })
 [void]$ui.pnlSysTools.Children.Add($bc)
 
@@ -3397,9 +3438,9 @@ function Start-HMReleaseSigning {
                     param($cr, $ctx)
                     try {
                         $plan = Get-HMSignPlan $ctx.Tags (Get-HMSignChecks $ctx.Tags $cr)
-                        if (-not (Confirm-Action $plan.ConfirmText 'Release signieren')) { Stop-HMSigning; return }
+                        if (-not (Confirm-Action $plan.ConfirmText 'Release signieren' -YesColor '#FFFAB387')) { Stop-HMSigning; return }
                         $ans = ''
-                        if (@($plan.Mismatch).Count) { $ans = "$((Show-HMDialogBox -Owner $script:Window -Text $plan.MismatchText -Title 'Release signieren' -Mode 'YesNo' -Icon 'Warning' -Default 'No'))" }
+                        if (@($plan.Mismatch).Count) { $ans = "$((Show-HMDialogBox -Owner $script:Window -Text $plan.MismatchText -Title 'Release signieren' -Mode 'YesNo' -Icon 'Warning' -Default 'No' -YesColor '#FFFAB387'))" }
                         $dec = Get-HMSignDecision $plan $ans
                         # ausgelassene Releases sind kein Fehler (Hinweis) und gehen gar nicht erst an den Signier-Lauf
                         if (-not @($dec.SignTags).Count) {
@@ -3620,6 +3661,7 @@ $script:Window.Add_Closing({
         Wait-HMJobEnd $script:CurrentJob 30
     }
     try { Stop-HMRemote 'HUMig beendet' } catch { }
+    try { Clear-HMViewCopies } catch { }   # Ansicht-Kopien von Berichten (%ProgramData%\HUMig\Ansicht) dieser Sitzung loeschen
     Save-HMWindowState
     try { $us = Get-HMUiScaleSetting; if ([double]$us -ne [double]$script:SettingsBase.UiScale) { Save-LocalSetting 'UiScale' $us } } catch { }
     Remove-HMNotification
