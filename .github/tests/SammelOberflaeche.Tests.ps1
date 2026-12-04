@@ -629,6 +629,18 @@ Describe 'Ansichtskopie: Quelle nach Schutz der Datei pruefen (Get-HMSdRisk) und
             Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', 'A;;FA;;;BA', "A;;0x1200a9;;;$sid")) | Should -Be '' -Because "lesen $sid"
         }
     }
+    It 'Objekt-Eintrag (OA) mit Schreibrecht zaehlt wie ein normaler Eintrag: Risiko fuer Jeder, kein Risiko fuer SYSTEM oder nur Lesen' {
+        $g = '00000000-0000-0000-0000-00000000abcd'
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "OA;;FA;;$g;WD")) | Should -Match 'darf von S-1-1-0 geaendert werden'
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "OA;;FA;$g;;WD")) | Should -Match 'darf von S-1-1-0 geaendert werden'
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "OA;;FA;;$g;SY")) | Should -Be ''
+        Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "OA;;0x1200a9;;$g;WD")) | Should -Be ''
+    }
+    It 'Die Abfrage nach Domaene und lokalen Konten hat eine Zeitgrenze (haengt das Fenster nicht auf)' {
+        $t = Get-SoFnText $script:CommonAst @('Get-HMViewAuthInfo')
+        ([regex]::Matches($t, 'Get-CimInstance')).Count | Should -Be 2
+        ([regex]::Matches($t, 'Get-CimInstance[^\r\n|)]*-OperationTimeoutSec \d+')).Count | Should -Be 2
+    }
     It 'Jedes der Schreibrechte einzeln zaehlt: Schreiben, Anhaengen, Loeschen, Rechte aendern, Besitz, GENERIC_WRITE, GENERIC_ALL' {
         foreach ($m in '0x2', '0x4', '0x10', '0x40', '0x100', '0x10000', '0x40000', '0x80000', '0x40000000', '0x10000000') {
             Get-SoRisk (New-SoSddl $script:Fremd @('A;;FA;;;SY', "A;;${m};;;BU")) | Should -Match 'S-1-5-32-545' -Because $m

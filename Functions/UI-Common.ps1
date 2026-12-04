@@ -719,9 +719,9 @@ function Get-HMViewAuthInfo {
     if ($script:HMViewAuthInfo) { return $script:HMViewAuthInfo }
     $dom = $true; $auth = New-Object System.Collections.Generic.List[string]
     try {
-        $dom = [bool](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PartOfDomain
+        $dom = [bool](Get-CimInstance -ClassName Win32_ComputerSystem -OperationTimeoutSec 5 -ErrorAction Stop).PartOfDomain
         if (-not $dom) {
-            $loc = @(Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -ErrorAction Stop)
+            $loc = @(Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -OperationTimeoutSec 5 -ErrorAction Stop)
             foreach ($u in $loc) { if ("$($u.SID)" -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') { if (-not $auth.Contains($Matches[1])) { $auth.Add($Matches[1]) } } }
             if ($auth.Count -eq 0) { $dom = $true }
         }
@@ -753,7 +753,8 @@ function Get-HMSdRisk([string]$Sddl, [string]$DesktopSid = '', [string]$OwnSid =
         if ($OwnSid) { $ok += $OwnSid }
         $badMask = 0x10000000L -bor 0x40000000L -bor 0xD0156L   # GENERIC_ALL, GENERIC_WRITE, Schreiben/Anhaengen/EA/Attribute/Unterelemente loeschen, Loeschen, Rechte aendern, Besitz
         foreach ($ace in $dacl) {
-            if ($ace -isnot [System.Security.AccessControl.CommonAce]) { continue }
+            # Auch Objekt-Eintraege (OA) wirken auf die Datei wie ein normaler Eintrag: gleich pruefen. Unbekannte Art: Risiko
+            if ($ace -isnot [System.Security.AccessControl.QualifiedAce]) { return 'Sicherheitsbeschreibung enthaelt einen Eintrag unbekannter Art' }
             if ("$($ace.AceQualifier)" -ne 'AccessAllowed') { continue }
             if (([int]$ace.AceFlags -band 8) -ne 0) { continue }   # nur vererbend (InheritOnly): gilt nicht fuer diese Datei
             if (([long]$ace.AccessMask -band $badMask) -eq 0) { continue }
