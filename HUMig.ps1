@@ -785,6 +785,10 @@ foreach ($n in @('btnWizard', 'btnRemote', 'brdMonBackup', 'brdMonRestore', 'brd
     'lblAuLocation', 'pnlAuSources', 'btnAuSourceAdd', 'btnAuExclAdd', 'btnAuExclDel', 'lstAuExcl', 'dgAuHistory')) { $ui[$n] = Get-UI $n }
 Initialize-HMTaskbar
 $script:RowConsole = $ui.rowConsole
+# Trenner und Restore-Knoepfe (Namen hier statt in der langen Liste oben); Trenner merkt Register-HMSplitter (UI-Shell.ps1)
+foreach ($n in @('splConsole', 'splRestore', 'rowRestoreList', 'rowRestoreModules', 'btnRestoreAllOn', 'btnRestoreAllOff')) { $ui[$n] = Get-UI $n }
+Register-HMSplitter -Name 'splConsole' -Splitter $ui.splConsole -First $ui.rowConsole -Min 90 -LegacyKey 'ConsoleHeight'
+Register-HMSplitter -Name 'splRestore' -Splitter $ui.splRestore -First $ui.rowRestoreList -Second $ui.rowRestoreModules
 if ($script:LogoImage) { $ui.imgLogo.Source = $script:LogoImage }
 $ui.lblSubTitle.Text = "Benutzerprofil-Migration  v$($script:Version)"
 
@@ -1282,6 +1286,8 @@ $cmPre.Add_Opened({
 $ui.cmbPreset.ContextMenu = $cmPre
 $ui.btnAllOn.Add_Click({ foreach ($c in $script:BackupChecks.Values) { $c.IsChecked = $true } })
 $ui.btnAllOff.Add_Click({ foreach ($c in $script:BackupChecks.Values) { $c.IsChecked = $false }; Sync-ExtraFoldersCheck })
+$ui.btnRestoreAllOn.Add_Click({ [void](Set-HMModuleChecks $script:RestoreChecks $true) })
+$ui.btnRestoreAllOff.Add_Click({ [void](Set-HMModuleChecks $script:RestoreChecks $false) })
 
 foreach ($t in @(1, 4, 8, 16, 32, 64, 128)) { [void]$ui.cmbThreads.Items.Add("$t") }
 $ui.cmbThreads.SelectedItem = "$([int]$script:Settings.Threads)"
@@ -2306,6 +2312,7 @@ function Update-HMBackupMultiUi {
 }
 $ui.dgBackups.Add_SelectionChanged({
     Update-HMBackupMultiUi
+    Update-HMRestoreSelButtons
     if (Test-HMBackupMulti) {
         $script:SelectedBackup = $null
         $ui.lblRestoreInfo.Text = "$(@($ui.dgBackups.SelectedItems).Count) Backups markiert - 'Loeschen' gilt fuer alle markierten; Restore, Bericht, Pruefen usw. brauchen genau ein markiertes Backup"
