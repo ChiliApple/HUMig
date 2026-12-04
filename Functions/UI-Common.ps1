@@ -808,13 +808,98 @@ function Test-HMViewSource([string]$Path, [scriptblock]$OwnerCheck = $null, [lon
         return (Set-HMViewWhy 'Quelle: Besitzer nicht vertrauenswuerdig')
     } catch { return (Set-HMViewWhy "Quelle: Pruefung nicht moeglich ($($_.Exception.Message))") }
 }
+# Geoeffneten Strom ganz in den Speicher lesen, hoechstens -MaxBytes. Rueckgabe: Bytes, $null = groesser (auch wenn die Datei nach der
+# Groessenpruefung noch gewachsen ist).
+function Read-HMViewBytes($Stream, [long]$MaxBytes) {
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $buf = New-Object byte[] 81920
+        while (($n = $Stream.Read($buf, 0, $buf.Length)) -gt 0) {
+            if (($ms.Length + $n) -gt $MaxBytes) { return $null }
+            $ms.Write($buf, 0, $n)
+        }
+        return , $ms.ToArray()
+    } finally { $ms.Dispose() }
+}
+# Berichte, auf die eine kopierte HTML-Datei verweist (Uebersicht: Spalte Protokoll), in denselben Ansichtsordner mitkopieren und die
+# Verweise im Text umschreiben. Rueckgabe: die (geaenderten) Bytes der Datei. Mitkopiert wird nur, was alle Bedingungen erfuellt:
+# Verweis relativ in der Form <Ordner>/Bericht_<...>.html (kein Schema, kein Laufwerk, kein \, kein . oder ..), Ziel liegt unter dem Ordner
+# der Quelldatei, und die Datei besteht dieselbe Pruefung wie die Quelle selbst (Test-HMViewSource am geoeffneten Handle: keine Verknuepfung,
+# ein Hardlink, Pfad stimmt, Groesse, Schutz). Die Kopien liegen FLACH im Ansichtsordner (vNNN_<Dateiname>), keine Unterordner (das
+# Aufraeumen loescht nur Ordner, die nur Dateien enthalten). Verweisen wird nur eine Ebene tief gefolgt. Grenzen: -MaxLinks Dateien,
+# -MaxTotal Bytes zusammen. Was nicht mitgeht, behaelt seinen Verweis (fuehrt in der Kopie ins Leere) und zaehlt als Failed.
+# Der Text wird als Latin-1 behandelt (jedes Byte bleibt, wie es ist; die Verweise selbst sind ASCII). Fehler gehen nie nach aussen:
+# dann kommen die unveraenderten Bytes zurueck. Zahlen stehen in $script:HMViewLinked (Copied, Failed).
+function Copy-HMViewLinks([byte[]]$Bytes, [string]$SrcFile, [string]$Sub, [string]$Sid, [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [int]$MaxLinks = 500, [long]$MaxTotal = 209715200) {
+    $res = [pscustomobject]@{ Copied = 0; Failed = 0 }
+    $script:HMViewLinked = $res
+    $whyBefore = $script:HMViewWhy
+    try {
+        $lat = [System.Text.Encoding]::GetEncoding(28591)
+        $text = $lat.GetString($Bytes)
+        $ms = [regex]::Matches($text, '(?i)(?<=\shref=")[^"#?<>]+(?=")')
+        if ($ms.Count -eq 0) { return , $Bytes }
+        $SrcFile = [System.IO.Path]::GetFullPath($SrcFile)
+        $base = [System.IO.Path]::GetDirectoryName($SrcFile).TrimEnd('\')
+        $map = @{}          # Verweistext -> neuer Verweis ('' = bleibt)
+        $done = @{}         # voller Pfad (klein) -> neuer Verweis
+        $total = 0L
+        foreach ($m in $ms) {
+            $h = $m.Value
+            if ($map.ContainsKey($h)) { continue }
+            $map[$h] = ''
+            if (($h -notmatch '(?i)\.html?$') -or ($h -match '^(?i)[a-z][a-z0-9+.\-]*:')) { continue }     # andere Dateien und Adressen mit Schema (Internet): kein Bericht, zaehlt nicht
+            $rel = ''
+            try { $rel = [System.Uri]::UnescapeDataString($h) } catch { $res.Failed++; continue }
+            if (($rel -match '[:\\]') -or $rel.StartsWith('/') -or ($rel.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0)) { $res.Failed++; continue }
+            $parts = @($rel -split '/')
+            # nur das, was die Uebersicht selbst erzeugt: <Backup-Ordner>/Bericht_<...>.html
+            if (($parts.Count -ne 2) -or ($parts[1] -notmatch '^(?i)Bericht_[^/]*\.html?$') -or (@($parts | Where-Object { (-not $_) -or ($_ -match '^\.+$') -or ($_ -ne $_.Trim()) -or ($_.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) }).Count -gt 0)) { $res.Failed++; continue }
+            $full = ''
+            try { $full = [System.IO.Path]::GetFullPath((Join-Path $base ($parts -join '\'))) } catch { $res.Failed++; continue }   # z.B. Pfad zu lang (Windows PowerShell 5.1)
+            if ((-not $full.StartsWith($base + '\', [System.StringComparison]::OrdinalIgnoreCase)) -or ($full -ieq $SrcFile)) { $res.Failed++; continue }
+            $key = $full.ToLowerInvariant()
+            if ($done.ContainsKey($key)) { $map[$h] = $done[$key]; continue }
+            $done[$key] = ''
+            if ($res.Copied -ge $MaxLinks) { $res.Failed++; continue }
+            $in = $null
+            try {
+                if (-not [System.IO.File]::Exists($full)) { $res.Failed++; continue }
+                $in = [System.IO.File]::Open($full, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+                if (-not (Test-HMViewSource $full $OwnerCheck $MaxBytes $in $Sid $SdProvider)) { $res.Failed++; continue }
+                $b = Read-HMViewBytes $in $MaxBytes
+                if (($null -eq $b) -or (($total + $b.Length) -gt $MaxTotal)) { $res.Failed++; continue }
+                $name = ('v{0:d3}_' -f ($res.Copied + 1)) + [System.IO.Path]::GetFileName($full)
+                $out = [System.IO.File]::Open((Join-Path $Sub $name), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try { $out.Write($b, 0, $b.Length) } finally { $out.Dispose() }
+                $total += $b.Length
+                $res.Copied++
+                $new = [System.Uri]::EscapeUriString($name)
+                $done[$key] = $new; $map[$h] = $new
+            } catch { $res.Failed++ } finally { if ($in) { $in.Dispose() } }
+        }
+        if ($res.Copied -eq 0) { return , $Bytes }
+        $sb = New-Object System.Text.StringBuilder
+        $pos = 0
+        foreach ($m in $ms) {
+            $new = $map[$m.Value]
+            if (-not $new) { continue }
+            [void]$sb.Append($text, $pos, $m.Index - $pos).Append($new)
+            $pos = $m.Index + $m.Length
+        }
+        [void]$sb.Append($text, $pos, $text.Length - $pos)
+        return , $lat.GetBytes($sb.ToString())
+    } catch { return , $Bytes } finally { $script:HMViewWhy = $whyBefore }
+}
 # Eine Datei fuer den Desktop-Benutzer lesbar kopieren: <Root>\<zufaelliger Name>\<Dateiname>. Rueckgabe: Pfad der Kopie, '' = nicht moeglich.
+# Berichte, auf die die Datei verweist, gehen mit (Copy-HMViewLinks, -NoLinks schaltet das ab).
 # Root = Ordner "Ansicht" (Standard %ProgramData%\HUMig\Ansicht, dann gilt immer -RequireTrustedOwner); nur SYSTEM/Administratoren,
 # der Unterordner zusaetzlich Lesen fuer $Sid. Quelle: wird zuerst geoeffnet (dann nicht mehr austauschbar) und danach geprueft
 # (Test-HMViewSource), kopiert wird aus dem geoeffneten Strom. -FullControlSid: weitere Konten mit Vollzugriff (nur fuer Tests ohne Adminrechte).
-function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch]$RequireTrustedOwner, [string[]]$FullControlSid = @(), [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null) {
+function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch]$RequireTrustedOwner, [string[]]$FullControlSid = @(), [scriptblock]$OwnerCheck = $null, [long]$MaxBytes = 52428800, [scriptblock]$SdProvider = $null, [switch]$NoLinks) {
     $in = $null
     $script:HMViewWhy = ''
+    $script:HMViewLinked = [pscustomobject]@{ Copied = 0; Failed = 0 }
     $step = 'Kopie'
     try {
         if (-not $Path -or -not $Sid) { [void](Set-HMViewWhy 'Quelle: Pfad oder Benutzer fehlt'); return '' }
@@ -837,8 +922,11 @@ function New-HMViewCopy([string]$Path, [string]$Sid, [string]$Root = '', [switch
         if (Test-HMReparse $sub) { [void](Set-HMViewWhy "Ansichtsordner: $sub ist eine Verknuepfung"); return '' }
         $step = 'Kopieren'
         $dst = Join-Path $sub ([System.IO.Path]::GetFileName($Path))
+        $bytes = Read-HMViewBytes $in $MaxBytes
+        if ($null -eq $bytes) { [void](Set-HMViewWhy "Quelle: groesser als $MaxBytes Bytes"); return '' }
+        if (-not $NoLinks) { $bytes = Copy-HMViewLinks -Bytes $bytes -SrcFile $Path -Sub $sub -Sid $Sid -OwnerCheck $OwnerCheck -MaxBytes $MaxBytes -SdProvider $SdProvider }
         $out = [System.IO.File]::Open($dst, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        try { $in.CopyTo($out) } finally { $out.Dispose() }
+        try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
         return $dst
     } catch { [void](Set-HMViewWhy "${step}: $($_.Exception.Message)"); return '' } finally { if ($in) { $in.Dispose() } }
 }
@@ -925,6 +1013,16 @@ function Get-HMViewUserSid([string]$DesktopSid, [int]$ElevationType = -1) {
     } catch { }
     return ''
 }
+# Satzteil der Konsolenmeldung zu den Verweisen in der Kopie (rein): mitkopierte Berichte, nicht mitkopierte, sonst der allgemeine Hinweis
+function Get-HMViewLinkNote($Linked) {
+    $c = 0; $f = 0
+    if ($Linked) { $c = [int]$Linked.Copied; $f = [int]$Linked.Failed }
+    $t = ''
+    if ($c -eq 1) { $t += ' 1 verlinkter Bericht ist mitkopiert.' } elseif ($c -gt 1) { $t += " $c verlinkte Berichte sind mitkopiert." }
+    if ($f -eq 1) { $t += ' 1 verlinkter Bericht liess sich nicht mitkopieren, der Verweis darauf funktioniert in der Kopie nicht.' } elseif ($f -gt 1) { $t += " $f verlinkte Berichte liessen sich nicht mitkopieren, die Verweise darauf funktionieren in der Kopie nicht." }
+    if ($c -gt 0) { return $t + ' Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.' }
+    return $t + ' Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.'
+}
 # Pfad, den der Browser oeffnen soll: Original, oder bei nicht lesbarer Datei eine Kopie in %ProgramData%\HUMig\Ansicht
 function Get-HMViewablePath([string]$Path, [string]$DesktopSid, [int]$ElevationType = -1) {
     try {
@@ -944,7 +1042,7 @@ function Get-HMViewablePath([string]$Path, [string]$DesktopSid, [int]$ElevationT
         # alte Reste frueherer Sitzungen erst jetzt, nachdem die ganze Kette geprueft ist (macht Clear-HMViewCopies selbst streng)
         if (-not $script:HMViewSwept) { $script:HMViewSwept = $true; Clear-HMViewCopies -OlderThanDays 1 }
         if (Get-Command Out-Console -ErrorAction SilentlyContinue) {
-            Out-Console "Der Browser von $who darf den geschuetzten Backup-Ordner nicht lesen - Kopie des Berichts zur Ansicht geoeffnet (wird beim Beenden geloescht). Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht." 'Info'
+            Out-Console ("Der Browser von $who darf den geschuetzten Backup-Ordner nicht lesen - Kopie des Berichts zur Ansicht geoeffnet (wird beim Beenden geloescht)." + (Get-HMViewLinkNote $script:HMViewLinked)) 'Info'
         }
         return $copy
     } catch {

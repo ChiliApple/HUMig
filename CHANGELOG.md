@@ -11,7 +11,8 @@
   - Der Status des Backups oder Restores ändert sich dadurch nicht.
 - **Berichte auf fremden PCs:** Darf der Browser des angemeldeten Benutzers den geschützten Backup-Ordner nicht lesen, öffnet HUMig Übersicht und Berichte als Kopie aus einem geschützten Ansichtsordner.
   - Die Kopie wird beim Beenden von HUMig gelöscht.
-  - Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.
+  - Berichte, auf die die Übersicht verweist (Spalte Protokoll), gehen in die Kopie mit.
+  - Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.
 ### 🎨 Oberfläche
 - **Alle offenen Programme schließen:** Knopf, Rückfrage und Hilfetext sagen jetzt, was passiert: Die Programme werden gebeten, sich zu schließen, fragen bei ungespeicherten Daten selbst nach, Programme im Infobereich bleiben offen.
   - Nach etwa 3 Sekunden meldet die Konsole, wie viele Programme zu sind.
@@ -37,7 +38,7 @@
 - **Berichtskopie:** Das Öffnen im Browser eines anderen Kontos ist nicht am echten Gerät geprüft. Freigaben über Gruppen zählen nicht als lesbar, dann entsteht eine unnötige Kopie.
 - **Warnung zu VM-Dateien:** Sie erkennt nur das Systemlaufwerk, nicht als Ordner eingebundene Laufwerke.
 ### ✅ Qualität
-- **Tests:** 1189 bestanden.
+- **Tests:** 1196 bestanden.
 
 ## v2.1.34 - 2026-12-04
 ### 📁 Backup-Ordner

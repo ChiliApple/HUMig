@@ -23,7 +23,7 @@ BeforeAll {
     $script:MainAst = Get-SoAst 'HUMig.ps1'
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
-    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'Read-HMViewBytes', 'Copy-HMViewLinks', 'Get-HMViewLinkNote', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
     . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
@@ -771,5 +771,108 @@ Describe 'Ansichtskopie: Gruende der Ablehnung stehen in HMViewWhy und in der Me
         Mock New-HMViewCopy { throw 'kaputt' }
         Get-HMViewablePath $script:Src $script:UserSid | Should -Be $script:Src
         $script:Con[0] | Should -Match 'Fehler: kaputt'
+    }
+}
+
+Describe 'Ansichtskopie: verlinkte Berichte gehen mit (Copy-HMViewLinks)' {
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $script:Dir)
+        $script:Par = Join-Path $script:Dir 'Par'
+        New-HMLockedDir $script:Par @(, @($script:Me, 'FullControl'))
+        $script:Ans = Join-Path $script:Par 'Ansicht'
+        $script:Bak = Join-Path $script:Dir 'BACKUPS'
+        $script:Sub = Join-Path $script:Bak '2026-01-01_PC_Test'
+        [void](New-Item -ItemType Directory -Path $script:Sub)
+        $r = @(, @('S-1-5-18', 'FullControl', 'Allow'))
+        New-SoFile (Join-Path $script:Sub 'Bericht_A.html') '<html>A</html>' $r
+        New-SoFile (Join-Path $script:Sub 'Bericht_B C.html') '<html>B</html>' $r
+        New-SoFile (Join-Path $script:Sub 'Notiz.txt') 'Text' $r
+        New-SoFile (Join-Path $script:Dir 'aussen.html') '<html>aussen</html>' $r
+        $script:Src = Join-Path $script:Bak 'Backups.html'
+        $script:Html = '<html>' + [string][char]0xE4 + [string][char]0x20AC + '<a href="2026-01-01_PC_Test/Bericht_A.html">A</a><a href="2026-01-01_PC_Test/Bericht_B%20C.html">B</a>' +
+            '<a href="2026-01-01_PC_Test/Bericht_A.html">A nochmal</a><a href="../aussen.html">x</a><a href="2026-01-01_PC_Test/fehlt.html">f</a>' +
+            '<a href="https://example.org/seite.html">w</a><a href="2026-01-01_PC_Test/Notiz.txt">t</a><a href="2026-01-01_PC_Test%5CBericht_A.html">bs</a></html>'
+        New-SoFile $script:Src $script:Html $r
+    }
+    It 'Berichte unter dem Ordner der Quelle liegen flach neben der Kopie, Verweise sind umgeschrieben, der Rest bleibt Byte fuer Byte' {
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me)
+        $c | Should -Not -BeNullOrEmpty
+        $d = Split-Path -Parent $c
+        @(Get-ChildItem -LiteralPath $d -Directory).Count | Should -Be 0
+        (@(Get-ChildItem -LiteralPath $d -File | ForEach-Object { $_.Name } | Sort-Object) -join '|') | Should -Be 'Backups.html|v001_Bericht_A.html|v002_Bericht_B C.html'
+        [System.IO.File]::ReadAllText((Join-Path $d 'v001_Bericht_A.html')) | Should -Be '<html>A</html>'
+        [System.IO.File]::ReadAllText((Join-Path $d 'v002_Bericht_B C.html')) | Should -Be '<html>B</html>'
+        Test-HMFileReadableBy (Join-Path $d 'v001_Bericht_A.html') $script:UserSid | Should -BeTrue
+        $want = $script:Html.Replace('href="2026-01-01_PC_Test/Bericht_A.html"', 'href="v001_Bericht_A.html"').Replace('href="2026-01-01_PC_Test/Bericht_B%20C.html"', 'href="v002_Bericht_B%20C.html"')
+        [System.IO.File]::ReadAllText($c) | Should -BeExactly $want
+        $script:HMViewLinked.Copied | Should -Be 2
+        $script:HMViewLinked.Failed | Should -Be 3     # ../aussen.html, fehlt.html, Verweis mit \ ; Internet-Adresse und .txt zaehlen nicht
+        $script:HMViewWhy | Should -Be ''
+        Remove-HMViewFolder $d $script:Ans { param($p) $true } | Should -BeTrue
+    }
+    It 'Verlinkter Bericht, den normale Benutzer aendern koennten, oder mit zweitem Hardlink: geht nicht mit, Verweis bleibt' {
+        $u = "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;BU)"
+        $ok = "O:S-1-5-21-1111111111-2222222222-3333333333-1001G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)"
+        $script:SoSd = @{ u = $u; ok = $ok }
+        [void](cmd /c mklink /H (Join-Path $script:Sub 'zweit.html') (Join-Path $script:Sub 'Bericht_B C.html') 2>&1)
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -SdProvider { param($p) if ($p -like '*Bericht_A.html') { $script:SoSd.u } else { $script:SoSd.ok } }
+        $c | Should -Not -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 1
+        [System.IO.File]::ReadAllText($c) | Should -BeExactly $script:Html
+        $script:HMViewLinked.Copied | Should -Be 0
+        $script:HMViewLinked.Failed | Should -Be 5
+    }
+    It 'Verknuepfungs-Ordner im Verweis: geht nicht mit' {
+        $ziel = Join-Path $script:Dir 'woanders'; [void](New-Item -ItemType Directory -Path $ziel)
+        New-SoFile (Join-Path $ziel 'Bericht_J.html') '<html>J</html>' @(, @('S-1-5-18', 'FullControl', 'Allow'))
+        [void](cmd /c mklink /J (Join-Path $script:Bak 'link') $ziel 2>&1)
+        try {
+            Test-Path -LiteralPath (Join-Path $script:Bak 'link\Bericht_J.html') | Should -BeTrue -Because 'die Verknuepfung muss fuer diesen Test bestehen'
+            [System.IO.File]::WriteAllText($script:Src, '<html><a href="link/Bericht_J.html">J</a></html>')   # Rechte der Datei bleiben
+            $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me)
+            $c | Should -Not -BeNullOrEmpty
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 1
+            $script:HMViewLinked.Failed | Should -Be 1
+        } finally { [void](cmd /c rmdir (Join-Path $script:Bak 'link') 2>&1) }
+    }
+    It 'Grenzen: Anzahl und Gesamtgroesse; -NoLinks kopiert nur die Datei selbst' {
+        $b = [System.IO.File]::ReadAllBytes($script:Src)
+        $d1 = Join-Path $script:Par 'g1'; New-HMLockedDir $d1 @(, @($script:Me, 'FullControl'))
+        [void](Copy-HMViewLinks -Bytes $b -SrcFile $script:Src -Sub $d1 -Sid $script:UserSid -MaxLinks 1)
+        $script:HMViewLinked.Copied | Should -Be 1
+        @(Get-ChildItem -LiteralPath $d1 -File).Count | Should -Be 1
+        $d2 = Join-Path $script:Par 'g2'; New-HMLockedDir $d2 @(, @($script:Me, 'FullControl'))
+        [void](Copy-HMViewLinks -Bytes $b -SrcFile $script:Src -Sub $d2 -Sid $script:UserSid -MaxTotal 20)
+        $script:HMViewLinked.Copied | Should -Be 1
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me) -NoLinks
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 1
+        [System.IO.File]::ReadAllText($c) | Should -BeExactly $script:Html
+    }
+    It 'Fehler beim Mitkopieren geht nie nach aussen: unveraenderte Bytes kommen zurueck' {
+        $b = [System.IO.File]::ReadAllBytes($script:Src)
+        $r = Copy-HMViewLinks -Bytes $b -SrcFile $script:Src -Sub (Join-Path $script:Par 'gibt-es-nicht') -Sid $script:UserSid
+        ([System.BitConverter]::ToString($r)) | Should -Be ([System.BitConverter]::ToString($b))
+        $script:HMViewLinked.Copied | Should -Be 0
+    }
+    It 'Ein unbrauchbarer Verweis (Pfad zu lang, Sternchen, andere Datei als Bericht_, tiefer verschachtelt) haelt die anderen nicht auf' {
+        $lang = ('x' * 300)
+        $h = '<html><a href="2026-01-01_PC_Test/Bericht_A.html">A</a><a href="' + $lang + '/Bericht_L.html">L</a><a href="2026-01-01_PC_Test/Bericht_x*.html">S</a>' +
+            '<a href="2026-01-01_PC_Test/Notiz.html">N</a><a href="2026-01-01_PC_Test/tief/Bericht_T.html">T</a><a HREF="2026-01-01_PC_Test/Bericht_B%20C.html">B</a></html>'
+        [System.IO.File]::WriteAllText($script:Src, $h)
+        $c = New-HMViewCopy -Path $script:Src -Sid $script:UserSid -Root $script:Ans -FullControlSid @($script:Me)
+        $c | Should -Not -BeNullOrEmpty
+        $script:HMViewLinked.Copied | Should -Be 2
+        $script:HMViewLinked.Failed | Should -Be 4
+        $t = [System.IO.File]::ReadAllText($c)
+        $t | Should -Match 'href="v001_Bericht_A\.html"'
+        $t | Should -Match 'HREF="v002_Bericht_B%20C\.html"'
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $c) -File).Count | Should -Be 3
+    }
+    It 'Meldung nennt mitkopierte und nicht mitkopierte Berichte' {
+        Get-HMViewLinkNote ([pscustomobject]@{ Copied = 0; Failed = 0 }) | Should -Be ' Verweise in der Kopie auf andere Dateien des Backups funktionieren nicht.'
+        Get-HMViewLinkNote ([pscustomobject]@{ Copied = 3; Failed = 0 }) | Should -Be ' 3 verlinkte Berichte sind mitkopiert. Andere Verweise auf Dateien des Backups funktionieren in der Kopie nicht.'
+        Get-HMViewLinkNote ([pscustomobject]@{ Copied = 1; Failed = 1 }) | Should -Match '^ 1 verlinkter Bericht ist mitkopiert\. 1 verlinkter Bericht liess sich nicht mitkopieren'
+        Get-HMViewLinkNote $null | Should -Match 'funktionieren nicht\.$'
     }
 }
