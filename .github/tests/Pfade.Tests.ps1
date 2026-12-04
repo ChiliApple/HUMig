@@ -145,10 +145,10 @@ Describe 'Pfade: kopierte Installation erkennen' {
     It 'Laufwerk fehlt, Pfad enthaelt den Namen des Programmordners und der Rest dahinter existiert hier: Befund (nur fuer die Sitzung)' {
         $leaf = Split-Path $script:B -Leaf
         $f = Get-HMPathCopyFinding "$($script:ND):\$leaf\BIN\USMT" $script:B
-        $f.Kind | Should -Be 'Drive'; $f.Suggest | Should -Be 'BIN\USMT'; $f.Persist | Should -BeFalse
+        $f.Kind | Should -Be 'Drive'; $f.Suggest | Should -Be 'BIN\USMT'; $f.Persist | Should -BeTrue
         New-Item -ItemType Directory -Path (Join-Path $script:B 'BACKUPS') -Force | Out-Null
         $g = Get-HMPathCopyFinding "$($script:ND):\$leaf\BACKUPS" $script:B
-        $g.Kind | Should -Be 'Drive'; $g.Suggest | Should -Be 'BACKUPS'; $g.Persist | Should -BeFalse
+        $g.Kind | Should -Be 'Drive'; $g.Suggest | Should -Be 'BACKUPS'; $g.Persist | Should -BeTrue
         (Get-HMPathCopyFinding (Join-Path $script:A 'BACKUPS') $script:B).Persist | Should -BeTrue
     }
     It 'Fehltreffer: normales externes Ziel mit fehlendem Laufwerk ist KEIN Befund, auch wenn der Endteil im Programmordner existiert' {
@@ -271,25 +271,69 @@ Describe 'Pfade: heutiger Fall - settings.json mit absoluten Werten in A, Start 
         & (Get-PfHandler 'btnDeleteBackup')
         Test-Path -LiteralPath (Join-Path $bk 'daten.txt') | Should -BeTrue
     }
-    It 'Ja bei "Laufwerk fehlt" (Kind Drive): gilt nur fuer die Sitzung, NICHTS wird dauerhaft gespeichert' {
-        $leaf = 'HUMig'
-        $x = New-PfInst 'Y\HUMig' @{ BackupRoot = "$($script:ND):\$leaf\BACKUPS"; UsmtPath = "$($script:ND):\$leaf\BIN" }
+    It 'wandernde USB-SSD: Ja bei fehlendem Laufwerk (Programmordner-Name im Pfad, Rest existiert) speichert DAUERHAFT, auf keinem weiteren PC mehr Frage' {
+        $x = New-PfInst 'SSD1\HUMig' @{ BackupRoot = "$($script:ND):\HUMig\BACKUPS"; UsmtPath = "$($script:ND):\HUMig\BIN" }
         New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $x 'BIN\USMT') -Force | Out-Null
         Use-PfInst $x
         $script:HMBackupRootPending | Should -BeTrue
-        $before = Get-Content -LiteralPath (Join-Path $x 'Config\settings.json') -Raw
         $script:Ans = 'Yes'
         Invoke-HMPathCopyCheck
-        $script:Dlg.Text | Should -Match 'in dieser Sitzung'
+        $script:Dlg.Text | Should -Match 'Ja = ab jetzt im Programmordner speichern'
+        $script:Dlg.Text | Should -Not -Match 'gilt bis zum Beenden'
         $script:HMBackupRootPending | Should -BeFalse
         Get-BackupRoot | Should -Be (Join-Path $x 'BACKUPS')
-        $script:Settings.UsmtPath | Should -Be (Join-Path $x 'BIN')
-        (Get-Content -LiteralPath (Join-Path $x 'Config\settings.json') -Raw) | Should -Be $before
-        @($script:Con | Where-Object { $_ -like '*gilt bis zum Beenden; dauerhaft*' }).Count | Should -BeGreaterOrEqual 2
-        # naechster Start: Frage kommt wieder (nichts gespeichert)
+        $j = Get-PfSettings $x
+        $j.BackupRoot | Should -Be ''
+        $j.UsmtPath | Should -Be 'BIN'
+        # SSD an einem anderen PC (anderer Buchstabe): settings.json mitgenommen, keine Frage, Sicherung in den Programmordner
+        $y = New-PfInst 'SSD2\HUMig'; New-Item -ItemType Directory -Path (Join-Path $y 'BIN\USMT') -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $x 'Config\settings.json') -Destination (Join-Path $y 'Config\settings.json') -Force
+        $script:Dlg = $null
+        Use-PfInst $y
+        $script:HMBackupRootPending | Should -BeFalse
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        Get-BackupRoot | Should -Be (Join-Path $y 'BACKUPS')
+        $script:Settings.UsmtPath | Should -Be (Join-Path $y 'BIN')
+        Get-HMBackupRootBlock -Create | Should -Be ''
+    }
+    It 'automatische Werte (UsmtPath, Software, Treiber, Nach-Skript) bei Regel (b): dauerhaft relativ gespeichert, ohne Frage' {
+        $x = New-PfInst 'Auto\HUMig' @{ BackupRoot = 'BACKUPS'; UsmtPath = "$($script:ND):\HUMig\BIN"; SoftwareFolder = "$($script:ND):\HUMig\Software"; DriverFolder = "$($script:ND):\HUMig\Treiber"; Restore = @{ PostScript = "$($script:ND):\HUMig\Tools\nach.ps1" } }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BIN') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $x 'Software') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $x 'Treiber') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $x 'Tools') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $x 'Tools\nach.ps1') -Value '#'
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        $script:Dlg = $null
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        $j = Get-PfSettings $x
+        $j.UsmtPath | Should -Be 'BIN'; $j.SoftwareFolder | Should -Be 'Software'; $j.DriverFolder | Should -Be 'Treiber'; $j.Restore.PostScript | Should -Be 'Tools\nach.ps1'
+        $script:Settings.SoftwareFolder | Should -Be (Join-Path $x 'Software')
+    }
+    It 'Gegenfall: bewusstes externes Ziel X:\HUMig\BACKUPS auf nicht angesteckter Platte, Programm in einem anderen Ordner HUMig: es wird gefragt (nicht still umgestellt), Alten Ordner behalten merkt dauerhaft' {
+        $x = New-PfInst 'Tools\HUMig' @{ BackupRoot = "$($script:ND):\HUMig\BACKUPS" }
+        New-Item -ItemType Directory -Path (Join-Path $x 'BACKUPS') -Force | Out-Null
         Use-PfInst $x
         $script:HMBackupRootPending | Should -BeTrue
+        Get-BackupRoot | Should -Be "$($script:ND):\HUMig\BACKUPS"
+        Get-HMBackupRootBlock -Create | Should -Match 'noch nicht entschieden'
+        $script:Ans = 'No'; $script:Dlg = $null
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -Not -BeNullOrEmpty
+        $script:HMBackupRootPending | Should -BeFalse
+        (Get-PfSettings $x).BackupRoot | Should -Be "$($script:ND):\HUMig\BACKUPS"
+        Get-BackupRoot | Should -Be "$($script:ND):\HUMig\BACKUPS"
+        # naechster Start: keine Frage mehr (Merker), das Ziel bleibt "nicht erreichbar"
+        $script:Dlg = $null
+        Use-PfInst $x
+        $script:HMBackupRootPending | Should -BeFalse
+        Invoke-HMPathCopyCheck
+        $script:Dlg | Should -BeNullOrEmpty
+        Get-HMBackupRootBlock | Should -Match 'Backup-Ordner nicht erreichbar:.*Laufwerk'
     }
     It 'aktive Wahl des Anwenders (Knopf, Eintippen, Standort): Merker gesetzt, keine Frage, keine Sperre, auch in einem anderen HUMig-Ordner' {
         $other = New-PfInst 'Wahl\Fremd'; New-Item -ItemType Directory -Path (Join-Path $other 'Daten') -Force | Out-Null

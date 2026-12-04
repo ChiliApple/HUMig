@@ -105,7 +105,8 @@ function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$
 #      (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter relativ zum Programmordner es gibt.
 #      Normale externe Ziele mit fehlendem Laufwerk (USB-Platte nicht angesteckt) sind KEIN Befund.
 # Rueckgabe: $null oder Old, Kind (Folder|Drive), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
-# Persist (nur bei Folder: dauerhaft speichern; bei Drive gilt die Umstellung nur fuer die Sitzung)
+# Persist: immer $true. Beide Regeln sind Pfade in DIESE Installation unter altem Ort bzw. altem Laufwerksbuchstaben (wandernde USB-SSD),
+# die Umstellung wird dauerhaft relativ gespeichert (der Wert haengt dann nicht mehr am Buchstaben)
 function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
     $v = "$Value".Trim()
     if (-not $v -or -not (Test-HMPathAbsolute $v)) { return $null }
@@ -142,7 +143,7 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
     }
     if ($null -eq $rest) { return $null }
     $sug = $(if ($rest) { $rest } else { '.' })
-    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = ($kind -eq 'Folder') }
+    return [pscustomobject]@{ Old = $v; Kind = $kind; Other = $other; Rest = $rest; Suggest = $sug; Resolved = (Resolve-HMAppPath $sug $AppRoot); Persist = $true }
 }
 # Wirksame Einstellungen: alle app-eigenen Pfade aufgeloest (Rueckgabe: neues Objekt, das Eingabeobjekt bleibt unveraendert).
 # -ProfileKeys: Schluessel, deren Wert aus dem Standort-Profil stammt (nur fuer die Zuordnung der Befunde).
