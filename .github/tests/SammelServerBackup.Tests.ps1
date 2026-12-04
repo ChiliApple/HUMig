@@ -138,3 +138,46 @@ Describe 'Server-Backup: Grund eines wbadmin-Fehlers in Karte, Bericht und Verla
         ([regex]::Matches($e, "' Grund laut wbadmin-Ausgabe: '")).Count | Should -Be 3
     }
 }
+
+Describe 'Server-Backup: Datenmenge und Tempo bei Fehllauf (geplante Menge)' {
+    BeforeAll {
+        $script:ResE = [pscustomobject]@{ Status = 'Error'; Notes = @(); Health = 'OK'; HealthText = ''; Report = ''; Minutes = 24; SizeBytes = [long]100GB; MBs = 70.0
+            FreeBytes = [long]1GB; TotalBytes = [long]2GB; LowSpace = $false; VersionCount = 0; VMs = ''; VmsFailed = 'VM-A'; VmsUnknown = ''; Volumes = ''; HostSystem = ''; ErrorText = '' }
+    }
+    It 'Karte: bei Fehler "Datenmenge (geplant)" und kein MB/s' {
+        $m = New-HMSbNotifyMessage -Result $script:ResE -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1'
+        $d = @($m.Lines | Where-Object { $_ -match '^Dauer' })
+        $d.Count | Should -Be 1
+        $d[0] | Should -Match 'Datenmenge \(geplant\) ca\. 100'
+        $d[0] | Should -Not -Match 'MB/s'
+    }
+    It 'Karte: bei Erfolg wie bisher mit Datenmenge und MB/s' {
+        $ok = $script:ResE.PSObject.Copy(); $ok.Status = 'OK'; $ok.VmsFailed = ''
+        $d = @((New-HMSbNotifyMessage -Result $ok -ProfileName 'P' -Disk 'D-1' -Computer 'HOST-1').Lines | Where-Object { $_ -match '^Dauer' })
+        $d[0] | Should -Match 'Datenmenge ca\. 100'
+        $d[0] | Should -Not -Match 'geplant'
+        $d[0] | Should -Match 'MB/s'
+    }
+    It 'Bericht: bei Fehler "Datenmenge (geplant)" und Schreibtempo "-", bei Erfolg wie bisher' {
+        $f = Join-Path $TestDrive 'rep'; New-Item -ItemType Directory -Path $f -Force | Out-Null
+        $e = [pscustomobject]@{ Status = 'Error'; Date = '2026-12-01 22:00'; Profile = 'P'; Host = 'HOST-1'; Disk = 'D-1'; DiskSerial = ''; VMs = ''; VmsFailed = 'VM-A'; VmsUnknown = ''; Volumes = ''; VolVersionId = ''
+            Minutes = 24; SizeGB = 100; MBs = 70; Versions = -1; ShadowStorage = ''; VersionId = ''; HostConfig = $false; HostSystem = $false; HostVersionId = ''; Export = ''; Tool = 'HUMig test' }
+        Write-HMSbReport -Path (Join-Path $f 'e.html') -Entry $e -Hints @() -Folder $f -Ctx @{}
+        $h = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $f 'e.html')
+        $h | Should -Match '<th>Datenmenge \(geplant\)</th><td>ca\. 100 GB geplant'
+        $h | Should -Not -Match 'Gesicherte Datenmenge'
+        $h | Should -Match '<th>Schreibtempo</th><td>-</td>'
+        $e.Status = 'OK'
+        Write-HMSbReport -Path (Join-Path $f 'o.html') -Entry $e -Hints @() -Folder $f -Ctx @{}
+        $o = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $f 'o.html')
+        $o | Should -Match '<th>Gesicherte Datenmenge</th>'
+        $o | Should -Match 'ca\. 70 MB/s'
+    }
+    It 'Laufzeit-Schaetzung nutzt MB/s auch aus Fehllaeufen (bewusst vorsichtig, bestehender Test) - unveraendert' {
+        $h = @([pscustomobject]@{ Profile = 'PROFIL-A'; Status = 'OK'; Minutes = 372; MBs = 97; Date = '2026-09-29 11:48' }, [pscustomobject]@{ Profile = 'PROFIL-A'; Status = 'Error'; Minutes = 100; MBs = 15; Date = '2026-10-30 08:26' })
+        Get-HMSbEstimateMinutes $h 'PROFIL-A' (2150GB) | Should -Be ([Math]::Round(2150GB / 1MB / 15 / 60, 0))
+    }
+    It 'Hinweis "Platte langsam" wird bei Fehllauf nicht gebildet' {
+        $script:EngSrc | Should -Match 'if \(\$rate -gt 0 -and \$status -ne ''Error''\)'
+    }
+}

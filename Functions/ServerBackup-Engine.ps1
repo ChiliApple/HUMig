@@ -1231,8 +1231,9 @@ function New-HMSbNotifyMessage {
         if ("$($Result.VmsUnknown)") { $lines.Add("Ergebnis unklar: VMs: $($Result.VmsUnknown) (wbadmin-VMs.log pruefen)") }
         $dl = @()
         if ([double]"0$($Result.Minutes)" -gt 0) { $dl += "Dauer $(Format-HMDuration $Result.Minutes)" }
-        if ([long]"0$($Result.SizeBytes)" -gt 0) { $dl += ("Datenmenge ca. {0:N1} GB" -f ([long]$Result.SizeBytes / 1GB)) }
-        if ([double]"0$($Result.MBs)" -gt 0) { $dl += ("ca. {0:N0} MB/s" -f [double]$Result.MBs) }
+        # Fehllauf: SizeBytes ist die vor dem Lauf berechnete Menge (nicht, was gesichert wurde), das Tempo daraus waere falsch
+        if ([long]"0$($Result.SizeBytes)" -gt 0) { $dl += ("Datenmenge{0} ca. {1:N1} GB" -f $(if ($st -eq 'Error') { ' (geplant)' } else { '' }), ([long]$Result.SizeBytes / 1GB)) }
+        if ([double]"0$($Result.MBs)" -gt 0 -and $st -ne 'Error') { $dl += ("ca. {0:N0} MB/s" -f [double]$Result.MBs) }
         if ($dl.Count) { $lines.Add($dl -join ' | ') }
         if ([long]"0$($Result.TotalBytes)" -gt 0) {
             $lines.Add(("Backup-Platte: {0:N0} GB frei von {1:N0} GB ({2:N0} % frei)" -f ([long]$Result.FreeBytes / 1GB), ([long]$Result.TotalBytes / 1GB), (100.0 * [long]$Result.FreeBytes / [long]$Result.TotalBytes)))
@@ -2102,8 +2103,9 @@ function Write-HMSbReport {
         @('Virtuelle Computer NICHT gesichert', $(if ("$($Entry.VmsFailed)") { "$($Entry.VmsFailed)" } else { '-' })),
         @('Virtuelle Computer Ergebnis unklar', $(if ("$($Entry.VmsUnknown)") { "$($Entry.VmsUnknown) (in der wbadmin-Ausgabe nicht gefunden)" } else { '-' })),
         @('Laufwerke dieses Servers', $(if ($Entry.Volumes) { "$($Entry.Volumes)$(if ($Entry.VolVersionId) { " - Version $($Entry.VolVersionId) (UTC)" })" } else { '-' })),
-        @('Dauer', (Format-HMDuration $Entry.Minutes)), @('Gesicherte Datenmenge', "ca. $($Entry.SizeGB) GB (virtuelle Festplatten der VMs + belegter Platz der Laufwerke)"),
-        @('Schreibtempo', $(if ([double]"0$($Entry.MBs)" -gt 0) { "ca. $([math]::Round([double]$Entry.MBs)) MB/s (Datenmenge / Dauer des ganzen Laufs)" } else { '-' })),
+        @('Dauer', (Format-HMDuration $Entry.Minutes)),
+        $(if ($st -eq 'Error') { , @('Datenmenge (geplant)',"ca. $($Entry.SizeGB) GB geplant (virtuelle Festplatten der VMs + belegter Platz der Laufwerke) - der Lauf ist fehlgeschlagen, gesichert wurde evtl. weniger") } else { , @('Gesicherte Datenmenge', "ca. $($Entry.SizeGB) GB (virtuelle Festplatten der VMs + belegter Platz der Laufwerke)") }),
+        @('Schreibtempo', $(if ([double]"0$($Entry.MBs)" -gt 0 -and $st -ne 'Error') { "ca. $([math]::Round([double]$Entry.MBs)) MB/s (Datenmenge / Dauer des ganzen Laufs)" } else { '-' })),
         @('Versionen auf der Platte', $(if ([int]"$($Entry.Versions)" -ge 0 -and "$($Entry.Versions)" -ne '') { "$($Entry.Versions)$(if ("$($Entry.ShadowStorage)") { " - Speicher fuer aeltere Versionen (Schattenkopien): $($Entry.ShadowStorage)" })" } else { '-' })),
         @('Sicherungsversion', $(if ($Entry.VersionId) { "$($Entry.VersionId) (UTC) - fuer die Wiederherstellung" } else { '-' })),
         @('Host-Konfiguration', (& $ja $Entry.HostConfig)),
@@ -2846,7 +2848,7 @@ function Start-HMServerBackup {
     if ($shadow) { Write-HMSbLog "Speicher fuer aeltere Versionen (Schattenkopien) auf ${target}: $(Format-HMSbShadowStorage $shadow), belegt $([math]::Round([long]$shadow.UsedBytes / 1GB, 1)) GB" 'Info' }
     # Tempo nur ueber die Sicherung der VMs/Laufwerke (deren Groesse steckt in SizeBytes) - ohne Pruefen, Host-System, Export, Warten (B45)
     $rate = Get-HMSbRateMBs ([double]$res.SizeBytes / 1GB) ($wbSec / 60)
-    if ($rate -gt 0) {
+    if ($rate -gt 0 -and $status -ne 'Error') {   # bei Fehllauf ist "Datenmenge / Dauer" nur die geplante Menge: kein Hinweis "Platte langsam"
         $slow = ''
         if ($Ctx.LocalHistory) { try { $hp = Read-HMSbHistory "$($Ctx.LocalHistory)"; $slow = Get-HMSbSlowDiskNote @($hp) "$($Ctx.Profile)" "$($Ctx.DiskLabel)" $rate } catch { } }
         if ($slow) { $notes += "Hinweis: $slow"; $hints += [pscustomobject]@{ Lvl = 'Info'; Text = $slow; Fix = 'Platte an einen USB-3-Anschluss (blau, SS) direkt am Server stecken, ohne Hub/Verlaengerung; anderes Kabel probieren. Dauert es weiter so lange, die Platte pruefen (Plattenzustand).' }; Write-HMSbLog "Hinweis: $slow" 'Warning' }
