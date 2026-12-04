@@ -820,8 +820,10 @@ function Set-ConnectStatus([string]$Text, [string]$Color = '#FFA6E3A1') {
     # laeuft inzwischen ein neuer Vorgang, kein altes Ergebnis voranstellen; ein Verbindungsfehler bleibt rot
     if ($k -and -not $script:JobRunning) { Set-Status "$($k.Text) - $Text" $(if ($Color -eq '#FFF38BA8') { $Color } else { $k.Color }) } else { Set-Status $Text $Color }
 }
-function Confirm-Action([string]$Message, [string]$Title = 'HUMig', [hashtable]$Labels = $null) {
-    return ((Show-HMDialogBox -Owner $script:Window -Text $Message -Title $Title -Mode 'YesNo' -Icon 'Warning' -Labels $Labels) -eq 'Yes')
+function Confirm-Action([string]$Message, [string]$Title = 'HUMig', [hashtable]$Labels = $null, [string]$YesColor = '') {
+    # -YesColor nur weiterreichen, wenn gesetzt (Standard: Ja-Knopf rot bei Warnung, wie bisher)
+    $yc = @{}; if ($YesColor) { $yc.YesColor = $YesColor }
+    return ((Show-HMDialogBox -Owner $script:Window -Text $Message -Title $Title -Mode 'YesNo' -Icon 'Warning' -Labels $Labels @yc) -eq 'Yes')
 }
 $ui.rtbConsole.Add_MouseRightButtonUp({ Clear-ConsoleOutput -Window $script:Window; $_.Handled = $true })
 
@@ -3432,9 +3434,9 @@ function Start-HMReleaseSigning {
                     param($cr, $ctx)
                     try {
                         $plan = Get-HMSignPlan $ctx.Tags (Get-HMSignChecks $ctx.Tags $cr)
-                        if (-not (Confirm-Action $plan.ConfirmText 'Release signieren')) { Stop-HMSigning; return }
+                        if (-not (Confirm-Action $plan.ConfirmText 'Release signieren' -YesColor '#FFFAB387')) { Stop-HMSigning; return }
                         $ans = ''
-                        if (@($plan.Mismatch).Count) { $ans = "$((Show-HMDialogBox -Owner $script:Window -Text $plan.MismatchText -Title 'Release signieren' -Mode 'YesNo' -Icon 'Warning' -Default 'No'))" }
+                        if (@($plan.Mismatch).Count) { $ans = "$((Show-HMDialogBox -Owner $script:Window -Text $plan.MismatchText -Title 'Release signieren' -Mode 'YesNo' -Icon 'Warning' -Default 'No' -YesColor '#FFFAB387'))" }
                         $dec = Get-HMSignDecision $plan $ans
                         # ausgelassene Releases sind kein Fehler (Hinweis) und gehen gar nicht erst an den Signier-Lauf
                         if (-not @($dec.SignTags).Count) {

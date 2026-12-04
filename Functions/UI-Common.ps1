@@ -18,7 +18,8 @@
 function Show-HMDialogBox {
     # -Labels: eigene Knopftexte je Rueckgabewert (z.B. @{ Yes = 'Starten'; No = 'Nicht starten' }) - Rueckgabe, Standardknopf,
     # Enter, Esc und Schliessen bleiben wie ohne den Parameter
-    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null)
+    # -YesColor: optionale Farbe des Ja-/OK-Knopfs (#AARRGGBB oder #RRGGBB); ohne Angabe wie bisher (Warnung/Fehler rot, sonst blau)
+    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null, [string]$YesColor = '')
     $Mode = switch ("$Mode") { 'YesNo' { 'YesNo' } 'YesNoCancel' { 'YesNoCancel' } 'OKCancel' { 'OKCancel' } default { 'OK' } }
     $Icon = switch ("$Icon") { 'Warning' { 'Warning' } 'Exclamation' { 'Warning' } 'Error' { 'Error' } 'Stop' { 'Error' } 'Hand' { 'Error' } 'Question' { 'Question' } default { 'Information' } }
     $o = $null
@@ -81,7 +82,7 @@ function Show-HMDialogBox {
         $short = $(if ($txt.Length -gt 400) { $txt.Substring(0, 400) + ' ...' } else { $txt })
         $ap::SetName($w, "${kind}: $Title"); $ap::SetName($w.FindName('icoBox'), $kind); $ap::SetName($tb, $short)
         # Knoepfe: Blau = Standardaktion, Rot = Ja bei Warnung (etwas Riskantes), Grau = Nein/Abbrechen
-        $yesCol = $(if ($Icon -in @('Warning', 'Error')) { '#FFF38BA8' } else { '#FF89B4FA' })
+        $yesCol = $(if ($YesColor -match '^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$') { $YesColor } elseif ($Icon -in @('Warning', 'Error')) { '#FFF38BA8' } else { '#FF89B4FA' })
         $defs = @(switch ($Mode) {
             'YesNo' { @(@('Yes', 'Ja', $yesCol, '#FF1E1E2E'), @('No', 'Nein', '#FF45475A', '#FFCDD6F4')) }
             'YesNoCancel' { @(@('Yes', 'Ja', $yesCol, '#FF1E1E2E'), @('No', 'Nein', '#FF45475A', '#FFCDD6F4'), @('Cancel', 'Abbrechen', '#FF45475A', '#FFCDD6F4')) }

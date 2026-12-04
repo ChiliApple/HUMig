@@ -289,3 +289,52 @@ Describe 'Punkt 2: Alle offenen Programme schliessen' {
         $blk | Should -Not -Match 'Start-Sleep'
     }
 }
+
+Describe 'Punkt 3: Knopffarben' {
+    BeforeAll {
+        function Get-SoParam($Ast, [string]$Fn, [string]$Param) {
+            $f = @($Ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $Fn }, $true))[0]
+            $ps = $(if ($f.Parameters) { $f.Parameters } else { $f.Body.ParamBlock.Parameters })
+            return @($ps | Where-Object { $_.Name.VariablePath.UserPath -eq $Param })[0]
+        }
+        function Get-SoCmds($Ast, [string]$Name) {
+            return @($Ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] -and $x.GetCommandName() -eq $Name }, $true))
+        }
+        $script:MainText = [System.IO.File]::ReadAllText((Join-Path $script:Root 'HUMig.ps1'))
+    }
+    It 'Show-HMDialogBox und Confirm-Action haben den optionalen Parameter YesColor, Standard leer' {
+        foreach ($c in @(@($script:CommonAst, 'Show-HMDialogBox'), @($script:MainAst, 'Confirm-Action'))) {
+            $p = Get-SoParam $c[0] $c[1] 'YesColor'
+            $p | Should -Not -BeNullOrEmpty -Because $c[1]
+            $p.StaticType.Name | Should -Be 'String'
+            "$($p.DefaultValue.Value)" | Should -Be ''
+        }
+    }
+    It 'Dialog: ohne YesColor bleibt es wie bisher (Warnung/Fehler rot, sonst blau), mit gueltiger YesColor wird sie genommen' {
+        $t = Get-SoFnText $script:CommonAst @('Show-HMDialogBox')
+        $t | Should -Match '\$yesCol = \$\(if \(\$YesColor -match ''[^'']*''\) \{ \$YesColor \} elseif \(\$Icon -in @\(''Warning'', ''Error''\)\) \{ ''#FFF38BA8'' \} else \{ ''#FF89B4FA'' \}\)'
+    }
+    It 'Confirm-Action reicht YesColor nur weiter, wenn sie gesetzt ist' {
+        $t = Get-SoFnText $script:MainAst @('Confirm-Action')
+        $t | Should -Match 'if \(\$YesColor\) \{ \$yc\.YesColor = \$YesColor \}'
+        $t | Should -Match '-Labels \$Labels @yc'
+    }
+    It 'Beide Signier-Rueckfragen sind orange (Peach #FFFAB387), sonst setzt niemand YesColor' {
+        $c1 = @(Get-SoCmds $script:MainAst 'Confirm-Action' | Where-Object { $_.Extent.Text -match "'Release signieren'" })
+        $c1.Count | Should -Be 1
+        $c1[0].Extent.Text | Should -Match "-YesColor '#FFFAB387'"
+        $c2 = @(Get-SoCmds $script:MainAst 'Show-HMDialogBox' | Where-Object { $_.Extent.Text -match "-Title 'Release signieren'" })
+        $c2.Count | Should -Be 1
+        $c2[0].Extent.Text | Should -Match "-YesColor '#FFFAB387'"
+        ([regex]::Matches($script:MainText, "-YesColor '")).Count | Should -Be 2
+    }
+    It 'Der Peach-Farbwert stimmt mit dem Theme ueberein' {
+        $x = [System.IO.File]::ReadAllText((Join-Path $script:Root 'XAML\MainWindow.xaml'))
+        $x | Should -Match 'x:Key="CatPeach"\s+Color="#FFFAB387"'
+    }
+    It 'Neuer Code im Handy-Fenster nutzt den neutralen Style BtnDefault, nicht BtnBlue' {
+        $r = [System.IO.File]::ReadAllText((Join-Path $script:Root 'Functions\UI-Remote.ps1'))
+        $r | Should -Match 'x:Name="btnNewCode" Content="Neuer Code" Style="\{DynamicResource BtnDefault\}"'
+        $r | Should -Not -Match 'x:Name="btnNewCode"[^>]*BtnBlue'
+    }
+}
