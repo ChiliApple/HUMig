@@ -450,6 +450,11 @@ function Invoke-TTask([string]$Who, $Request, [bool]$UsePwsh, [int]$TimeoutSec, 
                     elseif ($pp[0] -eq 'DONE') { $curId = ''; $script:TDone += , $pp }
                     # Wiederholung (z.B. andere Installation laeuft): sichtbare Zeile, Zaehler Versuch k von m
                     elseif ($pp[0] -eq 'RETRY' -and $pp.Count -ge 4) { Out-L "$($pp[1]): wartet auf andere Installation (Versuch $($pp[2]) von $($pp[3]))" }
+                    # einmalige Wiederholung mit geaenderten Bedingungen (Entpacker tar bzw. ohne --scope)
+                    elseif ($pp[0] -eq 'RETRYX' -and $pp.Count -ge 3) {
+                        if ($pp[2] -eq 'Archive') { Out-L "$($pp[1]): Archiv nicht entpackbar - zweiter Versuch mit anderem Entpacker" }
+                        elseif ($pp[2] -eq 'NoScope') { Out-L "$($pp[1]): kein Installer fuer alle Benutzer - zweiter Versuch ohne Festlegung" }
+                    }
                 }
                 # nur weiterzaehlen: ist die Datei gerade gesperrt (Lesen liefert nichts/weniger), nicht von vorne anfangen
                 if ($lines.Count -gt $seen) { $seen = $lines.Count }
