@@ -59,8 +59,15 @@ function Import-TaskConfig {
     if ($an) { $school = @($script:Settings.Profiles | Where-Object { $_ -and "$($_.Name)" -eq $an })[0] }
     if ($school) {
         $ov = [ordered]@{}
-        foreach ($k in @('BackupRoot', 'SoftwareFolder', 'UsmtPath', 'ADServer')) { if ("$($school.$k)".Trim()) { $ov[$k] = "$($school.$k)".Trim() } }
+        foreach ($k in @('BackupRoot', 'SoftwareFolder', 'DriverFolder', 'UsmtPath', 'ADServer')) { if ("$($school.$k)".Trim()) { $ov[$k] = "$($school.$k)".Trim() } }
         if ($ov.Count) { $script:Settings = Merge-Config $script:Settings ([pscustomobject]$ov) }
+    }
+    # App-eigene Pfade (relativ -> Programmordner) wie in HUMig.ps1 aufloesen (Migration-Engine.ps1, Bereich HMPaths).
+    # Geplanter Lauf = nicht interaktiv: eine kopierte Installation wird NICHT umgelenkt, nur deutlich ins Protokoll geschrieben.
+    $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot
+    $script:Settings = $rp.Settings
+    foreach ($pf in @($rp.Findings)) {
+        Write-TaskLog "Kopierte Installation? $($pf.Key) zeigt auf $($pf.Old) (anderer HUMig-Ordner bzw. fehlendes Laufwerk), im Programmordner waere es $($pf.Resolved). Nicht umgelenkt (geplanter Lauf) - HUMig einmal von Hand starten und die Frage beantworten bzw. die Einstellung pruefen." 'Warning'
     }
     $script:Exceptions = Merge-Config (Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.default.json')) (Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.json'))
     $modDef = Read-JsonFile (Join-Path $script:ConfigDir 'modules.default.json')

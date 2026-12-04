@@ -104,7 +104,8 @@ function Show-SettingsDialog {
 
     # --- Allgemein --- (Grundwerte ohne Standort-Profil, das aktive Profil ueberlagert sie nur)
     $s = if ($script:SettingsBase) { $script:SettingsBase } else { $script:Settings }
-    $f.txtRoot.Text = "$($s.BackupRoot)"
+    # gespeichert wird relativ (im Programmordner), angezeigt wird immer der volle Pfad
+    $f.txtRoot.Text = Resolve-HMAppPath "$($s.BackupRoot)" $script:AppRoot
     foreach ($t in @(1, 4, 8, 16, 32, 64, 128)) { [void]$f.cmbThreads.Items.Add("$t") }
     $f.cmbThreads.SelectedItem = "$([int]$s.Threads)"; if (-not $f.cmbThreads.SelectedItem) { $f.cmbThreads.SelectedItem = '32' }
     $f.txtRetention.Text = "$([int]$s.RetentionDays)"
@@ -119,9 +120,9 @@ function Show-SettingsDialog {
     $cur = if ($script:UiScaleAuto) { 'Automatisch' } else { '{0} %' -f [int][Math]::Round([double]$script:UiScale * 100) }
     if (-not $f.cmbUiScale.Items.Contains($cur)) { [void]$f.cmbUiScale.Items.Add($cur) }
     $f.cmbUiScale.SelectedItem = $cur
-    $f.txtUsmt.Text = "$($s.UsmtPath)"
-    $f.txtSwDir.Text = "$($s.SoftwareFolder)"
-    $f.txtDrvDir.Text = "$($s.DriverFolder)"
+    $f.txtUsmt.Text = Resolve-HMAppPath "$($s.UsmtPath)" $script:AppRoot
+    $f.txtSwDir.Text = Resolve-HMAppPath "$($s.SoftwareFolder)" $script:AppRoot
+    $f.txtDrvDir.Text = Resolve-HMAppPath "$($s.DriverFolder)" $script:AppRoot
     $f.chkWlanClear.IsChecked = [bool]$s.WlanExportClearKey
     $f.txtSubnet.Text = "$($s.Network.SubnetMask)"
     $f.txtDns.Text = ConvertTo-HMLines $s.Network.DnsServers
@@ -256,7 +257,7 @@ function Show-SettingsDialog {
     $f.chkRFast.IsChecked = [bool]$s.Restore.FastBootOff
     $f.chkROfferApps.IsChecked = ($s.Restore.OfferApps -ne $false)
     $f.chkRVerify.IsChecked = ($s.Restore.VerifyAfter -ne $false)
-    $f.txtRScript.Text = "$($s.Restore.PostScript)"
+    $f.txtRScript.Text = Resolve-HMAppPath "$($s.Restore.PostScript)" $script:AppRoot
     $f.txtChecklist.Text = ConvertTo-HMLines $s.RestoreChecklist
     $f.chkChecklistAuto.IsChecked = ($s.RestoreChecklistAuto -ne $false)
     $f.btnRScript.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'PowerShell (*.ps1)|*.ps1'; if ($d.ShowDialog() -eq $true) { $script:SetDlg.F.txtRScript.Text = $d.FileName } })
@@ -372,7 +373,7 @@ function Show-SettingsDialog {
     foreach ($pr in @($s.Profiles)) {
         if (-not $pr -or -not "$($pr.Name)".Trim()) { continue }
         $r = $dtS.NewRow()
-        $r.Name = "$($pr.Name)"; $r.BackupRoot = "$($pr.BackupRoot)"; $r.SoftwareFolder = "$($pr.SoftwareFolder)"; $r.DriverFolder = "$($pr.DriverFolder)"; $r.UsmtPath = "$($pr.UsmtPath)"; $r.ADServer = "$($pr.ADServer)"
+        $r.Name = "$($pr.Name)"; $r.BackupRoot = Resolve-HMAppPath "$($pr.BackupRoot)" $script:AppRoot; $r.SoftwareFolder = Resolve-HMAppPath "$($pr.SoftwareFolder)" $script:AppRoot; $r.DriverFolder = Resolve-HMAppPath "$($pr.DriverFolder)" $script:AppRoot; $r.UsmtPath = Resolve-HMAppPath "$($pr.UsmtPath)" $script:AppRoot; $r.ADServer = "$($pr.ADServer)"
         $r.SubnetMask = "$($pr.SubnetMask)"; $r.DnsServers = (@($pr.DnsServers | Where-Object { $_ }) -join ', '); $r.Note = "$($pr.Note)"
         $dtS.Rows.Add($r)
     }
@@ -432,12 +433,12 @@ function Show-SettingsDialog {
         $F.dgSchools.CommitEdit(); $F.dgSchools.CommitEdit()
         $schools = @(foreach ($r in $script:SetDlg.DtS.Rows) {
             if ($r.RowState -eq 'Deleted' -or -not "$($r.Name)".Trim()) { continue }
-            [ordered]@{ Name = "$($r.Name)".Trim(); BackupRoot = "$($r.BackupRoot)".Trim(); SoftwareFolder = "$($r.SoftwareFolder)".Trim(); DriverFolder = "$($r.DriverFolder)".Trim(); UsmtPath = "$($r.UsmtPath)".Trim(); ADServer = "$($r.ADServer)".Trim()
+            [ordered]@{ Name = "$($r.Name)".Trim(); BackupRoot = (ConvertTo-HMStoredPath "$($r.BackupRoot)".Trim() $script:AppRoot); SoftwareFolder = (ConvertTo-HMStoredPath "$($r.SoftwareFolder)".Trim() $script:AppRoot); DriverFolder = (ConvertTo-HMStoredPath "$($r.DriverFolder)".Trim() $script:AppRoot); UsmtPath = (ConvertTo-HMStoredPath "$($r.UsmtPath)".Trim() $script:AppRoot); ADServer = "$($r.ADServer)".Trim()
                 SubnetMask = "$($r.SubnetMask)".Trim(); DnsServers = @("$($r.DnsServers)" -split '[,;\s]+' | Where-Object { $_ }); Note = "$($r.Note)".Trim() }
         })
         $dup = @($schools | Group-Object { $_.Name.ToUpperInvariant() } | Where-Object { $_.Count -gt 1 })
         if ($dup.Count) { [void](Show-HMDialogBox -Owner $W -Text ("Standort-Name doppelt: $($dup[0].Group[0].Name)") -Title 'Einstellungen' -Mode 'OK' -Icon 'Warning'); return }
-        $root = "$($F.txtRoot.Text)".Trim()
+        $root = Resolve-HMAppPath "$($F.txtRoot.Text)".Trim() $script:AppRoot
         if ($root -and -not (Test-Path -LiteralPath $root)) {
             # Freigabe selbst nicht erreichbar (gibt es nicht - z. B. keine Admin-Freigabe C$/D$ - oder kein Zugriff): klare Meldung statt "ungueltiges Format"
             $shr = Get-HMShareRoot $root
@@ -459,7 +460,7 @@ function Show-SettingsDialog {
         $cur = if ($bad) { $null } else { Read-JsonFile $p }
         $h = [ordered]@{}
         if ($cur) { foreach ($x in $cur.PSObject.Properties) { if ($x.Name -ne '_Info') { $h[$x.Name] = $x.Value } } }
-        $h.BackupRoot = $root
+        $h.BackupRoot = ConvertTo-HMStoredPath $root $script:AppRoot   # im Programmordner: relativ speichern
         $h.Threads = if ($F.cmbThreads.SelectedItem) { [int]$F.cmbThreads.SelectedItem } else { 32 }
         $h.RetentionDays = $ret
         $h.RetentionKeepPerUser = $keep
@@ -477,15 +478,15 @@ function Show-SettingsDialog {
         $h.RestoreChecklistAuto = [bool]$F.chkChecklistAuto.IsChecked
         $h.Profiles = @($schools)
         if ($h.Contains('ActiveProfile') -and "$($h.ActiveProfile)" -and -not @($schools | Where-Object { $_.Name -eq "$($h.ActiveProfile)" }).Count) { $h.ActiveProfile = '' }
-        $h.UsmtPath = "$($F.txtUsmt.Text)".Trim()
+        $h.UsmtPath = ConvertTo-HMStoredPath "$($F.txtUsmt.Text)".Trim() $script:AppRoot
         $h.WlanExportClearKey = [bool]$F.chkWlanClear.IsChecked
-        $h.SoftwareFolder = "$($F.txtSwDir.Text)".Trim()
-        $h.DriverFolder = "$($F.txtDrvDir.Text)".Trim()
+        $h.SoftwareFolder = ConvertTo-HMStoredPath "$($F.txtSwDir.Text)".Trim() $script:AppRoot
+        $h.DriverFolder = ConvertTo-HMStoredPath "$($F.txtDrvDir.Text)".Trim() $script:AppRoot
         $h.Network = [ordered]@{ SubnetMask = "$($F.txtSubnet.Text)".Trim(); DnsServers = @(ConvertFrom-HMLines $F.txtDns.Text) }
         $rs = [ordered]@{}
         if ($s.Restore) { foreach ($x in $s.Restore.PSObject.Properties) { $rs[$x.Name] = $x.Value } }
         $rs.GpUpdate = [bool]$F.chkRGp.IsChecked; $rs.DisableWUDrivers = [bool]$F.chkRWu.IsChecked; $rs.NumLockOn = [bool]$F.chkRNum.IsChecked
-        $rs.ExplorerFavorites = [bool]$F.chkRFav.IsChecked; $rs.FastBootOff = [bool]$F.chkRFast.IsChecked; $rs.PostScript = "$($F.txtRScript.Text)".Trim()
+        $rs.ExplorerFavorites = [bool]$F.chkRFav.IsChecked; $rs.FastBootOff = [bool]$F.chkRFast.IsChecked; $rs.PostScript = ConvertTo-HMStoredPath "$($F.txtRScript.Text)".Trim() $script:AppRoot
         $rs.OfferApps = [bool]$F.chkROfferApps.IsChecked; $rs.VerifyAfter = [bool]$F.chkRVerify.IsChecked
         $h.Restore = $rs
         # Teams: nur speichern, wenn sich an den Zielen etwas geaendert hat

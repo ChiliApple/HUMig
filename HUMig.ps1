@@ -49,6 +49,12 @@ $script:HMDeleting = New-Object System.Collections.Generic.List[string]   # Back
 $script:BackupChecks  = @{}
 $script:RestoreChecks = @{}
 $script:SelectedBackup = $null
+# App-eigene Pfade (Core: Migration-Engine.ps1, Bereich HMPaths): Befunde "kopierte Installation", Rueckfrage-Stand, Sitzungs-Merker
+$script:PathFindings = @()
+$script:HMBackupRootPending = $false   # Rueckfrage zum Backup-Ordner offen: bis zur Antwort kein Backup, kein Loeschen
+$script:PathOverrides = @{}            # Antwort "Ja", aber settings.json nicht beschreibbar: gilt bis zum Beenden
+$script:PathKeptSession = ''           # Antwort "Nein", aber settings.json nicht beschreibbar: gilt bis zum Beenden
+$script:ProfilePathKeys = @()
 # Update-Quelle und Kanal (Config\update.json, Einstellungen > Update): Releases Stabil/Test, Pruefsumme, optional Signatur
 $script:UpdateOwner  = 'ChiliApple'
 $script:UpdateRepo   = 'HUMig'
@@ -515,11 +521,30 @@ function Invoke-HMAppFolderCheck($Owner = $null) {
     return $r
 }
 # Absichern: HUMig-Ordner (wenn noetig) und die gemeldeten uebergeordneten Ordner. Rueckgabe: Meldungen (Text, Level).
+# Backup-Ordner, in den wirklich gesichert wird: dieselbe Aufloesung wie Get-BackupRoot (relativ -> Programmordner, absolut bleibt).
+# Liegt NICHT im Bereich HMAppAcl (der ist in Pull.ps1 identisch). Laeuft auch vor dem Laden der Funktionen (Ordnerrechte-Pruefung
+# beim Start), dann nur mit eingebauten Befehlen.
+function Get-HMAppEffectiveBackupRoot([string]$Root) {
+    $br = "$(Get-HMAppBackupRoot $Root)".Trim()
+    if (Get-Command Resolve-HMAppPath -ErrorAction SilentlyContinue) { return (Resolve-HMAppPath $br $Root) }
+    if ($br -match '^[A-Za-z]:' -or $br -match '^\\\\') { return $br }
+    return [System.IO.Path]::Combine($Root, $br.TrimStart('\', '/'))
+}
 function Protect-HMAppAll([string]$Root, $Parents = @(), [switch]$Folder) {
     $msgs = New-Object System.Collections.Generic.List[object]
     if ($Folder) {
-        try { foreach ($x in @(Protect-HMAppFolder $Root @(Get-HMAppBackupRoot $Root))) { $msgs.Add($x) } }
+        $eff = ''
+        try { $eff = Get-HMAppEffectiveBackupRoot $Root } catch { $eff = '' }
+        try { foreach ($x in @(Protect-HMAppFolder $Root @($eff))) { $msgs.Add($x) } }
         catch { $msgs.Add([pscustomobject]@{ Text = "Ordnerrechte konnten nicht gesetzt werden: $($_.Exception.Message)"; Level = 'Error' }) }
+        # Protect-HMAppFolder schuetzt nur Ordner im Programmordner (Schutz vor manipulierten Einstellungen). Liegt das wirksame Ziel
+        # ausserhalb, ehrlich sagen, wohin gesichert wird und dass dort keine Rechte geaendert werden.
+        try {
+            $rt = [System.IO.Path]::GetFullPath($Root).TrimEnd('\'); $ef = [System.IO.Path]::GetFullPath($eff).TrimEnd('\')
+            if ($eff -and $ef -ine $rt -and -not $ef.StartsWith($rt + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                $msgs.Add([pscustomobject]@{ Text = "   Backup-Ordner (dorthin wird gesichert): $eff - ausserhalb des Programmordners, dort aendert HUMig keine Rechte (Meldungen zu $(Join-Path $rt 'BACKUPS') betreffen den Standardordner im Programmordner)"; Level = 'Warning' })
+            }
+        } catch { }
     }
     foreach ($p in @($Parents)) {
         $e = Protect-HMAppParent "$($p.Path)"
@@ -638,6 +663,7 @@ function Import-AppConfig {
     # Standort-Profil: nicht-leere Werte des aktiven Profils ueberlagern die Grundwerte (Grundwerte bleiben fuer das Einstellungsfenster)
     $script:SettingsBase = $script:Settings
     $script:ActiveSchool = $null
+    $script:ProfilePathKeys = @()
     $an = "$($script:Settings.ActiveProfile)".Trim()
     if ($an) { $script:ActiveSchool = @($script:Settings.Profiles | Where-Object { $_ -and "$($_.Name)" -eq $an })[0] }
     if ($script:ActiveSchool) {
@@ -649,6 +675,24 @@ function Import-AppConfig {
         if (@($pr.DnsServers | Where-Object { $_ }).Count) { $net.DnsServers = @($pr.DnsServers | Where-Object { $_ }) }
         if ($net.Count) { $ov.Network = [pscustomobject]$net }
         $script:Settings = Merge-Config $script:Settings ([pscustomobject]$ov)
+        $script:ProfilePathKeys = @($ov.Keys)
+    }
+    # App-eigene Pfade (BackupRoot, UsmtPath, SoftwareFolder, DriverFolder, Restore.PostScript): relativ -> Programmordner aufloesen.
+    # Alle Lesestellen sehen danach nur aufgeloeste Werte; SettingsBase bleibt in der gespeicherten Form (fuer Speichern/Einstellungsfenster).
+    # Kopierte Installation (Wert zeigt in einen anderen HUMig-Ordner): Befunde in PathFindings, Rueckfrage beim Start (Invoke-HMPathCopyCheck)
+    $rp = Resolve-HMSettingPaths $script:Settings $script:AppRoot @($script:ProfilePathKeys) -AutoRebase
+    $script:Settings = $rp.Settings
+    $script:PathFindings = @($rp.Findings)
+    $script:HMBackupRootPending = $false
+    if (@($script:PathFindings | Where-Object { $_.Ask }).Count) {
+        if ($script:PathOverrides -and $script:PathOverrides.ContainsKey('BackupRoot')) {
+            # Antwort "Ja" ohne Schreibrecht auf settings.json: gilt bis zum Beenden
+            $script:Settings.BackupRoot = Resolve-HMAppPath "$($script:PathOverrides['BackupRoot'])" $script:AppRoot
+            $script:PathFindings = @($script:PathFindings | Where-Object { -not $_.Ask })
+        } else {
+            $kept = "$($script:Settings.BackupRootKeptFor)"; if ($script:PathKeptSession) { $kept = "$($script:PathKeptSession)" }
+            $script:HMBackupRootPending = -not ($kept -and (Get-HMNormPath $kept) -ieq (Get-HMNormPath $script:AppRoot))
+        }
     }
     $exLocal = Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.json')
     $script:Exceptions = Merge-Config (Read-JsonFile (Join-Path $script:ConfigDir 'exceptions.default.json')) $exLocal
@@ -716,7 +760,7 @@ try {
     $script:Window = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xamlDoc))
 } catch {
     Close-HUSplash
-    [System.Windows.MessageBox]::Show("Oberflaeche (XAML) konnte nicht geladen werden:`n$_", 'HUMig', 'OK', 'Error') | Out-Null
+    [void](Show-HMMsgEarly $null "Oberflaeche (XAML) konnte nicht geladen werden:`n$_" 'HUMig' 'OK' 'Error')   # ohne Fenster: faellt auf die Windows-Meldung zurueck (Test pinnt keine MessageBox ab Zeile 720)
     exit 1
 }
 $script:Window.Title = "HUMig v2  ($($script:Version))" + $(if ($script:UserMode) { '  -  Benutzer-Modus' } elseif (-not $isAdmin) { '  (ohne Administratorrechte - eingeschraenkt)' } else { '' })
@@ -783,12 +827,31 @@ function Get-BackupRoot {
     if (-not $r) { $r = Join-Path $script:AppRoot 'BACKUPS' }
     return $r
 }
+# Darf in den Backup-Ordner geschrieben bzw. dort geloescht werden? '' = ja, sonst Text (welcher Ordner, warum, was tun).
+# Blockiert, solange die Rueckfrage nach dem Kopieren von HUMig offen ist (Wert zeigt noch in einen anderen HUMig-Ordner),
+# und bei nicht erreichbarem Ziel (Laufwerk fehlt, Freigabe weg, Ordner nicht anlegbar). -Create legt den Ordner an.
+function Get-HMBackupRootBlock([switch]$Create) {
+    $root = Get-BackupRoot
+    if ($script:HMBackupRootPending) {
+        return "Backup-Ordner noch nicht entschieden: HUMig wurde kopiert, der Backup-Ordner zeigt noch auf $root. Bis zur Antwort wird nichts gesichert oder geloescht - HUMig neu starten und die Frage beantworten, oder in den Einstellungen einen Backup-Ordner waehlen."
+    }
+    $t = Test-HMBackupTarget $root -Create:$Create
+    if (-not $t.Ok) { return (Get-HMBackupTargetText $root $t.Reason) }
+    return ''
+}
 function Update-BackupRootInfo {
     $root = Get-BackupRoot
     $ui.txtBackupRoot.Text = $root
     $ui.lblFree.Text = ''
+    if ($script:HMBackupRootPending) {
+        # nichts anlegen und nichts lesen, bevor die Rueckfrage beantwortet ist
+        $ui.lblFree.Text = 'wartet auf Entscheidung (HUMig wurde kopiert)'; $ui.lblFree.Foreground = Get-ConsoleBrush '#FFF9E2AF'
+        if ($ui.lblSizeTotal) { Update-SizeTotal }
+        return
+    }
     try {
-        if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+        $tg = Test-HMBackupTarget $root -Create
+        if (-not $tg.Ok) { throw $tg.Reason }
         if ($root -match '^([A-Za-z]):') {
             $d = New-Object System.IO.DriveInfo ($Matches[1])
             $ui.lblFree.Text = "frei: $(Format-HMSize $d.AvailableFreeSpace) von $(Format-HMSize $d.TotalSize)  ($($d.DriveFormat))"
@@ -816,7 +879,74 @@ function Set-SiteSetting([string]$Key, [string]$Value) {
         Save-LocalSetting 'Profiles' $list
     } else { Save-LocalSetting $Key $Value }
 }
-function Set-BackupRootSetting([string]$Path) { Set-SiteSetting 'BackupRoot' $Path }
+# liegt der Ordner im Programmordner, wird er relativ gespeichert (HUMig laesst sich dann kopieren); sonst absolut
+function Set-BackupRootSetting([string]$Path) { Set-SiteSetting 'BackupRoot' (ConvertTo-HMStoredPath $Path $script:AppRoot) }
+# ----------------------------------------------------------------------------
+# KOPIERTE INSTALLATION: Pfade, die noch in einen anderen HUMig-Ordner zeigen (Befunde aus Import-AppConfig)
+# ----------------------------------------------------------------------------
+# kann settings.json geschrieben werden? (Benutzer-Modus: oft nicht)
+function Test-HMSettingsWritable {
+    $p = Join-Path $script:ConfigDir 'settings.json'
+    $t = "$p.schreibtest"
+    try {
+        if (Test-Path -LiteralPath $p) { $fs = [System.IO.File]::Open($p, 'Open', 'ReadWrite', 'Read'); $fs.Dispose() }
+        [System.IO.File]::WriteAllText($t, '')
+        Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch { try { Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue } catch { }; return $false }
+}
+# einen app-eigenen Pfad in der gespeicherten Form (relativ) ablegen: Grundwert oder Wert im aktiven Standort-Profil
+function Set-HMStoredPathValue([string]$Key, [string]$Scope, [string]$Value) {
+    if ($Key -eq 'Restore.PostScript') {
+        $h = [ordered]@{}
+        if ($script:SettingsBase.Restore) { foreach ($x in $script:SettingsBase.Restore.PSObject.Properties) { $h[$x.Name] = $x.Value } }
+        $h['PostScript'] = $Value
+        Save-LocalSetting 'Restore' ([pscustomobject]$h)
+        return
+    }
+    if ($Scope -eq 'Profile' -and $script:ActiveSchool) {
+        $name = "$($script:ActiveSchool.Name)"
+        $list = @(foreach ($pr in @($script:SettingsBase.Profiles | Where-Object { $_ })) {
+            $h = [ordered]@{}; foreach ($x in $pr.PSObject.Properties) { $h[$x.Name] = $x.Value }
+            if ("$($pr.Name)" -eq $name) { $h[$Key] = $Value }
+            [pscustomobject]$h
+        })
+        Save-LocalSetting 'Profiles' $list
+    } else { Save-LocalSetting $Key $Value }
+}
+# Beim Start (im Fenster): Zeigen Pfade noch in einen anderen HUMig-Ordner (HUMig wurde samt settings.json kopiert)?
+#  - UsmtPath, Software-, Treiber-Ordner, Nach-Skript: ohne Frage auf den Programmordner umstellen, wenn dort das Gesuchte liegt
+#  - Backup-Ordner: GENAU EINMAL fragen. Bis zur Antwort (HMBackupRootPending) kein Backup, kein Loeschen, nichts anlegen.
+#    Nein merkt sich den Programmordner (BackupRootKeptFor): erst nach erneutem Kopieren an einen anderen Ort wird wieder gefragt.
+function Invoke-HMPathCopyCheck {
+    $fs = @($script:PathFindings)
+    if (-not $fs.Count) { return }
+    $canSave = Test-HMSettingsWritable
+    foreach ($f in @($fs | Where-Object { -not $_.Ask })) {
+        if ($f.Applied) {
+            Out-Console "HUMig wurde kopiert: $($f.Key) zeigte auf $($f.Old) (anderer HUMig-Ordner) - jetzt $($f.Resolved) im Programmordner$(if (-not $canSave) { ' (nicht gespeichert: settings.json ist nicht beschreibbar, gilt bis zum Beenden)' })." 'Info'
+            if ($canSave) { Set-HMStoredPathValue $f.Key $f.Scope $f.Suggest }
+        } else {
+            Out-Console "HUMig wurde kopiert: $($f.Key) zeigt noch auf $($f.Old) (anderer HUMig-Ordner), im Programmordner gibt es $($f.Resolved) aber nicht - unveraendert." 'Warning'
+        }
+    }
+    $bf = @($script:PathFindings | Where-Object { $_.Ask })[0]
+    if (-not $bf -or -not $script:HMBackupRootPending) { return }
+    $old = "$($bf.Old)"; $new = "$($bf.Resolved)"
+    $ot = Test-HMBackupTarget $old
+    $q = "HUMig wurde kopiert. Der Backup-Ordner zeigt noch auf`n  $old`n$(if (-not $ot.Ok) { "(dieser Ordner ist hier nicht erreichbar: $($ot.Reason))`n" })`nBackups ab jetzt in`n  $new`nspeichern?`n`nJa = ab jetzt im Programmordner speichern (bisherige Backups bleiben, wo sie sind)`nNein = beim alten Ordner bleiben (die Frage kommt erst wieder, wenn HUMig an einen anderen Ort kopiert wird)"
+    $yes = Confirm-Action $q 'HUMig - Backup-Ordner' @{ Yes = 'Im Programmordner speichern'; No = 'Alten Ordner behalten' }
+    if ($yes) {
+        if ($canSave) { Set-HMStoredPathValue 'BackupRoot' $bf.Scope $bf.Suggest }
+        else { $script:PathOverrides['BackupRoot'] = "$($bf.Suggest)"; Import-AppConfig; Out-Console 'Hinweis: settings.json ist nicht beschreibbar - die Umstellung gilt nur bis zum Beenden, die Frage kommt beim naechsten Start wieder.' 'Warning' }
+        Out-Console "Backup-Ordner: $(Get-BackupRoot) (im Programmordner, relativ gespeichert)" 'Success'
+    } else {
+        if ($canSave) { Save-LocalSetting 'BackupRootKeptFor' (Get-HMNormPath $script:AppRoot) }
+        else { $script:PathKeptSession = (Get-HMNormPath $script:AppRoot); Import-AppConfig; Out-Console 'Hinweis: settings.json ist nicht beschreibbar - die Entscheidung gilt nur bis zum Beenden.' 'Warning' }
+        Out-Console "Backup-Ordner bleibt $old$(if (-not $ot.Ok) { " - dort nicht erreichbar ($($ot.Reason)): kein Backup, bis ein Backup-Ordner gewaehlt ist" })" $(if ($ot.Ok) { 'Info' } else { 'Warning' })
+    }
+    Update-BackupRootInfo; Update-BackupList
+}
 $ui.btnBrowseRoot.Add_Click({
     $d = New-Object System.Windows.Forms.FolderBrowserDialog
     $d.Description = 'Ordner fuer Backups waehlen (z.B. USB-NVMe oder Netzwerkfreigabe)'
@@ -1914,11 +2044,13 @@ $ui.btnBackup.Add_Click({
     $mods = @(Get-BackupModules)
     if (-not $mods.Count) { Out-Console 'Keine Module gewaehlt.' 'Warning'; Write-ModuleDiag $script:BackupChecks; return }
     if (@($mods | Where-Object { $_.Id -eq 'ExtraFolders' }).Count -and -not $ui.lstExtra.Items.Count) { Out-Console "Modul 'Zusaetzliche Ordner' gewaehlt, aber kein Ordner eingetragen." 'Warning' }
+    $blk = Get-HMBackupRootBlock -Create
+    if ($blk) { Out-Console $blk 'Error'; return }
     $root = Get-BackupRoot
-    if (-not (Test-Path -LiteralPath $root)) { try { New-Item -ItemType Directory -Path $root -Force | Out-Null } catch { Out-Console "Backup-Ordner nicht erreichbar: $root" 'Error'; return } }
     $ctx = New-BaseCtx
     $name = '{0}_{1}_{2}' -f (Get-Date -Format 'yyyy-MM-dd_HHmm'), (ConvertTo-HMSafeName $ctx.Computer), (ConvertTo-HMSafeName $p.Folder)
-    $ctx.BackupPath = Join-Path $root $name
+    $ctx.BackupPath = [System.IO.Path]::Combine($root, $name)   # reiner Text (Join-Path prueft das Laufwerk und kann bei fehlendem Laufwerk nichts liefern)
+    if (-not "$($ctx.BackupPath)".Trim()) { Out-Console 'Backup nicht gestartet: Backup-Ziel ist leer - bitte einen Backup-Ordner waehlen.' 'Error'; return }
     if ($p.Loaded) {
         if (-not (Confirm-Action "$($p.Folder) ist an $($ctx.Computer) angemeldet.`n`nGeoeffnete Dateien (Outlook-PST, Browser-Profile ...) koennen nicht gesichert werden - bitte Programme schliessen oder Benutzer abmelden.`n`nTrotzdem starten?")) { return }
     }
@@ -2124,7 +2256,8 @@ $script:BackupInfos = @()
 function Update-BackupList {
     $root = Get-BackupRoot
     $sel = if ($script:SelectedBackup) { $script:SelectedBackup.Path } else { $null }
-    $script:BackupInfos = @(Get-HMBackupList -Root $root -Modules $script:Modules)
+    # Rueckfrage zum Backup-Ordner offen: nichts auflisten (und damit nichts loeschen), bis sie beantwortet ist
+    $script:BackupInfos = $(if ($script:HMBackupRootPending) { @() } else { @(Get-HMBackupList -Root $root -Modules $script:Modules) })
     if ($script:UserMode) {
         # Benutzer-Modus: nur eigene Backups anzeigen (gleiche SID oder gleicher Benutzername) - Zugriffsschutz regeln die Ordnerrechte
         $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -2227,6 +2360,7 @@ $ui.btnReport.Add_Click({
     $m.PlacementTarget = $ui.btnReport; $m.IsOpen = $true
 })
 $ui.btnDeleteBackup.Add_Click({
+    $blk = Get-HMBackupRootBlock; if ($blk) { Out-Console $blk 'Warning'; return }
     if (Test-HMBackupMulti) { Remove-HMSelectedBackups; return }
     $b = $script:SelectedBackup
     if (-not $b) { return }
@@ -2310,6 +2444,7 @@ $ui.btnArchiveBackup.Add_Click({
 })
 # Beiseitegelegte (an der Quelle geloeschte) Dateien eines fortlaufenden Backups endgueltig loeschen
 $ui.btnEmptyDeleted.Add_Click({
+    $blk = Get-HMBackupRootBlock; if ($blk) { Out-Console $blk 'Warning'; return }
     $b = $script:SelectedBackup
     if (-not $b) { Out-Console 'Zuerst ein Backup markieren.' 'Warning'; return }
     if (Test-HMBackupArchived $b.Path) { Out-Console "Backup '$($b.Name)' ist als Archiv markiert - beiseitegelegte Dateien bleiben erhalten. Zum Leeren zuerst 'Archiv aufheben'." 'Warning'; return }
@@ -2374,7 +2509,7 @@ function Save-RestoreOptionSettings {
     $h.NumLockOn = [bool]$ui.chkNumLock.IsChecked
     $h.ExplorerFavorites = [bool]$ui.chkFavorites.IsChecked
     $h.FastBootOff = [bool]$ui.chkFastBoot.IsChecked
-    $h.PostScript = "$($ui.txtPostScript.Text)".Trim()
+    $h.PostScript = ConvertTo-HMStoredPath "$($ui.txtPostScript.Text)".Trim() $script:AppRoot   # im Programmordner: relativ speichern
     $h.OneDriveToFolder = [bool]$ui.chkRestoreOneDrive.IsChecked
     $h.KeepNewer = [bool]$ui.chkKeepNewer.IsChecked
     Save-LocalSetting 'Restore' ([pscustomobject]$h)
@@ -2769,6 +2904,7 @@ $ui.cmbSchool.Add_SelectionChanged({
     Save-LocalSetting 'ActiveProfile' $n
     $script:SelectedBackup = $null
     Update-UiFromConfig
+    try { Invoke-HMPathCopyCheck } catch { Out-Console "Pfade: $($_.Exception.Message)" 'Warning' }
     Out-Console "Standort: $(if ($n) { $n } else { '(keiner - Grundeinstellungen)' }) - Backup-Ordner $(Get-BackupRoot)" 'Success'
 })
 function Open-Settings([string]$Tab = '') {
@@ -3401,6 +3537,8 @@ function Restore-HMLastTab {
 }
 $script:Window.Add_Loaded({
     Restore-HMLastTab
+    # Kopierte Installation: Pfade, die noch in einen anderen HUMig-Ordner zeigen (Rueckfrage zum Backup-Ordner, vor allem anderen)
+    [void]$script:Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{ try { Invoke-HMPathCopyCheck } catch { Out-Console "Pfade: $($_.Exception.Message)" 'Warning' } })
     # Startseite + Hinweise beim Start erst nach dem Anzeigen (Fenster erscheint sofort)
     [void]$script:Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [action]{ try { Update-HMStatusPage -StartUp } catch { Out-Console "Status: $($_.Exception.Message)" 'Warning' } })
     # Handy-Fernbedienung: Reste aufraeumen, ggf. automatisch einschalten
