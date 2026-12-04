@@ -4105,6 +4105,8 @@ Describe '2.1.21: Status von Backup und Restore stimmt' {
             $st = Join-Path $bb 'Usmt\STORE\USMT'; New-Item -ItemType Directory -Path $st -Force | Out-Null
             $script:TMig = Join-Path $st 'USMT.MIG'; [System.IO.File]::WriteAllText($script:TMig, 'alt'); (Get-Item -LiteralPath $script:TMig).LastWriteTime = (Get-Date).AddDays(-2)
             Mock Invoke-HMTarget { [System.IO.File]::WriteAllText($script:TMig, 'neuer Stand'); 0 }
+            # Die Abfrage des Windows-Builds laeuft auch ueber Invoke-HMTarget, darf hier aber nicht als ScanState zaehlen
+            Mock Get-HMTargetOsVersion { '' }
             $ctx = @{ BackupPath = $bb; Account = 'DOM\u'; ToolRoot = $TestDrive; IsRemote = $false; Settings = @{}; Threads = 2 }
             (Backup-HMUsmt $ctx (New-TJob) ([pscustomobject]@{ Id = 'Usmt' })).Status | Should -Be 'OK'
         }
