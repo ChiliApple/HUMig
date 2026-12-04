@@ -58,10 +58,10 @@
 - **Symbolpositionen:** Bei anderer Auflösung oder Skalierung werden sie nicht umgerechnet, HUMig weist nur darauf hin.
 - **Verschlüsselte Dateien:** Dateien mit EFS kann nur der Besitzer sichern.
 - **Nachholen mit Backup-Recht:** Es gilt nicht im Benutzer-Modus und nicht für Quellen über das Netz.
-- **Fehlender alter Ordner:** HUMig erkennt ihn nur, wenn es den Rest des Pfads (z. B. BACKUPS) im neuen Programmordner schon gibt. Sonst legt HUMig den gespeicherten Ordner wie bisher an.
+- **Fehlender alter Ordner:** Für den Standardordner BACKUPS kommt die Frage auch, wenn er im kopierten HUMig noch fehlt. Bei einem eigenen Unterordner-Namen erkennt HUMig die Kopie nur, wenn es den Rest des Pfads im neuen Programmordner schon gibt, sonst legt HUMig den gespeicherten Ordner wie bisher an. Wurde der Programmordner umbenannt, erkennt HUMig die Kopie nicht und verwendet den gespeicherten Ordner.
 - **Update-Skript:** Pull.ps1 kennt die Speicherung ohne Laufwerksbuchstaben für eigene Unterordner noch nicht. Der Standardordner BACKUPS bleibt geschützt, einen eigenen Backup-Unterordner im Programmordner schützt das Update-Skript nicht von selbst.
 ### ✅ Qualität
-- **Tests:** 1021 bestanden.
+- **Tests:** 1024 bestanden.
 
 ## v2.1.33 - 2026-11-26
 ### 🧰 Fremde Werkzeuge

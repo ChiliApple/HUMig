@@ -103,7 +103,8 @@ function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$
 #  (a) in einen ANDEREN HUMig-Programmordner zeigt (im Pfad aufwaerts liegt ein Ordner mit HUMig.ps1) oder
 #  (b) auf einen nicht vorhandenen Pfad zeigt (Laufwerk fehlt: Kind Drive; Laufwerk da, der Pfad selbst nicht: Kind Missing) UND im Pfad
 #      einen Ordner enthaelt, der so heisst wie der Programmordner (F:\HUMig\BACKUPS, Programmordner D:\HUMig), dessen Rest dahinter
-#      relativ zum Programmordner es gibt. Existiert der gespeicherte Pfad, ist es KEIN Befund; liegt der Programmordner selbst im
+#      relativ zum Programmordner es gibt (nur mit -AllowDefaultBackup, den nur der BackupRoot-Aufruf setzt: auch wenn der Rest genau BACKUPS ist
+#      und dieser Ordner im Programmordner noch fehlt). Existiert der gespeicherte Pfad, ist es KEIN Befund; liegt der Programmordner selbst im
 #      gespeicherten Ort, auch nicht (Standardfall C:\Tools\HUMig mit C:\Tools\HUMig\BACKUPS, BACKUPS darf noch fehlen).
 #      Normale externe Ziele (USB-Platte nicht angesteckt, Pfad ohne den Programmordner-Namen) sind KEIN Befund.
 # Rueckgabe: $null oder Old, Kind (Folder|Drive|Missing), Other, Rest, Suggest (relativ zu speichern), Resolved (absolut im Programmordner),
@@ -111,7 +112,7 @@ function ConvertTo-HMStoredBackupRoot([string]$Path, [string]$AppRoot, [switch]$
 # Persist: $true = der Wert darf dauerhaft relativ gespeichert werden (der Wert haengt dann nicht mehr am Buchstaben). Fuer Befunde "Laufwerk fehlt" und "Ordner fehlt"
 # setzt Resolve-HMSettingPaths das bei allen Schluesseln ausser BackupRoot auf $false (nur Sitzung); dauerhaft nur nach Ja beim Backup-Ordner
 # mit demselben OldRoot (Invoke-HMPathCopyCheck in HUMig.ps1).
-function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
+function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot, [switch]$AllowDefaultBackup) {
     $v = "$Value".Trim()
     if (-not $v -or -not (Test-HMPathAbsolute $v)) { return $null }
     $full = Get-HMNormPath $v; $root = Get-HMNormPath $AppRoot
@@ -145,6 +146,8 @@ function Get-HMPathCopyFinding([string]$Value, [string]$AppRoot) {
                 $suf = $(if ($k + 1 -lt $segs.Count) { ($segs[($k + 1)..($segs.Count - 1)] -join '\') } else { '' })
                 $ex = $true
                 if ($suf) { try { $ex = Test-Path -LiteralPath ([System.IO.Path]::Combine($root, $suf)) } catch { $ex = $false } }
+                # nur Backup-Ordner: der Standardordner BACKUPS darf im kopierten Programmordner noch fehlen (die App legt ihn selbst an)
+                if (-not $ex -and $AllowDefaultBackup -and $suf -ieq 'BACKUPS') { $ex = $true }
                 if ($ex) { $rest = $suf; $oldRoot = "${dl}:\" + ($segs[0..$k] -join '\') }
             }
             if ($null -ne $rest) {
@@ -174,7 +177,7 @@ function Resolve-HMSettingPaths($Settings, [string]$AppRoot, [string[]]$ProfileK
             if ($k) { if ($k.Applied) { $eff = $k.Resolved }; $finds.Add($k) }
             return $eff
         }
-        $f = Get-HMPathCopyFinding $V $AppRoot
+        $f = Get-HMPathCopyFinding $V $AppRoot -AllowDefaultBackup:($Key -eq 'BackupRoot')
         $auto = $false
         if ($f -and $Key -ne 'BackupRoot' -and $AutoRebase) {
             $ok = $false; try { $ok = Test-Path -LiteralPath $f.Resolved } catch { $ok = $false }
