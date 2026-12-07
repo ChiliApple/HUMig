@@ -1,5 +1,26 @@
 ﻿# Changelog
 
+## v2.1.36 - 2026-12-07
+### 💾 Backup und Restore
+- **Browser ohne Fenster:** Wählst du vor dem Backup "Schließen", beendet HUMig einen Browser, der ohne Fenster im Hintergrund weiterläuft (Edge, Chrome, Firefox, Brave, Vivaldi).
+  - Bisher wurde das Modul übersprungen, das Browser-Profil fehlte dann im Backup.
+  - Das gilt auch, wenn der Browser beim Start noch ein Fenster hatte und erst nach dem Schließen im Hintergrund weiterläuft.
+  - Ein Browser, der noch ein Fenster zeigt (zum Beispiel eine Rückfrage), wird weiter nicht hart beendet.
+
+### 🧰 Werkzeuge
+- **Alle offenen Programme schließen:** Läuft ein so geschlossenes Programm ohne Fenster weiter, beendet HUMig es nach etwa 10 Sekunden und nennt es in der Konsole.
+  - Programme, die noch ein Fenster zeigen (Speichern-Abfrage), bleiben unangetastet.
+  - Office-Programme und Kennwortverwaltungen werden nie beendet.
+  - Programme, die nur im Infobereich laufen und kein Fenster hatten, bleiben offen.
+  - Rückfrage und Hilfetext beschreiben das neue Verhalten.
+
+### 🚧 Grenzen
+- **Nur an diesem PC:** Beendet wird ein Programm ohne Fenster nur am eigenen PC in der Sitzung des angemeldeten Benutzers, nicht an einem entfernten PC.
+- **Andere Programme ohne Fenster im Backup:** Außer Browsern und PowerToys beendet "Schließen" weiter kein Programm ohne Fenster, das Modul wird mit Warnung übersprungen.
+
+### ✅ Qualität
+- Tests: 1207 bestanden
+
 ## v2.1.35 - 2026-12-04
 ### 💾 Backup und Restore
 - **Programme ohne Fenster schließen:** Wählst du vor Backup oder Restore "Schließen", beendet HUMig PowerToys, das nur im Infobereich läuft, nach dem höflichen Versuch (ca. 2 Sekunden).

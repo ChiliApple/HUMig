@@ -24,7 +24,7 @@ BeforeAll {
     # Funktionen laden (Dot-Sourcen im BeforeAll-Bereich, sonst waeren sie danach weg)
     . (Join-Path $script:Root 'Functions\Migration-Engine.ps1')   # Test-HMReparse, Test-HMSafePath (echte Funktionen)
     . ([scriptblock]::Create((Get-SoFnText $script:CommonAst @('Test-HMFileReadableBy', 'Test-HMTrustedOwner', 'Get-HMHandleInfo', 'Test-HMStreamTrustedOwner', 'Set-HMViewWhy', 'Get-HMStreamSddl', 'Get-HMViewAuthInfo', 'Get-HMDesktopTokenSids', 'Get-HMSdRisk', 'Test-HMDirUserWritable', 'New-HMLockedDir', 'Initialize-HMViewRoot', 'Test-HMViewSource', 'Read-HMViewBytes', 'Copy-HMViewLinks', 'Get-HMViewLinkNote', 'New-HMViewCopy', 'Remove-HMViewFolder', 'Clear-HMViewCopies', 'Get-HMTokenElevationType', 'Get-HMViewUserSid', 'Get-HMViewablePath'))))
-    . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport'))))
+    . ([scriptblock]::Create((Get-SoFnText $script:MainAst @('Get-HMCloseCandidates', 'Request-HMCloseWindows', 'Get-HMStillOpenCount', 'Get-HMCloseReport', 'Get-HMCloseLeftovers', 'Stop-HMCloseLeftovers', 'Get-HMLeftoverReport'))))
     function Out-Console([string]$Msg, [string]$Lvl = 'Info') { $script:Con.Add("$Lvl|$Msg") }
 
     $script:Me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -458,13 +458,81 @@ Describe 'Punkt 2: Alle offenen Programme schliessen' {
         $blk = $t.Substring($i, $j - $i)
         $blk | Should -Not -Match 'OHNE Rueckfrage|ohne Rueckfrage|gehen verloren'
         $blk | Should -Match 'fragen selbst nach'
-        $blk | Should -Match 'Infobereich bleiben offen'
+        $blk | Should -Match 'kein Fenster hatten, bleiben offen'
+        $blk | Should -Match 'ohne Fenster weiter \(z\.B\. Edge im Hintergrund\), wird es nach etwa 10 Sekunden beendet'
         $blk | Should -Match 'DispatcherTimer'
         $blk | Should -Not -Match 'Start-Sleep'
+        # Reste erst in der zweiten Stufe (3 s melden, weitere 7 s spaeter beenden), nur fuer die Namen der gebetenen Programme
+        $blk | Should -Match 'FromSeconds\(3\)'
+        $blk | Should -Match 'FromSeconds\(7\)'
+        $blk | Should -Match 'Stop-HMCloseLeftovers @\(Get-HMCloseLeftovers \$script:CloseAsked\)'
+        # Stufe 0 setzt zuerst die Wartezeit und kehrt immer zurueck: ein Fehler beim Melden fuehrt nie zum Beenden nach 3 s
+        $blk | Should -Match '(?s)CloseStage = 1.{0,200}try \{ \$src\.Interval = \[TimeSpan\]::FromSeconds\(7\) \} catch \{ \}.{0,300}catch \{ \}\s+return\s+\}\s+\$src\.Stop\(\)'
+        $blk | Should -Match 'nie Office und Kennwortverwaltungen'
         # Knopf bis zur Meldung gesperrt, danach (auch bei Fehler) wieder frei; Fund ohne angenommene Aufforderung hat eigenen Satz
         $blk | Should -Match 'BtnCloseApps\.IsEnabled = \$false'
         $blk | Should -Match 'finally \{ try \{ \$script:BtnCloseApps\.IsEnabled = \$true'
         $blk | Should -Match 'Get-HMCloseReport 0 0 \$cand\.Count'
+    }
+    Context 'Reste ohne Fenster' {
+        BeforeAll {
+            $t = [System.IO.File]::ReadAllText((Join-Path $script:Root 'HUMig.ps1'))
+            $script:HMCloseKeepRx = [regex]::Match($t, "(?m)^\`$script:HMCloseKeepRx = '([^']+)'").Groups[1].Value
+            function New-SoRest([int]$Id, [string]$Name, [int]$Sess, [int]$Wnd) { [pscustomobject]@{ Id = $Id; ProcessName = $Name; SessionId = $Sess; MainWindowHandle = [IntPtr]$Wnd } }
+        }
+        It 'Ausnahmeliste ist geladen und schuetzt PowerShell, Explorer und Windows-eigene Fensterwirte' {
+            $script:HMCloseKeepRx | Should -Not -BeNullOrEmpty
+            foreach ($n in 'powershell', 'pwsh', 'explorer', 'ApplicationFrameHost', 'TextInputHost', 'conhost', 'WindowsTerminal', 'cmd', 'rundll32', 'dllhost', 'msedgewebview2', 'OUTLOOK', 'outlook', 'WINWORD', 'EXCEL', 'KeePassXC', 'Enpass') { $n | Should -Match $script:HMCloseKeepRx }
+            foreach ($n in 'msedge', 'chrome', 'firefox', 'slack', 'explorerX', 'cmdx') { $n | Should -Not -Match $script:HMCloseKeepRx }
+        }
+        It 'Reste: nur der gebetene Prozess selbst (Nummer und Name), eigene Sitzung, kein Prozess des Namens mit Fenster' {
+            Mock Get-Process {
+                if ($Id) { return (New-SoRest $PID 'powershell' 1 5) }
+                @((New-SoRest 31 'msedge' 1 0), (New-SoRest 32 'msedge' 1 0), (New-SoRest 33 'chrome' 1 0), (New-SoRest 34 'chrome' 1 77), (New-SoRest 35 'slack' 2 0),
+                  (New-SoRest 36 'PowerToys' 1 0), (New-SoRest 37 'ApplicationFrameHost' 1 0), (New-SoRest 38 'OUTLOOK' 1 0), (New-SoRest 39 'cmd' 1 0),
+                  (New-SoRest 40 'anderes' 1 0), (New-SoRest $PID 'msedge' 1 0))
+            }
+            function New-SoAsk([int]$Id, [string]$Name) { [pscustomobject]@{ Id = $Id; Name = $Name } }
+            # 31: gebeten, laeuft ohne Fenster weiter -> Rest. 32: gleichnamig, aber nicht gebeten -> bleibt
+            @(Get-HMCloseLeftovers @((New-SoAsk 31 'msedge')) | ForEach-Object { $_.Id }) | Should -Be @(31)
+            # chrome: ein Prozess des Namens zeigt noch ein Fenster -> nichts
+            @(Get-HMCloseLeftovers @((New-SoAsk 33 'chrome'))).Count | Should -Be 0
+            # andere Sitzung, Ausnahmeliste (Fensterwirt, Outlook, cmd), eigener Prozess, schon beendet (99)
+            @(Get-HMCloseLeftovers @((New-SoAsk 35 'slack'), (New-SoAsk 37 'ApplicationFrameHost'), (New-SoAsk 38 'OUTLOOK'), (New-SoAsk 39 'cmd'), (New-SoAsk $PID 'msedge'), (New-SoAsk 99 'weg'))).Count | Should -Be 0
+            # Nummer inzwischen von einem anderen Programm belegt -> nichts
+            @(Get-HMCloseLeftovers @((New-SoAsk 40 'notepad'))).Count | Should -Be 0
+            @(Get-HMCloseLeftovers @()).Count | Should -Be 0
+        }
+        It 'Beenden: Erfolg, von selbst beendet und gescheitert werden getrennt gemeldet' {
+            Mock Stop-Process { if ($Id -eq 42) { throw 'Zugriff verweigert' }; if ($Id -eq 43) { throw 'Prozess nicht gefunden' } }
+            Mock Get-Process { if ($Id -eq 42) { New-SoRest 42 'b' 1 0 } }
+            $r = Stop-HMCloseLeftovers @((New-SoRest 41 'a' 1 0), (New-SoRest 42 'b' 1 0), (New-SoRest 43 'c' 1 0), (New-SoRest 44 'a' 1 0))
+            @($r.Killed) | Should -Be @('a', 'c')
+            @($r.Failed) | Should -Be @('b')
+            Should -Invoke Stop-Process -Times 4 -Exactly
+            $n = Stop-HMCloseLeftovers @()
+            @($n.Killed).Count | Should -Be 0; @($n.Failed).Count | Should -Be 0
+        }
+        It 'Beenden: scheitert ein Prozess eines Namens, zaehlt der Name nur als gescheitert' {
+            Mock Stop-Process { if ($Id -eq 52) { throw 'Zugriff verweigert' } }
+            Mock Get-Process { if ($Id -eq 52) { New-SoRest 52 'a' 1 0 } }
+            $r = Stop-HMCloseLeftovers @((New-SoRest 51 'a' 1 0), (New-SoRest 52 'a' 1 0))
+            @($r.Killed).Count | Should -Be 0
+            @($r.Failed) | Should -Be @('a')
+        }
+        It 'Meldungen als Satz gelesen (keine, eins, mehrere, gescheitert)' {
+            @(Get-HMLeftoverReport @() @()).Count | Should -Be 0
+            $a = @(Get-HMLeftoverReport @('msedge') @())
+            $a.Count | Should -Be 1
+            $a[0].Text | Should -Be '1 Programm lief ohne Fenster weiter und wurde beendet: msedge'
+            $a[0].Level | Should -Be 'Info'
+            $b = @(Get-HMLeftoverReport @('msedge', 'slack') @('x'))
+            $b.Count | Should -Be 2
+            $b[0].Text | Should -Be '2 Programme liefen ohne Fenster weiter und wurden beendet: msedge, slack'
+            $b[1].Text | Should -Be '1 Programm laeuft ohne Fenster weiter und liess sich nicht beenden: x'
+            $b[1].Level | Should -Be 'Warning'
+            (@(Get-HMLeftoverReport @() @('x', 'y'))[0]).Text | Should -Be '2 Programme laufen ohne Fenster weiter und liessen sich nicht beenden: x, y'
+        }
     }
 }
 

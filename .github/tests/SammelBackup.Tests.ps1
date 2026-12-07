@@ -133,6 +133,41 @@ Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
         @(Get-SaLog $job | Where-Object { $_.Lvl -eq 'Warning' }).Count | Should -Be 0
         @($script:Ctx.LastKilled).Count | Should -Be 0
     }
+    It 'Zweite Pruefung: hatte das Programm beim Start ein Fenster und laeuft danach ohne Fenster weiter, wird der Rest beendet' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        $script:SaStateCalls = 0
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') {
+                $script:SaStateCalls++
+                $r = @(& $Script @ArgumentList)
+                if ($script:SaStateCalls -eq 1) { foreach ($x in $r) { $x.HasWindow = $true } }
+                return $r
+            }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 6 $true)
+        @($left).Count | Should -Be 0
+        $script:SaStateCalls | Should -Be 2
+        @($script:Ctx.LastKilled).Count | Should -Be 1
+        Test-SaAlive $p.Id | Should -BeFalse
+    }
+    It 'Zweite Pruefung: zeigt das Programm dann noch ein Fenster, wird nichts beendet' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $script:SaStateCalls = 0
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { $script:SaStateCalls++; $r = @(& $Script @ArgumentList); foreach ($x in $r) { $x.HasWindow = $true }; return $r }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $false 4 $true)
+        $script:SaStateCalls | Should -Be 2   # beim Start und bei der zweiten Pruefung
+        @($left) | Should -Contain $p.Id
+        Test-SaAlive $p.Id | Should -BeTrue
+        @($script:Ctx.LastKilled).Count | Should -Be 0
+    }
     It 'Beenden schlaegt ganz fehl (Ausnahme): Warnzeile statt stiller Fehler' {
         $p = Start-SaHidden; $script:SaPids.Add($p.Id)
         $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
@@ -163,6 +198,15 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         $cat = @([pscustomobject]@{ Id = 'App_PowerToys' })
         [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
         Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false }
+    }
+    It 'Browser-Modul (Gruppe Browser oder Chromium-Eintrag): ohne Fenster beenden erlaubt, auch ohne Katalog-Kennzeichen' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        Test-HMCloseNoWindow @{ } $b | Should -BeTrue
+        $c = [pscustomobject]@{ Id = 'App_Brave'; Name = 'Brave'; Group = 'Apps'; CloseProcess = @('brave'); Items = @([pscustomobject]@{ Chromium = $true }) }
+        Test-HMCloseNoWindow @{ } $c | Should -BeTrue
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) }
+        [void](Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true }
     }
     It 'ohne Katalog im Ctx wird Config\apps.default.json gelesen: nur PowerToys hat das Kennzeichen' {
         Test-HMCloseNoWindow @{ ToolRoot = $script:Root } $script:M | Should -BeTrue

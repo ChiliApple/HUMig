@@ -1528,10 +1528,12 @@ $script:HMKillWindowlessScript = {
     }
 }
 # Darf ein Programm ohne Fenster bei "Schliessen" (ohne Force) hart beendet werden? Nur wenn der Katalogeintrag es ausdruecklich erlaubt
-# (Feld CloseNoWindow = true, bisher nur PowerToys). Quelle: Modul-Feld, sonst Katalog im Ctx, sonst Config\apps.default.json + apps.json
-# (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra) beim Speichern.
+# (Feld CloseNoWindow = true, bisher nur PowerToys) oder das Modul ein Browser ist: ein Browser ohne Fenster (Hintergrundbetrieb,
+# Startbeschleunigung) hat nichts Ungespeichertes und haelt nur das Profil gesperrt. Quelle: Modul-Feld, sonst Katalog im Ctx, sonst
+# Config\apps.default.json + apps.json (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra).
 function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
     if ($Module.CloseNoWindow -eq $true) { return $true }
+    if (Test-HMBrowserModule $Module) { return $true }
     $id = $(if ("$($Module.AppId)") { "$($Module.AppId)" } else { "$($Module.Id)" })
     if (-not $id) { return $false }
     $cat = @($Ctx.AppCatalog | Where-Object { $_ })
@@ -1561,11 +1563,21 @@ function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [i
     $left = $ids
     $t0 = Get-Date
     $killPending = ($wl.Count -gt 0)
+    # Zweite Pruefung: hatte das Programm beim Start noch ein Fenster (z.B. Browser), laeuft nach dem Schliessen aber ohne Fenster weiter
+    # (Hintergrundbetrieb), wird der Rest nach der halben Wartezeit (hoechstens 10 s, Zeit zum sauberen Beenden) genauso beendet
+    $second = ($KillWindowless -and -not $Force -and -not $killPending)
+    $t2 = [Math]::Min(10, [Math]::Max(2, [int]($TimeoutSec / 2)))
     while ($left.Count -and ((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec -and -not (Test-HMCancel $Job)) {
         Start-Sleep -Milliseconds 700
         $left = @(Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { if (Get-Process -Id $i -ErrorAction SilentlyContinue) { $i } } } @(, $ids) | Where-Object { $_ })
-        if ($killPending -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge 2) {
-            $killPending = $false
+        $doKill = $false
+        if ($killPending -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge 2) { $killPending = $false; $doKill = $true }
+        elseif ($second -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge $t2) {
+            $second = $false
+            try { $wl = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($left | ForEach-Object { [int]$_ })))) } catch { $wl = @(); Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug' }
+            $doKill = ($wl.Count -gt 0)
+        }
+        if ($doKill) {
             $todo = @($wl | Where-Object { $left -contains [int]$_.Id })
             if ($todo.Count) {
                 foreach ($n in @($todo | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) { Write-HMLog $Job "      $n hat kein Fenster (Infobereich) - wird beendet" 'Info' }
@@ -1636,7 +1648,7 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                     Write-HMLog $Job "   $pn wird geschlossen ..." 'Info'
                     # Outlook (RestoreClose) braucht laenger zum sauberen Beenden (PST/OST schliessen) als ein Browser
                     # 'Close' (ohne Force): ein Programm ohne Fenster (Infobereich) wird nach dem hoeflichen Versuch NUR beendet, wenn sein
-                    # Katalogeintrag es ausdruecklich erlaubt (CloseNoWindow: true, nur PowerToys); Outlook (RestoreClose) nie
+                    # Katalogeintrag es ausdruecklich erlaubt (CloseNoWindow: true, PowerToys) oder es ein Browser ist; Outlook (RestoreClose) nie
                     $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true)
                     $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @()
                     $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($plain -and (Test-HMCloseNoWindow $Ctx $Module)))
