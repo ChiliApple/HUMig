@@ -1,5 +1,20 @@
 ﻿# Changelog
 
+## v2.1.37 - 2026-12-07
+### 💾 Backup und Restore
+- **"Daten auf Systemlaufwerk" im Backup sichtbar:** Der Ordner `DATA_C` im Backup ist nicht mehr versteckt. Bisher wirkte der Ordner `DataC` im Explorer leer, obwohl die Daten vollständig gesichert waren.
+  - Ursache: Beim Kopieren eines ganzen Laufwerks übernimmt der Zielordner die Eigenschaften "Versteckt" und "System" des Laufwerks.
+  - Gilt auch für "Zusätzliche Ordner", wenn dort ein ganzes Laufwerk eingetragen ist.
+  - Beim Restore zurück auf das Laufwerk bleiben die Eigenschaften des Laufwerks selbst unverändert.
+  - Ältere Backups werden beim nächsten Fortführen von selbst berichtigt. Backups, die nicht fortgeführt werden, bleiben, wie sie sind: Die Daten sind da, im Explorer mit "Ausgeblendete Elemente" und "Geschützte Systemdateien" sichtbar.
+- **Größe fortgeführter Backups stimmt:** Ein fortgeführtes Backup zeigt jetzt die Größe dessen, was wirklich im Backup liegt.
+  - Bisher wurden absichtlich ausgelassene Dateien mitgezählt, zum Beispiel die Auslagerungsdatei und die Datei für den Ruhezustand. Ein fortgeführtes Backup wirkte dadurch um viele GB größer als ein neues mit demselben Inhalt.
+  - Betroffen waren die Spalte "Groesse", der Bericht und die Übersicht. Am Inhalt der Backups war nichts falsch.
+  - Die Angabe wird beim nächsten Fortführen berichtigt.
+
+### ✅ Qualität
+- Tests: 1249 bestanden
+
 ## v2.1.36 - 2026-12-07
 ### 💾 Backup und Restore
 - **Schließen heißt wirklich zu:** Wählst du in der Rückfrage "Programme geöffnet" vor Backup oder Restore "Schließen", bittet HUMig das Programm, sich zu schließen, und beendet nach 10 Sekunden, was dann noch läuft.
