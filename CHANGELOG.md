@@ -2,15 +2,19 @@
 
 ## v2.1.36 - 2026-12-07
 ### 💾 Backup und Restore
-- **Browser ohne Fenster:** Wählst du vor dem Backup "Schließen", beendet HUMig einen Browser, der ohne Fenster im Hintergrund weiterläuft (Edge, Chrome, Firefox, Brave, Vivaldi).
-  - Bisher wurde das Modul übersprungen, das Browser-Profil fehlte dann im Backup.
-  - Das gilt auch, wenn der Browser beim Start noch ein Fenster hatte und erst nach dem Schließen im Hintergrund weiterläuft.
-  - Ein Browser, der noch ein Fenster zeigt (zum Beispiel eine Rückfrage), wird weiter nicht hart beendet.
+- **Schließen heißt wirklich zu:** Wählst du in der Rückfrage "Programme geöffnet" vor Backup oder Restore "Schließen", bittet HUMig das Programm, sich zu schließen, und beendet nach 10 Sekunden, was dann noch läuft.
+  - Programme, die nur im Infobereich laufen (zum Beispiel Citrix Workspace oder PowerToys), werden nach etwa 2 Sekunden beendet.
+  - Programme, die nach dem Schließen ohne Fenster weiterlaufen (zum Beispiel ein Browser im Hintergrund), werden nach etwa 5 Sekunden beendet.
+  - Zeigt ein Programm nach 10 Sekunden noch eine Rückfrage wie "Speichern?", wird es ebenfalls beendet. Ungespeichertes in diesem Programm ist dann verloren, das Protokoll und der Bericht nennen das Programm.
+  - Bisher wurde in diesen Fällen das Modul übersprungen, die Einstellungen fehlten dann im Backup.
+  - Die Auswahl "Schließen, notfalls beenden" gibt es in dieser Rückfrage nicht mehr.
+  - Outlook wird weiter nie beendet, weil eine offene PST-Datei dabei beschädigt werden kann. Bleibt es offen, wird das Modul übersprungen.
+  - Geplante Backups ohne Rückfrage bleiben unverändert.
 - **Browser startet sich neu:** Edge startet sich beim Schließen sofort ohne Fenster neu und sperrt das Profil wieder. HUMig sieht nach dem Schließen noch einmal nach und beendet diesen Neustart (nur am eigenen PC).
   - Bisher endete das Backup dann mit einem Fehler, weil zwei gesperrte Dateien (Cookies) nicht kopiert wurden.
   - Öffnest du den Browser währenddessen selbst wieder, fasst HUMig ihn nicht an, und das Backup nennt die fehlenden Dateien als Hinweis.
-- **PrÃ¼fung der laufenden Programme:** Die PrÃ¼fung vor Backup und Restore ist jetzt schnell, auch wenn Browser mit vielen Prozessen offen sind.
-  - Bisher konnte sie nach 60 Sekunden abbrechen. Dann kam keine RÃ¼ckfrage zum SchlieÃŸen, und die Module liefen ohne SchlieÃŸen weiter.
+- **Prüfung der laufenden Programme:** Die Prüfung vor Backup und Restore ist jetzt schnell, auch wenn Browser mit vielen Prozessen offen sind.
+  - Bisher konnte sie nach 60 Sekunden abbrechen. Dann kam keine Rückfrage zum Schließen, und die Module liefen ohne Schließen weiter.
 
 ### 🎨 Oberfläche
 - **Aktiver Reiter:** Der gewählte Reiter hat einen grünen Rand mit Schein, die anderen Reiter einen feinen Rand. Die Reiterleiste ist damit auf dem dunklen Hintergrund zu erkennen.
@@ -23,8 +27,8 @@
   - Rückfrage und Hilfetext beschreiben das neue Verhalten.
 
 ### 🚧 Grenzen
-- **Nur an diesem PC:** Beendet wird ein Programm ohne Fenster nur am eigenen PC in der Sitzung des angemeldeten Benutzers, nicht an einem entfernten PC.
-- **Andere Programme ohne Fenster im Backup:** Außer Browsern und PowerToys beendet "Schließen" weiter kein Programm ohne Fenster, das Modul wird mit Warnung übersprungen.
+- **Entfernter PC:** Das frühe Beenden von Programmen ohne Fenster gibt es nur am eigenen PC in der Sitzung des angemeldeten Benutzers. An einem entfernten PC wird erst nach den 10 Sekunden beendet.
+- **App-Updates:** Die Rückfrage im Reiter App-Updates bleibt unverändert, dort gibt es weiter "Schließen" und "Schließen, notfalls beenden".
 
 ### ✅ Qualität
 - Tests: 1216 bestanden

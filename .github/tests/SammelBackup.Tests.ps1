@@ -84,10 +84,37 @@ Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
     It 'Force (CloseForce) beendet wie bisher, ohne Meldung "kein Fenster"' {
         $p = Start-SaHidden; $script:SaPids.Add($p.Id)
         $job = New-SaJob
-        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 2 $true)
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 2)
         $left.Count | Should -Be 0
         Test-SaAlive $p.Id | Should -BeFalse
         @(Get-SaLog $job | Where-Object { "$($_.Msg)" -match 'kein Fenster' }).Count | Should -Be 0
+        @($script:Ctx.LastForced) | Should -Be @('ping')
+    }
+    It 'Force mit KillWindowless (Schliessen in der Rueckfrage): Programm ohne Fenster geht schon nach rund 2 s zu, nicht erst am Ende' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $st = @(& $script:HMProcStateScript ([int[]]@($p.Id)))
+        if (-not @(Get-HMWindowlessProcs $st).Count) { Set-ItResult -Skipped -Because 'der Testprozess hat in dieser Sitzung ein Fenster'; return }
+        $job = New-SaJob
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 30 $true)
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 15
+        $left.Count | Should -Be 0
+        Test-SaAlive $p.Id | Should -BeFalse
+        @($script:Ctx.LastKilled).Count | Should -Be 1
+        @($script:Ctx.LastForced).Count | Should -Be 0
+    }
+    It 'Force mit KillWindowless: Programm, das sein Fenster behaelt (offene Rueckfrage), wird nach der Wartezeit beendet und in LastForced genannt' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { $r = @(& $Script @ArgumentList); foreach ($x in $r) { $x.HasWindow = $true }; return $r }
+            & $Script @ArgumentList
+        }
+        $job = New-SaJob
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 3 $true)
+        $left.Count | Should -Be 0
+        Test-SaAlive $p.Id | Should -BeFalse
+        @($script:Ctx.LastKilled).Count | Should -Be 0
+        @($script:Ctx.LastForced) | Should -Be @('ping')
     }
     It 'Fehler beim Beenden erscheint als Warnzeile mit Fehlertext, der Prozess bleibt in der Rueckgabe' {
         $p = Start-SaHidden; $script:SaPids.Add($p.Id)
@@ -182,22 +209,36 @@ Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
     }
 }
 
-Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeichen, ohne Force, nicht fuer Outlook' {
+Describe 'Enter-HMModule: Schliessen heisst wirklich zu (hoeflich bitten, dann beenden), nicht fuer Outlook' {
     BeforeEach {
         Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'PowerToys'; Id = 77 }) }
         Mock Close-HMProcs { @() }
         $script:J = @{ Log = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue)); Cancel = $false }
         $script:M = [pscustomobject]@{ Id = 'App_PowerToys'; Name = 'PowerToys'; Group = 'Apps'; CloseProcess = @('PowerToys'); CloseDefault = 'Close'; Items = @() }
     }
-    It 'Entscheidung Close, Katalog erlaubt es (CloseNoWindow): KillWindowless = true' {
+    It 'Entscheidung Close: hoeflich bitten, nach 10 s beenden, Programme ohne Fenster frueher (Force, KillWindowless, 10 s)' {
         $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
         [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
-        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true -and $TimeoutSec -eq 20 }
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $true -and $TimeoutSec -eq 10 }
     }
-    It 'Entscheidung Close ohne Kennzeichen im Katalog: KillWindowless = false' {
+    It 'Entscheidung Close gilt fuer jedes Programm gleich, auch ohne Kennzeichen im Katalog' {
         $cat = @([pscustomobject]@{ Id = 'App_PowerToys' })
         [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup')
-        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false }
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $true -and $TimeoutSec -eq 10 }
+    }
+    It 'Nach der Wartezeit hart beendet: Aktion und Hinweis sagen es (Ungespeichertes verloren), Modul laeuft weiter' {
+        Mock Close-HMProcs { $Ctx.LastForced = @('PowerToys'); @() }
+        $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup'
+        $r.Skip | Should -BeFalse
+        $r.ProcAction | Should -Be 'beendet (liess sich nicht schliessen)'
+        @($r.Info | Where-Object { $_ -eq 'PowerToys liess sich nicht schliessen und wurde beendet - Ungespeichertes in diesem Programm ist verloren' }).Count | Should -Be 1
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys beendet \(liess sich nicht schliessen\)$' }).Count | Should -Be 1
+    }
+    It 'Rueckfrage vor Backup und Restore bietet "notfalls beenden" nicht mehr an, der Hinweistext nennt 10 Sekunden und Outlook' {
+        $ui = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\UI-Apps.ps1') -Raw -Encoding UTF8
+        $ui | Should -Match "@\(@\('Close', 'Schliessen'\), @\('Skip', 'Modul ueberspringen'\), @\('Copy', 'Trotzdem kopieren'\)\) \}"
+        $ui | Should -Match 'Was nach 10 Sekunden noch laeuft, wird beendet'
+        $ui | Should -Match 'Outlook wird nie beendet'
     }
     It 'Browser-Modul (Gruppe Browser oder Chromium-Eintrag): ohne Fenster beenden erlaubt, auch ohne Katalog-Kennzeichen' {
         $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
@@ -207,7 +248,7 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         $script:SaScan = 0
         Mock Get-HMRunningProcs { $script:SaScan++; if ($script:SaScan -eq 1) { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) } else { @() } }
         $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
-        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true }
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $true }
         $r.ProcAction | Should -Be 'geschlossen'
         $r.LockedHint | Should -BeFalse
         $script:SaScan | Should -Be 2   # nach dem Schliessen einmal nachgesehen, nichts neu gestartet
@@ -270,7 +311,8 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         $script:SaScan = 0
         [void](Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Restore')
         $script:SaScan | Should -Be 1
-        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true }
+        Should -Invoke Close-HMProcs -Times 2 -Exactly -ParameterFilter { $Force -eq $true }
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $false }   # Restore eines Browsers: wie bisher
     }
     It 'ohne Katalog im Ctx wird Config\apps.default.json gelesen: nur PowerToys hat das Kennzeichen' {
         Test-HMCloseNoWindow @{ ToolRoot = $script:Root } $script:M | Should -BeTrue
@@ -296,21 +338,21 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         $back = ConvertFrom-HMAeEntry (ConvertTo-HMAeEntry $a)
         $back.CloseNoWindow | Should -BeTrue
     }
-    It 'ohne Kennzeichen: ein Programm ohne Fenster bleibt offen, klare Warnung mit dem Namen der Auswahl, nichts wird beendet' {
+    It 'Programm laeuft trotz Beenden weiter (ohne Fehlertext): Modul uebersprungen, Warnung nennt keine entfallene Auswahl' {
         Mock Close-HMProcs { @(77) }
         Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $false }) }
         $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @([pscustomobject]@{ Id = 'App_PowerToys' }) } $script:J $script:M @{} 'Backup'
         $r.Skip | Should -BeTrue
         @($r.Warn).Count | Should -Be 1
-        $r.Warn[0] | Should -Be "PowerToys laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen."
-        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $KillWindowless -eq $false }
+        $r.Warn[0] | Should -Be 'PowerToys liess sich weder schliessen noch beenden - Modul uebersprungen. Programm selbst beenden.'
+        $r.Warn[0] | Should -Not -Match 'notfalls'
     }
     It 'Beenden ohne Fenster gelungen: Meldung und Aktion sagen "beendet", nicht "geschlossen"' {
         Mock Close-HMProcs { $Ctx.LastKilled = @('PowerToys'); @() }
         $cat = @([pscustomobject]@{ Id = 'App_PowerToys'; CloseNoWindow = $true })
         $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = $cat } $script:J $script:M @{} 'Backup'
         $r.Skip | Should -BeFalse
-        $r.ProcAction | Should -Be 'beendet (Programm ohne Fenster)'
+        $r.ProcAction | Should -Be 'beendet (lief ohne Fenster)'
         @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys beendet$' }).Count | Should -Be 1
         @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys geschlossen' }).Count | Should -Be 0
     }
@@ -327,11 +369,20 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         $r.Warn[0] | Should -Be 'PowerToys laeuft ohne Fenster (Infobereich) und liess sich nicht beenden (Zugriff verweigert) - Modul uebersprungen. Programm selbst beenden.'
         $r.Warn[0] | Should -Not -Match 'notfalls'
     }
-    It 'Programm mit Fenster, das offen bleibt: bisherige Warnung' {
+    It 'Programm mit Fenster, das auch das Beenden uebersteht: gleiche Warnung' {
         Mock Close-HMProcs { @(77) }
         Mock Invoke-HMTarget { @([pscustomobject]@{ Id = 77; Name = 'PowerToys'; SameSession = $true; HasWindow = $true }) }
         $r = Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup'
-        $r.Warn[0] | Should -Be 'PowerToys liess sich nicht schliessen - Modul uebersprungen'
+        $r.Warn[0] | Should -Be 'PowerToys liess sich weder schliessen noch beenden - Modul uebersprungen. Programm selbst beenden.'
+    }
+    It 'Outlook bleibt offen: wird nicht beendet, Modul uebersprungen, Warnung nennt den Grund' {
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'OUTLOOK'; Id = 80 }) }
+        Mock Close-HMProcs { @(80) }
+        $o = [pscustomobject]@{ Id = 'Office'; Name = 'Office'; Group = 'Office'; CloseProcess = @('outlook'); CloseDefault = 'Copy'; RestoreClose = $true; Items = @() }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Office = 'Close' }; UserSid = 'S-1-5-21-1' } $script:J $o @{} 'Backup'
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false -and $TimeoutSec -eq 60 }
+        $r.Skip | Should -BeTrue
+        $r.Warn[0] | Should -Be 'OUTLOOK liess sich nicht schliessen und wird nicht beendet (offene PST/OST koennten beschaedigt werden) - Modul uebersprungen. Programm selbst schliessen.'
     }
     It 'Entscheidung CloseForce: KillWindowless = false, Force wie bisher' {
         [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'CloseForce' }; UserSid = 'S-1-5-21-1' } $script:J $script:M @{} 'Backup')
