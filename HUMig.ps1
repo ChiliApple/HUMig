@@ -2807,8 +2807,9 @@ $bx.Content = '.exe als Admin starten'; $bx.Style = $script:Window.FindResource(
 $bx.ToolTip = 'Programm, Installer oder Skript (.exe, .msi, .cmd, .bat) waehlen und an diesem PC als Administrator starten'
 $bx.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'Programme (*.exe;*.msi;*.cmd;*.bat)|*.exe;*.msi;*.cmd;*.bat'; if ($d.ShowDialog() -eq $true) { Start-Process -FilePath $d.FileName -Verb RunAs } })
 [void]$ui.pnlSysTools.Children.Add($bx)
-# "Alle offenen Programme schliessen": bittet jedes Programm mit Fenster (CloseMainWindow), sich zu schliessen - kein hartes Beenden.
-# Programme mit ungespeicherten Daten zeigen ihre eigene Speichern-Abfrage, Programme im Infobereich und anderer Sitzungen bleiben.
+# "Alle offenen Programme schliessen": bittet jedes Programm mit Fenster (CloseMainWindow), sich zu schliessen. Programme mit
+# ungespeicherten Daten zeigen ihre eigene Speichern-Abfrage und bleiben. Laeuft ein gebetenes Programm danach ohne Fenster weiter
+# (Browser im Hintergrund), wird der Rest nach etwa 10 s beendet. Programme, die nie ein Fenster hatten, und andere Sitzungen bleiben.
 function Get-HMCloseCandidates {
     return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.Id -ne $PID -and $_.ProcessName -notmatch '^(powershell|pwsh|powershell_ise|explorer)$' })
 }
@@ -2834,11 +2835,56 @@ function Get-HMCloseReport([int]$Asked, [int]$StillOpen, [int]$Found = 0) {
     $closed = $Asked - $open
     return @("$a zum Schliessen aufgefordert: $closed zu, $open noch offen (z.B. wegen einer Speichern-Abfrage)", 'Info')
 }
+# Programme, die der Knopf nie beendet: Windows-eigene Fensterwirte und Konsolen (HUMig selbst laeuft in PowerShell), Sammelwirte
+# (cmd, rundll32, dllhost ...), Office (ein beendetes Outlook kann eine offene PST/OST beschaedigen, Office laedt nach dem
+# Schliessen evtl. noch hoch) und Kennwortverwaltungen (schliessen oft nur in den Infobereich, Datenbank evtl. ungespeichert)
+$script:HMCloseKeepRx = '^(powershell|pwsh|powershell_ise|explorer|ApplicationFrameHost|TextInputHost|SystemSettings|ShellExperienceHost|StartMenuExperienceHost|SearchHost|LockApp|dwm|sihost|RuntimeBroker|svchost|conhost|OpenConsole|WindowsTerminal|cmd|rundll32|dllhost|mmc|msiexec|java|javaw|python|pythonw|node|msedgewebview2|OUTLOOK|WINWORD|EXCEL|POWERPNT|ONENOTE|MSACCESS|MSPUB|VISIO|WINPROJ|KeePass|KeePassXC|Enpass|1Password|Bitwarden)$'
+# Reste nach der Bitte: NUR die gebetenen Prozesse selbst (Nummer und Name wie bei der Bitte), die in der eigenen Sitzung noch laufen und
+# kein Fenster mehr zeigen. Zeigt irgendein Prozess dieses Namens noch ein Fenster (z.B. Speichern-Abfrage), bleibt das Programm
+# unangetastet. Andere gleichnamige Prozesse (fremde Hintergrundprogramme) werden nie angefasst; Unterprozesse enden mit dem Hauptprozess.
+# Asked: Objekte mit Id und Name (ProcessName bei der Bitte).
+function Get-HMCloseLeftovers($Asked) {
+    $a = @($Asked | Where-Object { $_ -and "$($_.Name)" -and "$($_.Name)" -notmatch $script:HMCloseKeepRx -and [int]$_.Id -ne $PID })
+    if (-not $a.Count) { return @() }
+    $me = Get-Process -Id $PID -ErrorAction SilentlyContinue
+    if (-not $me) { return @() }
+    $sess = [int]$me.SessionId
+    $all = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_ -and [int]$_.SessionId -eq $sess })
+    $out = @()
+    foreach ($x in $a) {
+        $nm = "$($x.Name)"
+        $pr = @($all | Where-Object { [int]$_.Id -eq [int]$x.Id -and "$($_.ProcessName)" -eq $nm })[0]
+        if (-not $pr) { continue }
+        if (@($all | Where-Object { "$($_.ProcessName)" -eq $nm -and $_.MainWindowHandle.ToInt64() -ne 0 }).Count) { continue }
+        $out += $pr
+    }
+    return @($out)
+}
+# Beendet die Reste; Rueckgabe @{ Killed = Namen; Failed = Namen }. Ein Prozess, der inzwischen von selbst weg ist, zaehlt als beendet.
+function Stop-HMCloseLeftovers($Processes) {
+    $k = New-Object System.Collections.Generic.List[string]; $f = New-Object System.Collections.Generic.List[string]
+    foreach ($pr in @($Processes | Where-Object { $_ })) {
+        $nm = "$($pr.ProcessName)"; $ok = $true
+        try { Stop-Process -Id ([int]$pr.Id) -Force -ErrorAction Stop } catch { if (Get-Process -Id ([int]$pr.Id) -ErrorAction SilentlyContinue) { $ok = $false } }
+        if ($ok) { if (-not $k.Contains($nm)) { $k.Add($nm) } } elseif (-not $f.Contains($nm)) { $f.Add($nm) }
+    }
+    return @{ Killed = @($k.ToArray() | Where-Object { -not $f.Contains($_) }); Failed = $f.ToArray() }
+}
+# Meldungen dazu: Objekte mit Text und Level, leer wenn es keine Reste gab
+function Get-HMLeftoverReport([string[]]$Killed, [string[]]$Failed) {
+    $r = @()
+    $k = @($Killed | Where-Object { "$_" }); $f = @($Failed | Where-Object { "$_" })
+    if ($k.Count -eq 1) { $r += [pscustomobject]@{ Text = "1 Programm lief ohne Fenster weiter und wurde beendet: $($k[0])"; Level = 'Info' } }
+    elseif ($k.Count -gt 1) { $r += [pscustomobject]@{ Text = "$($k.Count) Programme liefen ohne Fenster weiter und wurden beendet: $($k -join ', ')"; Level = 'Info' } }
+    if ($f.Count -eq 1) { $r += [pscustomobject]@{ Text = "1 Programm laeuft ohne Fenster weiter und liess sich nicht beenden: $($f[0])"; Level = 'Warning' } }
+    elseif ($f.Count -gt 1) { $r += [pscustomobject]@{ Text = "$($f.Count) Programme laufen ohne Fenster weiter und liessen sich nicht beenden: $($f -join ', ')"; Level = 'Warning' } }
+    return @($r)
+}
 $bc = New-Object System.Windows.Controls.Button; $script:BtnCloseApps = $bc
 $bc.Content = 'Alle offenen Programme schliessen'; $bc.Style = $script:Window.FindResource('BtnDanger')
-$bc.ToolTip = "Bittet alle Programme mit Fenster, sich zu schliessen (ausser PowerShell, HUMig und Explorer), z.B. vor einem lokalen Backup. Programme mit ungespeicherten Daten fragen selbst nach, Programme im Infobereich bleiben offen. Nach etwa 3 Sekunden meldet die Konsole, wie viele zu sind."
+$bc.ToolTip = "Bittet alle Programme mit Fenster, sich zu schliessen (ausser PowerShell, HUMig und Explorer), z.B. vor einem lokalen Backup. Programme mit ungespeicherten Daten fragen selbst nach. Laeuft ein so geschlossenes Programm ohne Fenster weiter (z.B. Edge im Hintergrund), wird es nach etwa 10 Sekunden beendet (nie Office und Kennwortverwaltungen). Programme, die nur im Infobereich laufen und kein Fenster hatten, bleiben offen. Die Konsole meldet das Ergebnis."
 $bc.Add_Click({
-    if (-not (Confirm-Action "Alle Programme mit Fenster bitten, sich zu schliessen (ausser PowerShell, HUMig und Explorer)?`n`nProgramme mit nicht gespeicherten Daten fragen selbst nach, ob gespeichert werden soll. Programme im Infobereich bleiben offen.")) { return }
+    if (-not (Confirm-Action "Alle Programme mit Fenster bitten, sich zu schliessen (ausser PowerShell, HUMig und Explorer)?`n`nProgramme mit nicht gespeicherten Daten fragen selbst nach, ob gespeichert werden soll. Laeuft ein so geschlossenes Programm ohne Fenster weiter (z.B. Edge im Hintergrund), wird es nach etwa 10 Sekunden beendet (nie Office und Kennwortverwaltungen). Programme, die nur im Infobereich laufen und kein Fenster hatten, bleiben offen.")) { return }
     $cand = @(Get-HMCloseCandidates)
     $ids = @(Request-HMCloseWindows $cand)
     if (-not $ids.Count) { $r = Get-HMCloseReport 0 0 $cand.Count; Out-Console $r[0] $r[1]; return }
@@ -2846,12 +2892,26 @@ $bc.Add_Click({
     $script:BtnCloseApps.IsEnabled = $false
     # Ergebnis nach kurzer Wartezeit, ohne die Oberflaeche anzuhalten (Zeitgeber statt Warten)
     $script:CloseAskedIds = $ids
+    $script:CloseAsked = @($cand | Where-Object { $ids -contains [int]$_.Id } | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.ProcessName)" } })
+    $script:CloseStage = 0
     $t = New-Object System.Windows.Threading.DispatcherTimer
     $t.Interval = [TimeSpan]::FromSeconds(3)
     $t.Add_Tick({
         param($src)
+        # Stufe 0 (nach 3 s): melden, wie viele Fenster zu sind. Stufe 1 (nach weiteren 7 s, Zeit zum sauberen Beenden):
+        # Reste der geschlossenen Programme, die ohne Fenster weiterlaufen, beenden und nennen
+        if ($script:CloseStage -eq 0) {
+            $script:CloseStage = 1
+            # zuerst die Wartezeit der zweiten Stufe setzen: auch wenn die Meldung scheitert, wird nie schon nach 3 s beendet
+            try { $src.Interval = [TimeSpan]::FromSeconds(7) } catch { }
+            try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { }
+            return
+        }
         $src.Stop()
-        try { $r = Get-HMCloseReport @($script:CloseAskedIds).Count (Get-HMStillOpenCount $script:CloseAskedIds); Out-Console $r[0] $r[1] } catch { } finally { try { $script:BtnCloseApps.IsEnabled = $true } catch { } }
+        try {
+            $res = Stop-HMCloseLeftovers @(Get-HMCloseLeftovers $script:CloseAsked)
+            foreach ($m in @(Get-HMLeftoverReport $res.Killed $res.Failed)) { Out-Console "$($m.Text)" "$($m.Level)" }
+        } catch { try { Out-Console "Programme ohne Fenster liessen sich nicht pruefen: $($_.Exception.Message)" 'Warning' } catch { } } finally { try { $script:BtnCloseApps.IsEnabled = $true } catch { } }
     })
     $t.Start()
 })

@@ -1444,16 +1444,32 @@ function Resolve-HMRegKey {
 $script:HMProcScript = {
     param([string[]]$Names, [string]$Sid, [bool]$OwnSession)
     $mySess = (Get-Process -Id $PID).SessionId
+    # Besitzer schnell aus dem Prozess-Token lesen. GetOwnerSid ueber CIM braucht rund 1 Sekunde je Prozess: bei Browsern mit
+    # Dutzenden Prozessen lief die Pruefung sonst in die Zeitgrenze. CIM bleibt der Rueckfall, wenn das Token nicht lesbar ist.
+    $tok = $false
+    if (-not $OwnSession -and $Sid) {
+        try {
+            if (-not ('HMProcOwner' -as [type])) {
+                Add-Type -ErrorAction Stop -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Security.Principal; public static class HMProcOwner { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(int a, bool b, int id); [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, int a, out IntPtr t); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static string Sid(int id) { IntPtr h = OpenProcess(0x1000, false, id); if (h == IntPtr.Zero) return ""; try { IntPtr t; if (!OpenProcessToken(h, 8, out t)) return ""; try { using (WindowsIdentity w = new WindowsIdentity(t)) { return w.User.Value; } } finally { CloseHandle(t); } } catch { return ""; } finally { CloseHandle(h); } } }'
+            }
+            $tok = $true
+        } catch { $tok = $false }
+    }
     foreach ($n in @($Names | Where-Object { $_ })) {
         foreach ($p in @(Get-Process -Name ("$n" -replace '\.exe$', '') -ErrorAction SilentlyContinue)) {
             $ok = $true
             if ($OwnSession) { $ok = ($p.SessionId -eq $mySess) }
             elseif ($Sid) {
-                try {
-                    $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
-                    $o = Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid -ErrorAction Stop
-                    if ("$($o.Sid)") { $ok = ("$($o.Sid)" -eq $Sid) }
-                } catch { $ok = $true }   # Besitzer nicht lesbar -> vorsichtshalber als "laeuft" werten
+                $own = ''
+                if ($tok) { try { $own = "$([HMProcOwner]::Sid([int]$p.Id))" } catch { $own = '' } }
+                if ($own) { $ok = ($own -eq $Sid) }
+                else {
+                    try {
+                        $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
+                        $o = Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid -ErrorAction Stop
+                        if ("$($o.Sid)") { $ok = ("$($o.Sid)" -eq $Sid) }
+                    } catch { $ok = $true }   # Besitzer nicht lesbar -> vorsichtshalber als "laeuft" werten
+                }
             }
             if ($ok) { [pscustomobject]@{ Name = "$($p.ProcessName)"; Id = [int]$p.Id; SessionId = [int]$p.SessionId; Title = "$($p.MainWindowTitle)" } }
         }
@@ -1527,11 +1543,19 @@ $script:HMKillWindowlessScript = {
         catch { [pscustomobject]@{ Id = $i; Name = "$($p.ProcessName)"; Result = 'Failed'; Msg = "$($_.Exception.Message)" } }
     }
 }
+# Seit 2.1.36 beendet "Schliessen" in der Rueckfrage jedes Programm (ausser Outlook), diese Pruefung wird dort nicht mehr gebraucht.
+# Sie bleibt fuer Katalogeintraege mit dem Feld CloseNoWindow und fuer spaetere Aufrufer ohne Rueckfrage.
 # Darf ein Programm ohne Fenster bei "Schliessen" (ohne Force) hart beendet werden? Nur wenn der Katalogeintrag es ausdruecklich erlaubt
-# (Feld CloseNoWindow = true, bisher nur PowerToys). Quelle: Modul-Feld, sonst Katalog im Ctx, sonst Config\apps.default.json + apps.json
-# (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra) beim Speichern.
+# (Feld CloseNoWindow = true, bisher nur PowerToys) oder das Modul ein Browser ist: ein Browser ohne Fenster (Hintergrundbetrieb,
+# Startbeschleunigung) hat nichts Ungespeichertes und haelt nur das Profil gesperrt. Quelle: Modul-Feld, sonst Katalog im Ctx, sonst
+# Config\apps.default.json + apps.json (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra).
+# Wie lange nach dem Schliessen eines Browsers im Backup hoechstens nachgefasst wird, wenn er sich ohne Fenster neu startet (Sekunden)
+$script:HMRespawnMaxSec = 12
+# Programme, die "Schliessen" nie hart beendet (nur hoeflich bitten): Konsolen und Windows-Oberflaeche
+$script:HMCloseSoftOnlyRx = '^(WindowsTerminal|OpenConsole|conhost|powershell|pwsh|cmd|explorer)$'
 function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
     if ($Module.CloseNoWindow -eq $true) { return $true }
+    if (Test-HMBrowserModule $Module) { return $true }
     $id = $(if ("$($Module.AppId)") { "$($Module.AppId)" } else { "$($Module.Id)" })
     if (-not $id) { return $false }
     $cat = @($Ctx.AppCatalog | Where-Object { $_ })
@@ -1548,27 +1572,40 @@ function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
     return ($hit[-1].CloseNoWindow -eq $true)
 }
 # KillWindowless: Programme ohne Fenster (Infobereich) koennen keine Speichern-Rueckfrage zeigen und lassen sich nur beenden - nach dem hoeflichen
-# Versuch (ca. 2 s) gezielt beenden und melden. Programme mit Fenster werden ohne Force nie hart beendet. Mit Force gilt das alte Verhalten.
+# Versuch (ca. 2 s) gezielt beenden und melden. Programme mit Fenster werden ohne Force nie hart beendet. Mit Force wird nach der Wartezeit
+# alles beendet, was noch laeuft (auch am entfernten PC); zusammen mit KillWindowless gehen Programme ohne Fenster schon vorher zu.
+# $Ctx.LastForced: Namen der Prozesse, die erst das harte Beenden am Ende getroffen hat (fuer die Meldung des Aufrufers).
 function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [int]$TimeoutSec = 20, [bool]$KillWindowless = $false) {
     $ids = @($Procs | ForEach-Object { [int]$_.Id } | Select-Object -Unique)
-    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @()   # fuer den Aufrufer: was wurde ohne Fenster beendet, welche Fehlertexte beim Beenden
+    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @(); $Ctx.LastForced = @()   # fuer den Aufrufer: was wurde ohne Fenster beendet, welche Fehlertexte beim Beenden
     if (-not $ids.Count) { return @() }
     $wl = @()
-    if ($KillWindowless -and -not $Force) {
+    if ($KillWindowless) {
         try { $wl = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, $ids))) } catch { $wl = @(); Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug' }
     }
     try { Invoke-HMTarget $Ctx $script:HMCloseInSessionScript @("$($Ctx.Account)", $ids) | Out-Null } catch { Write-HMLog $Job "      Schliessen nicht moeglich: $($_.Exception.Message)" 'Debug' }
     $left = $ids
     $t0 = Get-Date
     $killPending = ($wl.Count -gt 0)
+    # Zweite Pruefung: hatte das Programm beim Start noch ein Fenster (z.B. Browser), laeuft nach dem Schliessen aber ohne Fenster weiter
+    # (Hintergrundbetrieb), wird der Rest nach der halben Wartezeit (hoechstens 10 s, Zeit zum sauberen Beenden) genauso beendet
+    $second = ($KillWindowless -and -not $killPending)
+    $t2 = [Math]::Min(10, [Math]::Max(2, [int]($TimeoutSec / 2)))
+    $afterText = $false
     while ($left.Count -and ((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec -and -not (Test-HMCancel $Job)) {
         Start-Sleep -Milliseconds 700
         $left = @(Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { if (Get-Process -Id $i -ErrorAction SilentlyContinue) { $i } } } @(, $ids) | Where-Object { $_ })
-        if ($killPending -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge 2) {
-            $killPending = $false
+        $doKill = $false
+        if ($killPending -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge 2) { $killPending = $false; $doKill = $true }
+        elseif ($second -and $left.Count -and ((Get-Date) - $t0).TotalSeconds -ge $t2) {
+            $second = $false
+            try { $wl = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($left | ForEach-Object { [int]$_ })))) } catch { $wl = @(); Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug' }
+            $doKill = ($wl.Count -gt 0); $afterText = $doKill
+        }
+        if ($doKill) {
             $todo = @($wl | Where-Object { $left -contains [int]$_.Id })
             if ($todo.Count) {
-                foreach ($n in @($todo | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) { Write-HMLog $Job "      $n hat kein Fenster (Infobereich) - wird beendet" 'Info' }
+                foreach ($n in @($todo | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) { Write-HMLog $Job "      $n $(if ($afterText) { 'laeuft nach dem Schliessen ohne Fenster weiter' } else { 'hat kein Fenster (Infobereich)' }) - wird beendet" 'Info' }
                 try {
                     $targets = @($todo | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
                     $kr = @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $targets) | Where-Object { $_ })
@@ -1582,7 +1619,9 @@ function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [i
             }
         }
     }
-    if ($left.Count -and $Force) {
+    # Abbrechen waehrend der Wartezeit: nichts mehr hart beenden (der Benutzer hat z.B. die Speichern-Rueckfrage gesehen und bricht ab)
+    if ($left.Count -and $Force -and -not (Test-HMCancel $Job)) {
+        try { $Ctx.LastForced = @(@($Procs | Where-Object { $left -contains [int]$_.Id } | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) } catch { $Ctx.LastForced = @('?') }
         try { Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue } } @(, $left) | Out-Null } catch { }
         Start-Sleep -Seconds 2
         $left = @(Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { if (Get-Process -Id $i -ErrorAction SilentlyContinue) { $i } } } @(, $left) | Where-Object { $_ })
@@ -1635,23 +1674,84 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                 { $_ -in @('Close', 'CloseForce') } {
                     Write-HMLog $Job "   $pn wird geschlossen ..." 'Info'
                     # Outlook (RestoreClose) braucht laenger zum sauberen Beenden (PST/OST schliessen) als ein Browser
-                    # 'Close' (ohne Force): ein Programm ohne Fenster (Infobereich) wird nach dem hoeflichen Versuch NUR beendet, wenn sein
-                    # Katalogeintrag es ausdruecklich erlaubt (CloseNoWindow: true, nur PowerToys); Outlook (RestoreClose) nie
-                    $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true)
-                    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @()
-                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce') $(if ($Module.RestoreClose -eq $true) { 60 } else { 20 }) ($plain -and (Test-HMCloseNoWindow $Ctx $Module)))
+                    # 'Close' (Rueckfrage "Programme geoeffnet"): Schliessen heisst wirklich zu. HUMig bittet hoeflich; was ohne Fenster laeuft
+                    # (Infobereich), wird nach rund 2 s beendet, was nach dem Schliessen ohne Fenster weiterlaeuft nach 5 s, alles uebrige
+                    # (auch mit offener Rueckfrage) nach 10 s. Ausnahme Outlook (RestoreClose): nur sanft, nie beenden (PST/OST).
+                    # Hart beendet wird nur, wenn der Besitzer der Prozesse feststeht (Benutzer-Modus: eigene Sitzung, sonst Kennung des
+                    # Zielbenutzers) - ohne Kennung zaehlen Prozesse aller angemeldeten Benutzer, die werden nur hoeflich gebeten.
+                    # Nie hart: Konsolen und Windows-Oberflaeche (HUMig kann selbst in einer davon laufen).
+                    $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true -and ([bool]$Ctx.UserMode -or "$($Ctx.UserSid)") -and
+                        -not @($run | Where-Object { "$($_.Name)" -match $script:HMCloseSoftOnlyRx }).Count)
+                    $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @(); $Ctx.LastForced = @()
+                    $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce' -or $plain) $(if ($Module.RestoreClose -eq $true) { 60 } elseif ($plain) { 10 } else { 20 }) $plain)
                     if ($left.Count) {
                         $st.Skip = $true; $st.ProcAction = 'uebersprungen (liess sich nicht schliessen)'
                         $noWin = @()
                         if ($plain) { try { $noWin = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($left | ForEach-Object { [int]$_ })))) } catch { $noWin = @() } }
                         # Beenden versucht und gescheitert (z.B. Zugriff verweigert): "notfalls beenden" scheitert genauso, darum nur "selbst beenden" raten
                         if ($noWin.Count -and @($Ctx.LastKillFailed).Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und liess sich nicht beenden ($(@($Ctx.LastKillFailed)[0])) - Modul uebersprungen. Programm selbst beenden." }
-                        elseif ($noWin.Count) { $st.Warn += "$pn laeuft ohne Fenster (Infobereich) und laesst sich nicht hoeflich schliessen - Modul uebersprungen. Programm selbst beenden oder 'Schliessen, notfalls beenden' waehlen." }
+                        elseif ($plain) { $st.Warn += "$pn liess sich weder schliessen noch beenden - Modul uebersprungen. Programm selbst beenden." }
+                        elseif ($Module.RestoreClose -eq $true -and $dec -eq 'Close') { $st.Warn += "$pn liess sich nicht schliessen und wird nicht beendet (offene PST/OST koennten beschaedigt werden) - Modul uebersprungen. Programm selbst schliessen." }
                         else { $st.Warn += "$pn liess sich nicht schliessen - Modul uebersprungen" }
                     } else {
                         $killed = ($dec -ne 'CloseForce' -and @($Ctx.LastKilled).Count -gt 0)   # ohne Fenster hart beendet: nicht "geschlossen" sagen
-                        $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } elseif ($killed) { 'beendet (Programm ohne Fenster)' } else { 'geschlossen' })
-                        Write-HMLog $Job "   $pn $(if ($killed) { 'beendet' } else { 'geschlossen' })" 'Success'
+                        $forced = ($plain -and @($Ctx.LastForced).Count -gt 0)                  # nach der Wartezeit hart beendet
+                        $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } elseif ($forced) { 'beendet (liess sich nicht schliessen)' } elseif ($killed) { 'beendet (lief ohne Fenster)' } else { 'geschlossen' })
+                        if ($forced) { $st.Info += "$(@($Ctx.LastForced) -join ', ') liess sich nicht schliessen und wurde beendet - Ungespeichertes in diesem Programm ist verloren" }
+                        Write-HMLog $Job "   $pn $(if ($forced) { 'beendet (liess sich nicht schliessen)' } elseif ($killed) { 'beendet' } else { 'geschlossen' })" 'Success'
+                        # Browser im Backup: Edge startet sich beim Schliessen teils sofort ohne Fenster neu (Startbeschleunigung,
+                        # Hintergrundbetrieb) und sperrt das Profil wieder (Cookies). Neue Prozesse der gleichen Namen darum noch einmal
+                        # suchen. Nur wenn KEINER davon ein Fenster zeigt, werden sie beendet (ohne Schliessen-Aufforderung). Zeigt der
+                        # Browser wieder ein Fenster (Benutzer hat ihn geoeffnet) oder ist der Zustand nicht lesbar (entfernter PC),
+                        # wird nichts angefasst; gesperrte Dateien sind dann nur ein Hinweis.
+                        if ($Phase -eq 'Backup' -and (Test-HMBrowserModule $Module)) {
+                            # Nachfassen bis zu 12 s: Edge kann sich nach dem Beenden noch einmal starten. Fertig ist es erst, wenn zweimal
+                            # hintereinander nichts mehr laeuft. Jedes Ergebnis des Beendens kommt ins Protokoll (Grund, wenn es nicht geht).
+                            # Prozesse, die zwischen Suchen und Zustandslesen enden (kurzlebige Hilfsprozesse), zaehlen als beendet.
+                            $again = @(); $respawn = $false; $stuck = $false; $unknown = $false; $calm = 0; $why = ''; $kills = 0; $tr = Get-Date
+                            while (((Get-Date) - $tr).TotalSeconds -lt $script:HMRespawnMaxSec -and -not (Test-HMCancel $Job)) {
+                                Start-Sleep -Milliseconds 1000
+                                if (Test-HMCancel $Job) { break }
+                                $stuck = $false
+                                try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) }
+                                catch { $again = @(); $unknown = $true; Write-HMLog $Job "      Laufende Prozesse nicht lesbar: $($_.Exception.Message)" 'Debug'; break }
+                                if (-not $again.Count) { $calm++; if (-not $respawn -or $calm -ge 2) { break }; continue }
+                                $calm = 0; $respawn = $true
+                                $state = $null
+                                try { $state = @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($again | ForEach-Object { [int]$_.Id })) | Where-Object { $_ }) }
+                                catch { Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug'; break }
+                                if (-not $state.Count) { continue }   # alle schon wieder weg: naechste Runde liest neu
+                                # Fenster (Benutzer hat den Browser geoeffnet) oder andere Sitzung (entfernter PC): nichts anfassen
+                                if (@($state | Where-Object { -not $_.SameSession -or $_.HasWindow }).Count) { Write-HMLog $Job "      $pn laeuft wieder mit Fenster oder in einer anderen Sitzung - wird nicht beendet" 'Debug'; break }
+                                if (Test-HMCancel $Job) { break }
+                                if (-not $kills -and -not $why) { Write-HMLog $Job "   $pn hat sich ohne Fenster neu gestartet (Hintergrundbetrieb) - wird beendet" 'Info' }
+                                $stuck = $true; $shown = $false
+                                try {
+                                    $tg = @($state | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
+                                    $kills++
+                                    foreach ($k in @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $tg) | Where-Object { $_ })) {
+                                        if ("$($k.Result)" -eq 'Failed') { $why = "$($k.Msg)"; Write-HMLog $Job "      $($k.Name) ($($k.Id)) liess sich nicht beenden: $($k.Msg)" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Skipped') { $shown = $true; Write-HMLog $Job "      $($k.Name) ($($k.Id)) zeigt jetzt ein Fenster - nicht beendet" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Gone') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) ist nicht mehr derselbe Prozess - nicht beendet" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Killed') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) beendet" 'Debug' }
+                                    }
+                                } catch { $why = "$($_.Exception.Message)"; Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Info' }
+                                if ($shown) { $stuck = $false; break }
+                            }
+                            $cancelled = [bool](Test-HMCancel $Job)
+                            if ($again.Count -and -not $cancelled) {
+                                Start-Sleep -Milliseconds 800
+                                try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) } catch { }
+                            }
+                            if ($respawn) { $st.LockedHint = $true }
+                            # Laeuft der Neustart ohne Fenster trotz Beenden weiter: Warnung (das Backup ist dann nicht "OK"). Mit Fenster
+                            # (Benutzer hat den Browser geoeffnet) oder ohne lesbaren Zustand (entfernter PC) bleibt es beim Hinweis.
+                            if ($cancelled) { }
+                            elseif ($again.Count -and $stuck) { $st.Warn += "$pn startet sich ohne Fenster immer wieder neu$(if ($why) { " und liess sich nicht beenden ($why)" } else { " ($kills mal beendet)" }) - gesperrte Dateien (z.B. Cookies) fehlen im Backup. Browser selbst ganz beenden und das Backup wiederholen." }
+                            elseif ($again.Count) { $st.Info += "$pn laeuft nach dem Schliessen wieder - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
+                            elseif ($unknown -and $respawn) { $st.Info += "${pn}: nach dem Beenden war nicht pruefbar, ob der Browser noch laeuft - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
+                            elseif ($respawn) { $st.ProcAction += ', Neustart im Hintergrund beendet' }
+                        }
                     }
                 }
                 'CloseSoftCopy' {

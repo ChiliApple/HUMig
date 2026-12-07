@@ -216,13 +216,19 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Bd" Background="{StaticResource CatMantle}" CornerRadius="6,6,0,0" Padding="16,2" Margin="0,0,2,0" Cursor="Hand">
+                        <!-- Rand 1 statt 0, Abstand innen um 1 kleiner: gleiche Groesse wie zuvor. Aktiver Reiter: gruener Rand mit Schein -->
+                        <Border x:Name="Bd" Background="{StaticResource CatMantle}" BorderBrush="{StaticResource CatSurface1}" BorderThickness="1,1,1,0" CornerRadius="6,6,0,0" Padding="15,1,15,2" Margin="0,0,2,0" Cursor="Hand">
                             <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{StaticResource CatSection}"/>
-                                <Setter Property="Foreground" Value="{StaticResource CatBlue}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource CatGreen}"/>
+                                <Setter TargetName="Bd" Property="Effect">
+                                    <Setter.Value><DropShadowEffect Color="#FFA6E3A1" BlurRadius="9" ShadowDepth="0" Opacity="0.75"/></Setter.Value>
+                                </Setter>
+                                <Setter Property="Panel.ZIndex" Value="1"/>
+                                <Setter Property="Foreground" Value="{StaticResource CatText}"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource CatText}"/></Trigger>
                         </ControlTemplate.Triggers>

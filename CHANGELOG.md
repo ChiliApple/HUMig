@@ -1,5 +1,41 @@
 ﻿# Changelog
 
+## v2.1.36 - 2026-12-07
+### 💾 Backup und Restore
+- **Schließen heißt wirklich zu:** Wählst du in der Rückfrage "Programme geöffnet" vor Backup oder Restore "Schließen", bittet HUMig das Programm, sich zu schließen, und beendet nach 10 Sekunden, was dann noch läuft.
+  - Programme, die nur im Infobereich laufen (zum Beispiel Citrix Workspace oder PowerToys), werden nach etwa 2 Sekunden beendet.
+  - Programme, die nach dem Schließen ohne Fenster weiterlaufen (zum Beispiel ein Browser im Hintergrund), werden nach etwa 5 Sekunden beendet.
+  - Zeigt ein Programm nach 10 Sekunden noch eine Rückfrage wie "Speichern?", wird es ebenfalls beendet. Ungespeichertes in diesem Programm ist dann verloren, das Protokoll nennt das Programm.
+  - Bisher wurde in diesen Fällen das Modul übersprungen, die Einstellungen fehlten dann im Backup.
+  - Die Auswahl "Schließen, notfalls beenden" gibt es in dieser Rückfrage nicht mehr.
+  - Outlook wird weiter nie beendet, weil eine offene PST-Datei dabei beschädigt werden kann. Bleibt es offen, wird beim Backup das Modul übersprungen, beim Restore werden nur die PST-Dateien ausgelassen.
+  - Windows Terminal und andere Konsolen werden ebenfalls nur gebeten und nie beendet.
+  - Drückst du während der Wartezeit auf Abbrechen, wird nichts mehr beendet.
+  - Geplante Backups ohne Rückfrage bleiben unverändert.
+- **Browser startet sich neu:** Startet sich ein Browser beim Schließen sofort ohne Fenster neu (Hintergrundbetrieb, Startbeschleunigung von Edge), beendet HUMig ihn im Backup wieder, damit Cookies und Sitzung nicht gesperrt sind (nur am eigenen PC).
+  - HUMig fasst bis zu 12 Sekunden nach, bis der Browser wegbleibt.
+  - Bleibt er trotzdem ohne Fenster offen, steht das als Warnung im Protokoll und im Bericht, mit dem Grund, wenn das Beenden scheitert. Das Backup endet dann nicht mehr mit "OK". Das gilt auch für geplante Backups.
+  - Öffnest du den Browser während des Backups selbst wieder, wird er nicht angefasst, gesperrte Dateien sind dann ein Hinweis.
+- **Prüfung der laufenden Programme:** Die Prüfung vor Backup und Restore ist jetzt schnell, auch wenn Browser mit vielen Prozessen offen sind.
+  - Bisher konnte sie nach 60 Sekunden abbrechen. Dann kam keine Rückfrage zum Schließen, und die Module liefen ohne Schließen weiter.
+
+### 🎨 Oberfläche
+- **Aktiver Reiter:** Der gewählte Reiter hat einen grünen Rand mit Schein, die anderen Reiter einen feinen Rand. Die Reiterleiste ist damit auf dem dunklen Hintergrund zu erkennen.
+
+### 🧰 Werkzeuge
+- **Alle offenen Programme schließen:** Läuft ein so geschlossenes Programm ohne Fenster weiter, beendet HUMig es nach etwa 10 Sekunden und nennt es in der Konsole.
+  - Programme, die noch ein Fenster zeigen (Speichern-Abfrage), bleiben unangetastet.
+  - Office-Programme und Kennwortverwaltungen werden nie beendet.
+  - Programme, die nur im Infobereich laufen und kein Fenster hatten, bleiben offen.
+  - Rückfrage und Hilfetext beschreiben das neue Verhalten.
+
+### 🚧 Grenzen
+- **Entfernter PC:** Das frühe Beenden von Programmen ohne Fenster gibt es nur am eigenen PC in der Sitzung des angemeldeten Benutzers. An einem entfernten PC wird erst nach den 10 Sekunden beendet.
+- **App-Updates:** Die Rückfrage im Reiter App-Updates bleibt unverändert, dort gibt es weiter "Schließen" und "Schließen, notfalls beenden".
+
+### ✅ Qualität
+- Tests: 1231 bestanden
+
 ## v2.1.35 - 2026-12-04
 ### 💾 Backup und Restore
 - **Programme ohne Fenster schließen:** Wählst du vor Backup oder Restore "Schließen", beendet HUMig PowerToys, das nur im Infobereich läuft, nach dem höflichen Versuch (ca. 2 Sekunden).
