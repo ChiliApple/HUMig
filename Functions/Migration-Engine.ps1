@@ -1549,6 +1549,8 @@ $script:HMKillWindowlessScript = {
 # (Feld CloseNoWindow = true, bisher nur PowerToys) oder das Modul ein Browser ist: ein Browser ohne Fenster (Hintergrundbetrieb,
 # Startbeschleunigung) hat nichts Ungespeichertes und haelt nur das Profil gesperrt. Quelle: Modul-Feld, sonst Katalog im Ctx, sonst
 # Config\apps.default.json + apps.json (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra).
+# Programme, die "Schliessen" nie hart beendet (nur hoeflich bitten): Konsolen und Windows-Oberflaeche
+$script:HMCloseSoftOnlyRx = '^(WindowsTerminal|OpenConsole|conhost|powershell|pwsh|cmd|explorer)$'
 function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
     if ($Module.CloseNoWindow -eq $true) { return $true }
     if (Test-HMBrowserModule $Module) { return $true }
@@ -1615,7 +1617,8 @@ function Close-HMProcs([hashtable]$Ctx, $Job, [object[]]$Procs, [bool]$Force, [i
             }
         }
     }
-    if ($left.Count -and $Force) {
+    # Abbrechen waehrend der Wartezeit: nichts mehr hart beenden (der Benutzer hat z.B. die Speichern-Rueckfrage gesehen und bricht ab)
+    if ($left.Count -and $Force -and -not (Test-HMCancel $Job)) {
         try { $Ctx.LastForced = @(@($Procs | Where-Object { $left -contains [int]$_.Id } | ForEach-Object { "$($_.Name)" } | Select-Object -Unique)) } catch { $Ctx.LastForced = @('?') }
         try { Invoke-HMTarget $Ctx { param($x) foreach ($i in $x) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue } } @(, $left) | Out-Null } catch { }
         Start-Sleep -Seconds 2
@@ -1672,7 +1675,11 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                     # 'Close' (Rueckfrage "Programme geoeffnet"): Schliessen heisst wirklich zu. HUMig bittet hoeflich; was ohne Fenster laeuft
                     # (Infobereich), wird nach rund 2 s beendet, was nach dem Schliessen ohne Fenster weiterlaeuft nach 5 s, alles uebrige
                     # (auch mit offener Rueckfrage) nach 10 s. Ausnahme Outlook (RestoreClose): nur sanft, nie beenden (PST/OST).
-                    $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true)
+                    # Hart beendet wird nur, wenn der Besitzer der Prozesse feststeht (Benutzer-Modus: eigene Sitzung, sonst Kennung des
+                    # Zielbenutzers) - ohne Kennung zaehlen Prozesse aller angemeldeten Benutzer, die werden nur hoeflich gebeten.
+                    # Nie hart: Konsolen und Windows-Oberflaeche (HUMig kann selbst in einer davon laufen).
+                    $plain = ($dec -eq 'Close' -and $Module.RestoreClose -ne $true -and ([bool]$Ctx.UserMode -or "$($Ctx.UserSid)") -and
+                        -not @($run | Where-Object { "$($_.Name)" -match $script:HMCloseSoftOnlyRx }).Count)
                     $Ctx.LastKilled = @(); $Ctx.LastKillFailed = @(); $Ctx.LastForced = @()
                     $left = @(Close-HMProcs $Ctx $Job $run ($dec -eq 'CloseForce' -or $plain) $(if ($Module.RestoreClose -eq $true) { 60 } elseif ($plain) { 10 } else { 20 }) $plain)
                     if ($left.Count) {

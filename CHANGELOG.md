@@ -5,10 +5,12 @@
 - **Schließen heißt wirklich zu:** Wählst du in der Rückfrage "Programme geöffnet" vor Backup oder Restore "Schließen", bittet HUMig das Programm, sich zu schließen, und beendet nach 10 Sekunden, was dann noch läuft.
   - Programme, die nur im Infobereich laufen (zum Beispiel Citrix Workspace oder PowerToys), werden nach etwa 2 Sekunden beendet.
   - Programme, die nach dem Schließen ohne Fenster weiterlaufen (zum Beispiel ein Browser im Hintergrund), werden nach etwa 5 Sekunden beendet.
-  - Zeigt ein Programm nach 10 Sekunden noch eine Rückfrage wie "Speichern?", wird es ebenfalls beendet. Ungespeichertes in diesem Programm ist dann verloren, das Protokoll und der Bericht nennen das Programm.
+  - Zeigt ein Programm nach 10 Sekunden noch eine Rückfrage wie "Speichern?", wird es ebenfalls beendet. Ungespeichertes in diesem Programm ist dann verloren, das Protokoll nennt das Programm.
   - Bisher wurde in diesen Fällen das Modul übersprungen, die Einstellungen fehlten dann im Backup.
   - Die Auswahl "Schließen, notfalls beenden" gibt es in dieser Rückfrage nicht mehr.
-  - Outlook wird weiter nie beendet, weil eine offene PST-Datei dabei beschädigt werden kann. Bleibt es offen, wird das Modul übersprungen.
+  - Outlook wird weiter nie beendet, weil eine offene PST-Datei dabei beschädigt werden kann. Bleibt es offen, wird beim Backup das Modul übersprungen, beim Restore werden nur die PST-Dateien ausgelassen.
+  - Windows Terminal und andere Konsolen werden ebenfalls nur gebeten und nie beendet.
+  - Drückst du während der Wartezeit auf Abbrechen, wird nichts mehr beendet.
   - Geplante Backups ohne Rückfrage bleiben unverändert.
 - **Browser startet sich neu:** Edge startet sich beim Schließen sofort ohne Fenster neu und sperrt das Profil wieder. HUMig sieht nach dem Schließen noch einmal nach und beendet diesen Neustart (nur am eigenen PC).
   - Bisher endete das Backup dann mit einem Fehler, weil zwei gesperrte Dateien (Cookies) nicht kopiert wurden.
@@ -31,7 +33,7 @@
 - **App-Updates:** Die Rückfrage im Reiter App-Updates bleibt unverändert, dort gibt es weiter "Schließen" und "Schließen, notfalls beenden".
 
 ### ✅ Qualität
-- Tests: 1216 bestanden
+- Tests: 1225 bestanden
 
 ## v2.1.35 - 2026-12-04
 ### 💾 Backup und Restore

@@ -81,6 +81,14 @@ Describe 'Close-HMProcs: Programme ohne Fenster beenden' {
         @($left) | Should -Contain $p.Id
         Test-SaAlive $p.Id | Should -BeTrue
     }
+    It 'Abbrechen waehrend der Wartezeit: der Prozess wird nicht mehr hart beendet' {
+        $p = Start-SaHidden; $script:SaPids.Add($p.Id)
+        $job = New-SaJob; $job.Cancel = $true
+        $left = @(Close-HMProcs $script:Ctx $job @([pscustomobject]@{ Id = $p.Id; Name = 'ping' }) $true 3)
+        Test-SaAlive $p.Id | Should -BeTrue
+        @($left) | Should -Contain $p.Id
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
     It 'Force (CloseForce) beendet wie bisher, ohne Meldung "kein Fenster"' {
         $p = Start-SaHidden; $script:SaPids.Add($p.Id)
         $job = New-SaJob
@@ -234,11 +242,25 @@ Describe 'Enter-HMModule: Schliessen heisst wirklich zu (hoeflich bitten, dann b
         @($r.Info | Where-Object { $_ -eq 'PowerToys liess sich nicht schliessen und wurde beendet - Ungespeichertes in diesem Programm ist verloren' }).Count | Should -Be 1
         @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'PowerToys beendet \(liess sich nicht schliessen\)$' }).Count | Should -Be 1
     }
+    It 'Ohne Kennung des Zielbenutzers (Prozesse aller Benutzer zaehlen): nur hoeflich bitten, nie hart beenden' {
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = ''; AppCatalog = @() } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false -and $TimeoutSec -eq 20 }
+    }
+    It 'Benutzer-Modus (eigene Sitzung): auch ohne Kennung wird beendet' {
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = ''; UserMode = $true; AppCatalog = @() } $script:J $script:M @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true -and $KillWindowless -eq $true }
+    }
+    It 'Konsolen (Windows Terminal) werden nur gebeten, nie hart beendet' {
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'WindowsTerminal'; Id = 81 }) }
+        $w = [pscustomobject]@{ Id = 'App_WindowsTerminal'; Name = 'Windows Terminal'; Group = 'Apps'; CloseProcess = @('WindowsTerminal'); Items = @() }
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_WindowsTerminal = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $w @{} 'Backup')
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $false }
+    }
     It 'Rueckfrage vor Backup und Restore bietet "notfalls beenden" nicht mehr an, der Hinweistext nennt 10 Sekunden und Outlook' {
         $ui = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\UI-Apps.ps1') -Raw -Encoding UTF8
         $ui | Should -Match "@\(@\('Close', 'Schliessen'\), @\('Skip', 'Modul ueberspringen'\), @\('Copy', 'Trotzdem kopieren'\)\) \}"
         $ui | Should -Match 'Was nach 10 Sekunden noch laeuft, wird beendet'
-        $ui | Should -Match 'Outlook wird nie beendet'
+        $ui | Should -Match 'werden nie beendet: bleibt Outlook offen'
     }
     It 'Browser-Modul (Gruppe Browser oder Chromium-Eintrag): ohne Fenster beenden erlaubt, auch ohne Katalog-Kennzeichen' {
         $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
