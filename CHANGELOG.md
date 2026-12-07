@@ -6,6 +6,12 @@
   - Bisher wurde das Modul übersprungen, das Browser-Profil fehlte dann im Backup.
   - Das gilt auch, wenn der Browser beim Start noch ein Fenster hatte und erst nach dem Schließen im Hintergrund weiterläuft.
   - Ein Browser, der noch ein Fenster zeigt (zum Beispiel eine Rückfrage), wird weiter nicht hart beendet.
+- **Browser startet sich neu:** Edge startet sich beim Schließen sofort ohne Fenster neu und sperrt das Profil wieder. HUMig sieht nach dem Schließen noch einmal nach und beendet diesen Neustart (nur am eigenen PC).
+  - Bisher endete das Backup dann mit einem Fehler, weil zwei gesperrte Dateien (Cookies) nicht kopiert wurden.
+  - Öffnest du den Browser währenddessen selbst wieder, fasst HUMig ihn nicht an, und das Backup nennt die fehlenden Dateien als Hinweis.
+
+### 🎨 Oberfläche
+- **Aktiver Reiter:** Der gewählte Reiter hat einen grünen Rand mit Schein, die anderen Reiter einen feinen Rand. Die Reiterleiste ist damit auf dem dunklen Hintergrund zu erkennen.
 
 ### 🧰 Werkzeuge
 - **Alle offenen Programme schließen:** Läuft ein so geschlossenes Programm ohne Fenster weiter, beendet HUMig es nach etwa 10 Sekunden und nennt es in der Konsole.
@@ -19,7 +25,7 @@
 - **Andere Programme ohne Fenster im Backup:** Außer Browsern und PowerToys beendet "Schließen" weiter kein Programm ohne Fenster, das Modul wird mit Warnung übersprungen.
 
 ### ✅ Qualität
-- Tests: 1207 bestanden
+- Tests: 1212 bestanden
 
 ## v2.1.35 - 2026-12-04
 ### 💾 Backup und Restore

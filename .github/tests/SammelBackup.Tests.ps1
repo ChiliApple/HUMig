@@ -204,9 +204,73 @@ Describe 'Enter-HMModule: harte Beendigung ohne Fenster nur mit Katalog-Kennzeic
         Test-HMCloseNoWindow @{ } $b | Should -BeTrue
         $c = [pscustomobject]@{ Id = 'App_Brave'; Name = 'Brave'; Group = 'Apps'; CloseProcess = @('brave'); Items = @([pscustomobject]@{ Chromium = $true }) }
         Test-HMCloseNoWindow @{ } $c | Should -BeTrue
-        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) }
-        [void](Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup')
+        $script:SaScan = 0
+        Mock Get-HMRunningProcs { $script:SaScan++; if ($script:SaScan -eq 1) { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) } else { @() } }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
         Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $false -and $KillWindowless -eq $true }
+        $r.ProcAction | Should -Be 'geschlossen'
+        $r.LockedHint | Should -BeFalse
+        $script:SaScan | Should -Be 2   # nach dem Schliessen einmal nachgesehen, nichts neu gestartet
+    }
+    It 'Browser startet sich beim Schliessen ohne Fenster neu: nur beenden (keine Schliessen-Aufforderung), Aktion nennt es' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaScan = 0; $script:SaKill = 0
+        Mock Get-HMRunningProcs { $script:SaScan++; if ($script:SaScan -eq 1) { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) } elseif ($script:SaScan -eq 2) { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }, [pscustomobject]@{ Name = 'msedge'; Id = 91 }) } else { @() } }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++; $script:SaKillIds = @($ArgumentList[0] | ForEach-Object { [int]$_.Id }) }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        Should -Invoke Close-HMProcs -Times 1 -Exactly   # der Neustart bekommt keine Schliessen-Aufforderung
+        $script:SaKill | Should -Be 1
+        $script:SaKillIds | Should -Be @(90, 91)
+        $r.Skip | Should -BeFalse
+        $r.LockedHint | Should -BeTrue
+        $r.ProcAction | Should -Be 'geschlossen, Neustart im Hintergrund beendet'
+        @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 0
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'hat sich ohne Fenster neu gestartet' }).Count | Should -Be 1
+    }
+    It 'Browser zeigt nach dem Schliessen wieder ein Fenster (vom Benutzer geoeffnet): nichts wird angefasst, Hinweis statt Fehler' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaKill = 0
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }, [pscustomobject]@{ Name = 'msedge'; Id = 79 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = ([int]$_ -eq 78) } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++ }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        Should -Invoke Close-HMProcs -Times 1 -Exactly
+        $script:SaKill | Should -Be 0
+        $r.Skip | Should -BeFalse
+        $r.LockedHint | Should -BeTrue
+        @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 1
+        $r.ProcAction | Should -Be 'geschlossen'
+    }
+    It 'Entfernter PC (Zustand andere Sitzung): Neustart wird nicht angefasst, nur Hinweis, keine lange Wartezeit' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaKill = 0
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @([pscustomobject]@{ Id = 78; Name = 'msedge'; Start = [long]5; SameSession = $false; HasWindow = $false }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++ }
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'CloseForce' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 6
+        $script:SaKill | Should -Be 0
+        Should -Invoke Close-HMProcs -Times 1 -Exactly
+        @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 1
+    }
+    It 'Kein Browser, und Browser im Restore: nach dem Schliessen wird nicht noch einmal gesucht' {
+        $script:SaScan = 0
+        Mock Get-HMRunningProcs { $script:SaScan++; @([pscustomobject]@{ Name = 'PowerToys'; Id = 77 }) }
+        [void](Enter-HMModule @{ ProcDecisions = @{ App_PowerToys = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $script:M @{} 'Backup')
+        $script:SaScan | Should -Be 1
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaScan = 0
+        [void](Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Restore')
+        $script:SaScan | Should -Be 1
+        Should -Invoke Close-HMProcs -Times 1 -Exactly -ParameterFilter { $Force -eq $true }
     }
     It 'ohne Katalog im Ctx wird Config\apps.default.json gelesen: nur PowerToys hat das Kennzeichen' {
         Test-HMCloseNoWindow @{ ToolRoot = $script:Root } $script:M | Should -BeTrue

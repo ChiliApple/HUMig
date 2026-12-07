@@ -1664,6 +1664,36 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                         $killed = ($dec -ne 'CloseForce' -and @($Ctx.LastKilled).Count -gt 0)   # ohne Fenster hart beendet: nicht "geschlossen" sagen
                         $st.ProcAction = $(if ($dec -eq 'CloseForce') { 'geschlossen (notfalls beendet)' } elseif ($killed) { 'beendet (Programm ohne Fenster)' } else { 'geschlossen' })
                         Write-HMLog $Job "   $pn $(if ($killed) { 'beendet' } else { 'geschlossen' })" 'Success'
+                        # Browser im Backup: Edge startet sich beim Schliessen teils sofort ohne Fenster neu (Startbeschleunigung,
+                        # Hintergrundbetrieb) und sperrt das Profil wieder (Cookies). Neue Prozesse der gleichen Namen darum noch einmal
+                        # suchen. Nur wenn KEINER davon ein Fenster zeigt, werden sie beendet (ohne Schliessen-Aufforderung). Zeigt der
+                        # Browser wieder ein Fenster (Benutzer hat ihn geoeffnet) oder ist der Zustand nicht lesbar (entfernter PC),
+                        # wird nichts angefasst; gesperrte Dateien sind dann nur ein Hinweis.
+                        if ($Phase -eq 'Backup' -and (Test-HMBrowserModule $Module)) {
+                            $again = @(); $respawn = $false
+                            foreach ($try in 1..2) {
+                                if (Test-HMCancel $Job) { break }
+                                Start-Sleep -Milliseconds 1200
+                                $again = @(); try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) } catch { $again = @() }
+                                if (-not $again.Count) { break }
+                                $respawn = $true
+                                $wl2 = @()
+                                try { $wl2 = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($again | ForEach-Object { [int]$_.Id })))) } catch { $wl2 = @() }
+                                if (-not $wl2.Count -or $wl2.Count -ne $again.Count) { break }
+                                if ($try -eq 1) { Write-HMLog $Job "   $pn hat sich ohne Fenster neu gestartet (Hintergrundbetrieb) - wird beendet" 'Info' }
+                                try {
+                                    $tg = @($wl2 | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
+                                    Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $tg) | Out-Null
+                                } catch { Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Debug' }
+                            }
+                            if ($again.Count -and -not (Test-HMCancel $Job)) {
+                                Start-Sleep -Milliseconds 800
+                                try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) } catch { }
+                            }
+                            if ($respawn) { $st.LockedHint = $true }
+                            if ($again.Count) { $st.Info += "$pn laeuft nach dem Schliessen wieder - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
+                            elseif ($respawn) { $st.ProcAction += ', Neustart im Hintergrund beendet' }
+                        }
                     }
                 }
                 'CloseSoftCopy' {

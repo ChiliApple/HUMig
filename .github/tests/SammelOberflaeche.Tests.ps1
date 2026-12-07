@@ -536,6 +536,24 @@ Describe 'Punkt 2: Alle offenen Programme schliessen' {
     }
 }
 
+Describe 'Reiterleiste: aktiver Reiter mit gruenem Rand und Schein' {
+    It 'Stil TabItem: Rand an jedem Reiter, gewaehlter Reiter gruen mit Schein, gleiche Groesse wie zuvor' {
+        [xml]$x = Get-Content -LiteralPath (Join-Path $script:Root 'XAML\MainWindow.xaml') -Raw -Encoding UTF8
+        $ns = New-Object System.Xml.XmlNamespaceManager $x.NameTable
+        $ns.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation'); $ns.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+        $st = @($x.SelectNodes("//p:Style[@TargetType='TabItem' and not(@x:Key)]", $ns))
+        $st.Count | Should -Be 1
+        $bd = $st[0].SelectSingleNode(".//p:Border[@x:Name='Bd']", $ns)
+        $bd.BorderThickness | Should -Be '1,1,1,0'
+        $bd.Padding | Should -Be '15,1,15,2'   # 16,2 ohne Rand = 15,1 mit Rand oben und seitlich
+        $tr = $st[0].SelectSingleNode(".//p:Trigger[@Property='IsSelected']", $ns)
+        @($tr.SelectNodes("p:Setter[@TargetName='Bd' and @Property='BorderBrush' and @Value='{StaticResource CatGreen}']", $ns)).Count | Should -Be 1
+        $fx = $tr.SelectSingleNode("p:Setter[@Property='Effect']//p:DropShadowEffect", $ns)
+        $fx | Should -Not -BeNullOrEmpty
+        $fx.ShadowDepth | Should -Be '0'
+    }
+}
+
 Describe 'Punkt 3: Knopffarben' {
     BeforeAll {
         function Get-SoParam($Ast, [string]$Fn, [string]$Param) {
