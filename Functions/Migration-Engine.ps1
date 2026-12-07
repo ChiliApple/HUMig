@@ -1444,16 +1444,32 @@ function Resolve-HMRegKey {
 $script:HMProcScript = {
     param([string[]]$Names, [string]$Sid, [bool]$OwnSession)
     $mySess = (Get-Process -Id $PID).SessionId
+    # Besitzer schnell aus dem Prozess-Token lesen. GetOwnerSid ueber CIM braucht rund 1 Sekunde je Prozess: bei Browsern mit
+    # Dutzenden Prozessen lief die Pruefung sonst in die Zeitgrenze. CIM bleibt der Rueckfall, wenn das Token nicht lesbar ist.
+    $tok = $false
+    if (-not $OwnSession -and $Sid) {
+        try {
+            if (-not ('HMProcOwner' -as [type])) {
+                Add-Type -ErrorAction Stop -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Security.Principal; public static class HMProcOwner { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(int a, bool b, int id); [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, int a, out IntPtr t); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static string Sid(int id) { IntPtr h = OpenProcess(0x1000, false, id); if (h == IntPtr.Zero) return ""; try { IntPtr t; if (!OpenProcessToken(h, 8, out t)) return ""; try { using (WindowsIdentity w = new WindowsIdentity(t)) { return w.User.Value; } } finally { CloseHandle(t); } } catch { return ""; } finally { CloseHandle(h); } } }'
+            }
+            $tok = $true
+        } catch { $tok = $false }
+    }
     foreach ($n in @($Names | Where-Object { $_ })) {
         foreach ($p in @(Get-Process -Name ("$n" -replace '\.exe$', '') -ErrorAction SilentlyContinue)) {
             $ok = $true
             if ($OwnSession) { $ok = ($p.SessionId -eq $mySess) }
             elseif ($Sid) {
-                try {
-                    $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
-                    $o = Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid -ErrorAction Stop
-                    if ("$($o.Sid)") { $ok = ("$($o.Sid)" -eq $Sid) }
-                } catch { $ok = $true }   # Besitzer nicht lesbar -> vorsichtshalber als "laeuft" werten
+                $own = ''
+                if ($tok) { try { $own = "$([HMProcOwner]::Sid([int]$p.Id))" } catch { $own = '' } }
+                if ($own) { $ok = ($own -eq $Sid) }
+                else {
+                    try {
+                        $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
+                        $o = Invoke-CimMethod -InputObject $w -MethodName GetOwnerSid -ErrorAction Stop
+                        if ("$($o.Sid)") { $ok = ("$($o.Sid)" -eq $Sid) }
+                    } catch { $ok = $true }   # Besitzer nicht lesbar -> vorsichtshalber als "laeuft" werten
+                }
             }
             if ($ok) { [pscustomobject]@{ Name = "$($p.ProcessName)"; Id = [int]$p.Id; SessionId = [int]$p.SessionId; Title = "$($p.MainWindowTitle)" } }
         }

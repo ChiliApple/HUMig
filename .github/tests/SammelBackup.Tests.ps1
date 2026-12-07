@@ -478,3 +478,33 @@ Describe 'USMT-Hinweis im Backup und Restore: nur Protokollzeile (Info), kein Er
         $facts['USMT'] | Should -Be 'Version 10.0.22621.1'
     }
 }
+
+Describe 'Laufende Programme: Besitzer schnell aus dem Prozess-Token' {
+    It 'eigener Prozess wird mit der eigenen Kennung gefunden' {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $me = (Get-Process -Id $PID).ProcessName
+        $r = @(& $script:HMProcScript @($me) $sid $false)
+        @($r | Where-Object { $_.Id -eq $PID }).Count | Should -Be 1
+    }
+    It 'fremde Kennung: eigener Prozess zaehlt nicht' {
+        $me = (Get-Process -Id $PID).ProcessName
+        $r = @(& $script:HMProcScript @($me) 'S-1-5-21-1-2-3-99999' $false)
+        @($r | Where-Object { $_.Id -eq $PID }).Count | Should -Be 0
+    }
+    It 'viele Prozesse bleiben weit unter der Zeitgrenze (kein CIM-Aufruf je Prozess)' {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $ps = @(1..12 | ForEach-Object { Start-SaHidden })
+        foreach ($p in $ps) { $script:SaPids.Add([int]$p.Id) }
+        try {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $r = @(& $script:HMProcScript @('ping') $sid $false)
+            $sw.Stop()
+            @($r | Where-Object { @($ps | ForEach-Object { $_.Id }) -contains $_.Id }).Count | Should -Be 12
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 6
+        } finally { foreach ($p in $ps) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+    }
+    It 'der Rueckfall ueber CIM ist noch vorhanden (Token nicht lesbar)' {
+        "$script:HMProcScript" | Should -Match 'HMProcOwner'
+        "$script:HMProcScript" | Should -Match 'GetOwnerSid'
+    }
+}
