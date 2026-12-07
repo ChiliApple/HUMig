@@ -897,6 +897,7 @@ function Remove-HMBackupFolder([string]$Path) {
 # Restore zurueckkommen. Sie werden deshalb nach <Backup>\_GELOESCHT\<Zeitpunkt>\<Modul>\... verschoben: nichts geht verloren
 # (Im Backup suchen > "mit geloeschten"), der Restore bringt aber nur den aktuellen Stand. Nach X Tagen (Einstellung) entfernt.
 $script:HMDeletedDirName = '_GELOESCHT'
+$script:HMSizeHeadMark = [string][char]1 + 'HMGROESSE' + [string][char]1   # Platzhalter in der Eintragsmeldung, bis die Groesse feststeht (Backup-HMFolderItem)
 $script:HMFsMoveCs = @'
 using System;
 using System.Runtime.InteropServices;
@@ -2978,6 +2979,104 @@ function Test-HMBackupSource([hashtable]$Ctx, $Job) {
     }
 }
 
+# Inhalt eines Backup-Ordners zaehlen (Dateien, Bytes): lange Pfade, Verknuepfungen (Reparse) werden nicht verfolgt, SkipDirs (volle Pfade)
+# samt Inhalt ausgelassen. Ok = false, sobald ein Ordner nicht lesbar war (dann ist die Zahl nicht belastbar).
+$script:HMFsSizeCs = @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace HMFs
+{
+    public static class Sizer
+    {
+        static string L(string p)
+        {
+            if (p.StartsWith(@"\\?\")) return p;
+            if (p.StartsWith(@"\\")) return @"\\?\UNC\" + p.Substring(2);
+            return @"\\?\" + p;
+        }
+        public static long[] Measure(string root, bool recurse, string[] skipDirs)
+        {
+            long files = 0, bytes = 0, ok = 1;
+            var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (skipDirs != null) foreach (var s in skipDirs) if (!string.IsNullOrEmpty(s)) skip.Add(L(s.TrimEnd('\\')));
+            var todo = new Stack<string>();
+            todo.Push(L(root.TrimEnd('\\')));
+            while (todo.Count > 0)
+            {
+                string d = todo.Pop();
+                try
+                {
+                    foreach (var e in new DirectoryInfo(d + "\\").EnumerateFileSystemInfos())
+                    {
+                        if ((e.Attributes & FileAttributes.Directory) != 0)
+                        {
+                            if (!recurse) continue;
+                            if ((e.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            string sub = d + "\\" + e.Name;
+                            if (skip.Contains(sub)) continue;
+                            todo.Push(sub);
+                        }
+                        else { files++; bytes += ((FileInfo)e).Length; }
+                    }
+                }
+                catch { ok = 0; }
+            }
+            return new long[] { files, bytes, ok };
+        }
+    }
+}
+"@
+function Get-HMBackupDirContent {
+    param([string]$Path, [switch]$NoRecurse, [string[]]$SkipDirs = @())
+    try {
+        if (-not ('HMFs.Sizer' -as [type])) { Add-Type -TypeDefinition $script:HMFsSizeCs -ErrorAction Stop }
+        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return [pscustomobject]@{ Ok = $false; Files = 0; Bytes = [long]0 } }
+        $r = [HMFs.Sizer]::Measure($Path, (-not $NoRecurse), [string[]]@($SkipDirs | Where-Object { $_ }))
+        return [pscustomobject]@{ Ok = ($r[2] -eq 1); Files = [long]$r[0]; Bytes = [long]$r[1] }
+    } catch { return [pscustomobject]@{ Ok = $false; Files = 0; Bytes = [long]0 } }
+}
+
+# Ist der Pfad die Wurzel eines Laufwerks oder einer Freigabe (C:\, \\pc\C$)? Robocopy uebertraegt beim Kopieren einer Wurzel deren
+# Attribute "Versteckt" und "System" auf den Zielordner.
+function Test-HMRootPath([string]$Path) {
+    $p = "$Path".TrimEnd('\')
+    return [bool](($p -match '^[A-Za-z]:$') -or ($p -match '^\\\\[^\\]+\\[^\\]+$'))
+}
+
+# Zielordner einer Wurzel-Kopie im Backup wieder sichtbar machen: "Versteckt" und "System" nur am Ordner selbst entfernen (nicht am Inhalt).
+# Rueckgabe: $true, wenn etwas geaendert wurde. Fehler aendern nichts am Backup (der Ordner bleibt nur versteckt).
+function Reset-HMRootCopyAttributes([string]$Dst) {
+    try {
+        $d = New-Object System.IO.DirectoryInfo($Dst)
+        if (-not $d.Exists) { return $false }
+        $hs = [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+        if (([int]$d.Attributes -band [int]$hs) -eq 0) { return $false }
+        $d.Attributes = [System.IO.FileAttributes]([int]$d.Attributes -band (-bnot [int]$hs))
+        return $true
+    } catch { return $false }
+}
+
+# Restore auf eine Laufwerkswurzel (z.B. DATA_C zurueck nach C:\): Robocopy uebertraegt die Attribute des Backup-Ordners auf das Ziel und
+# wuerde dem Laufwerk "Versteckt" und "System" nehmen (oder geben). Vorher merken (Get-), nachher zuruecksetzen (Restore-).
+# Get- liefert $null, wenn das Ziel keine Wurzel ist oder die Attribute nicht lesbar sind - dann wird nichts angefasst.
+function Get-HMRootTargetAttributes([string]$Dst) {
+    if (-not (Test-HMRootPath $Dst)) { return $null }
+    try { return [int](New-Object System.IO.DirectoryInfo(("$Dst".TrimEnd('\') + '\'))).Attributes } catch { return $null }
+}
+function Restore-HMRootTargetAttributes([string]$Dst, $Before) {
+    if ($null -eq $Before) { return $false }
+    try {
+        $d = New-Object System.IO.DirectoryInfo(("$Dst".TrimEnd('\') + '\'))
+        $hs = [int][System.IO.FileAttributes]::Hidden -bor [int][System.IO.FileAttributes]::System
+        $now = [int]$d.Attributes
+        if (($now -band $hs) -eq ([int]$Before -band $hs)) { return $false }
+        $d.Attributes = [System.IO.FileAttributes](($now -band (-bnot $hs)) -bor ([int]$Before -band $hs))
+        return $true
+    } catch { return $false }
+}
+
 function Backup-HMFolderItem {
     param([hashtable]$Ctx, $Job, $Module, $Item, [hashtable]$TEnv, [string]$DestOverride)
     $srcLocal = Resolve-HMToken $TEnv $Item.Path
@@ -3066,6 +3165,11 @@ function Backup-HMFolderItem {
     if (-not $Ctx.ListOnly -and (Test-Path -LiteralPath $dst)) { $fresh = -not (Get-ChildItem -LiteralPath $dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1) }
     $exWhy = if ($Item.NoHidden) { 'versteckt/System, Nur-Cloud, Ausschlussmuster' } else { 'Nur-Cloud, Ausschlussmuster' }
     $rc = Invoke-HMRobocopyBackup -Params $rp -Ctx $Ctx -Job $Job
+    # Quelle ist eine Laufwerkswurzel (z.B. C:\ bei "Daten auf Systemlaufwerk"): Robocopy macht den Zielordner versteckt und zum Systemordner,
+    # im Explorer wirkt das Backup dann leer. Bei jedem Lauf zuruecknehmen (korrigiert auch aeltere Backups, die ergaenzt werden).
+    if (-not $Ctx.ListOnly -and ((Test-HMRootPath $srcLocal) -or (Test-HMRootPath $src))) {
+        if (Reset-HMRootCopyAttributes $dst) { Write-HMLog $Job "   Zielordner wieder sichtbar gemacht (Attribute Versteckt/System von der Laufwerkswurzel entfernt): $dst" 'Debug' }
+    }
     if (-not $Ctx.ListOnly -and $null -ne $Ctx.CopyMap) {
         $Ctx.CopyMap.Add([pscustomobject]@{ Module = $Module.Name; Name = $Item.Name; Src = $src; Dst = $dst; Files = $files; XD = $xd; XF = $xf; NoHidden = [bool]$Item.NoHidden; NoRecurse = $noRec })
     }
@@ -3076,8 +3180,10 @@ function Backup-HMFolderItem {
         $msg = "{0} Dateien, {1}" -f [Math]::Max(0, $rc.FilesTotal - $rc.FilesSkipped), (Format-HMSize $bytes)
         if ($rc.FilesSkipped -gt 0) { $msg += " | absichtlich ausgelassen: {0} Dateien, {1} ({2})" -f $rc.FilesSkipped, (Format-HMSize $rc.BytesSkipped), $exWhy }
     } else {
+        # Robocopy-"Gesamt" enthaelt hier auch die absichtlich ausgelassenen Dateien (z.B. pagefile.sys, hiberfil.sys) - die Groesse kommt
+        # deshalb weiter unten aus dem, was wirklich im Backup-Ordner liegt (nach dem Beiseitelegen); bis dahin steht ein Platzhalter
         $bytes = [long]$rc.BytesTotal
-        $msg = "{0} Dateien, {1}" -f $rc.FilesTotal, (Format-HMSize $rc.BytesTotal)
+        $msg = $script:HMSizeHeadMark
         if ($rc.FilesCopied -lt $rc.FilesTotal) { $msg += " ($($rc.FilesCopied) neu/geaendert kopiert, $($rc.FilesSkipped) unveraendert oder ausgelassen: $exWhy)" }
     }
     $lockHint = $false
@@ -3138,6 +3244,16 @@ function Backup-HMFolderItem {
         $nx = Move-HMNewlyExcluded $Ctx $srcLocal $dst
         foreach ($l in @($nx.Lines)) { $msg += " | $l" }
         if ($nx.Files) { $Ctx.DeletedMoved = [int]$Ctx.DeletedMoved + [int]$nx.Files }
+    }
+
+    if (-not $fresh) {
+        # Cloud-Unterordner zaehlen getrennt (weiter unten), deshalb hier auslassen
+        $skipSub = @(foreach ($r in $subRoots) { Join-Path $dst ($r.Substring($srcLocal.TrimEnd('\').Length).TrimStart([char[]]'\/')) })
+        # nach Abbrechen nicht mehr zaehlen (kann bei sehr vielen Dateien dauern) - dann bleibt die bisherige Angabe
+        $dc = if ($st -eq 'Cancel' -or (Test-HMCancel $Job)) { [pscustomobject]@{ Ok = $false } } else { Get-HMBackupDirContent -Path $dst -NoRecurse:$noRec -SkipDirs $skipSub }
+        if ($dc.Ok) { $bytes = [long]$dc.Bytes; $head = "{0} Dateien, {1}" -f $dc.Files, (Format-HMSize $dc.Bytes) }
+        else { $head = "{0} Dateien, {1}" -f $rc.FilesTotal, (Format-HMSize $rc.BytesTotal) }
+        $msg = $msg.Replace($script:HMSizeHeadMark, $head)
     }
 
     # Cloud-Ordner innerhalb der Quelle: auslassen (Standard) oder nur lokal vorhandene Dateien sichern
@@ -5357,7 +5473,9 @@ function Restore-HMFolderItem {
         elseif ($sv.Saved -gt 0) { $shellNote = " | $($Item.Name): Datei(en) am Ziel ersetzt, alte gesichert ($($sv.Saved) in $($sv.Dir), die 3 neuesten Staende bleiben)" }
         if ($shellNote) { Write-HMLog $Job "   $($shellNote.Substring(3))" 'Info' }
     }
+    $rootAttr = Get-HMRootTargetAttributes $dst   # Ziel ist eine Laufwerkswurzel: Attribute des Laufwerks ueber den Robocopy-Lauf hinweg erhalten
     $rc = Invoke-HMRobocopy -Job $Job -Source $src -Dest $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -ExcludeOlder:$keepNewer -Threads $Ctx.Threads -LogFile $Ctx.RoboLog
+    if (Restore-HMRootTargetAttributes $dst $rootAttr) { Write-HMLog $Job "   Attribute der Laufwerkswurzel nach dem Kopieren wiederhergestellt: $dst" 'Debug' }
     # Nachpruefung: waehrend des Kopierens im Ziel angelegte Verknuepfung? (Robocopy /XJ wirkt nur auf die Quelle)
     if ($null -ne $links) {
         $known = @($links | ForEach-Object { "$($_.Path)" })
