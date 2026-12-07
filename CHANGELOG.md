@@ -12,9 +12,10 @@
   - Windows Terminal und andere Konsolen werden ebenfalls nur gebeten und nie beendet.
   - Drückst du während der Wartezeit auf Abbrechen, wird nichts mehr beendet.
   - Geplante Backups ohne Rückfrage bleiben unverändert.
-- **Browser startet sich neu:** Edge startet sich beim Schließen sofort ohne Fenster neu und sperrt das Profil wieder. HUMig sieht nach dem Schließen noch einmal nach und beendet diesen Neustart (nur am eigenen PC).
-  - Bisher endete das Backup dann mit einem Fehler, weil zwei gesperrte Dateien (Cookies) nicht kopiert wurden.
-  - Öffnest du den Browser währenddessen selbst wieder, fasst HUMig ihn nicht an, und das Backup nennt die fehlenden Dateien als Hinweis.
+- **Browser startet sich neu:** Startet sich ein Browser beim Schließen sofort ohne Fenster neu (Hintergrundbetrieb, Startbeschleunigung von Edge), beendet HUMig ihn im Backup wieder, damit Cookies und Sitzung nicht gesperrt sind (nur am eigenen PC).
+  - HUMig fasst bis zu 12 Sekunden nach, bis der Browser wegbleibt.
+  - Bleibt er trotzdem ohne Fenster offen, steht das als Warnung im Protokoll und im Bericht, mit dem Grund, wenn das Beenden scheitert. Das Backup endet dann nicht mehr mit "OK". Das gilt auch für geplante Backups.
+  - Öffnest du den Browser während des Backups selbst wieder, wird er nicht angefasst, gesperrte Dateien sind dann ein Hinweis.
 - **Prüfung der laufenden Programme:** Die Prüfung vor Backup und Restore ist jetzt schnell, auch wenn Browser mit vielen Prozessen offen sind.
   - Bisher konnte sie nach 60 Sekunden abbrechen. Dann kam keine Rückfrage zum Schließen, und die Module liefen ohne Schließen weiter.
 
@@ -33,7 +34,7 @@
 - **App-Updates:** Die Rückfrage im Reiter App-Updates bleibt unverändert, dort gibt es weiter "Schließen" und "Schließen, notfalls beenden".
 
 ### ✅ Qualität
-- Tests: 1225 bestanden
+- Tests: 1231 bestanden
 
 ## v2.1.35 - 2026-12-04
 ### 💾 Backup und Restore

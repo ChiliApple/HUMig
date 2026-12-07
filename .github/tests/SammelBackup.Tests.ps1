@@ -293,6 +293,92 @@ Describe 'Enter-HMModule: Schliessen heisst wirklich zu (hoeflich bitten, dann b
         @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 0
         @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'hat sich ohne Fenster neu gestartet' }).Count | Should -Be 1
     }
+    It 'Browser startet sich nach dem Beenden noch einmal: es wird nachgefasst, bis zweimal nichts mehr laeuft' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaScan = 0; $script:SaKill = 0
+        # 1 vor dem Schliessen, 2 Neustart, 3 leer, 4 zweiter Neustart, 5 und 6 leer
+        Mock Get-HMRunningProcs { $script:SaScan++; switch ($script:SaScan) { 1 { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) } 2 { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }) } 4 { @([pscustomobject]@{ Name = 'msedge'; Id = 95 }) } default { @() } } }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++ }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        $script:SaKill | Should -Be 2
+        $script:SaScan | Should -Be 6
+        @($r.Warn).Count | Should -Be 0
+        $r.ProcAction | Should -Be 'geschlossen, Neustart im Hintergrund beendet'
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'hat sich ohne Fenster neu gestartet' }).Count | Should -Be 1
+    }
+    It 'Browser laeuft ohne Fenster trotz Beenden weiter: Warnung mit Grund statt Hinweis, Modul wird trotzdem gesichert' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaKill = 0
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++; return @([pscustomobject]@{ Id = 90; Name = 'msedge'; Result = 'Failed'; Msg = 'Zugriff verweigert' }) }
+        }
+        $alt = $script:HMRespawnMaxSec; $script:HMRespawnMaxSec = 3
+        try { $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup' } finally { $script:HMRespawnMaxSec = $alt }
+        $script:HMRespawnMaxSec | Should -Be 12
+        $script:SaKill | Should -BeGreaterThan 1
+        $r.Skip | Should -BeFalse
+        $r.LockedHint | Should -BeTrue
+        @($r.Warn | Where-Object { $_ -match 'startet sich ohne Fenster immer wieder neu und liess sich nicht beenden \(Zugriff verweigert\)' }).Count | Should -Be 1
+        @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 0
+        @($script:J.Log.ToArray() | Where-Object { "$($_.Msg)" -match 'msedge \(90\) liess sich nicht beenden: Zugriff verweigert' }).Count | Should -BeGreaterThan 0
+    }
+    It 'Browser laesst sich jedes Mal beenden, startet sich aber immer wieder: Warnung nennt die Zahl der Versuche' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { return @([pscustomobject]@{ Id = 90; Name = 'msedge'; Result = 'Killed'; Msg = '' }) }
+        }
+        $alt = $script:HMRespawnMaxSec; $script:HMRespawnMaxSec = 3
+        try { $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup' } finally { $script:HMRespawnMaxSec = $alt }
+        @($r.Warn | Where-Object { $_ -match 'startet sich ohne Fenster immer wieder neu \(\d+ mal beendet\)' }).Count | Should -Be 1
+        @($r.Warn | Where-Object { $_ -match 'liess sich nicht beenden' }).Count | Should -Be 0
+    }
+    It 'Hilfsprozess endet zwischen Suchen und Zustandslesen: der Rest wird trotzdem beendet (kein stiller Abbruch)' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaScan = 0; $script:SaKill = 0; $script:SaKillIds = @()
+        Mock Get-HMRunningProcs { $script:SaScan++; if ($script:SaScan -eq 1) { @([pscustomobject]@{ Name = 'msedge'; Id = 78 }) } elseif ($script:SaScan -eq 2) { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }, [pscustomobject]@{ Name = 'msedge'; Id = 91 }) } else { @() } }
+        Mock Invoke-HMTarget {
+            # 91 ist beim Zustandslesen schon weg
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | Where-Object { [int]$_ -ne 91 } | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++; $script:SaKillIds = @($ArgumentList[0] | ForEach-Object { [int]$_.Id }) }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        $script:SaKill | Should -Be 1
+        $script:SaKillIds | Should -Be @(90)
+        @($r.Warn).Count | Should -Be 0
+        $r.ProcAction | Should -Be 'geschlossen, Neustart im Hintergrund beendet'
+    }
+    It 'Abbrechen waehrend des Nachfassens: nichts wird mehr beendet, keine Warnung' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaKill = 0; $script:SaJob2 = New-SaJob
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { $script:SaJob2.Cancel = $true; return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++ }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:SaJob2 $b @{} 'Backup'
+        $script:SaKill | Should -Be 0
+        @($r.Warn).Count | Should -Be 0
+    }
+    It 'Browser zeigt beim Beenden ploetzlich ein Fenster (Skipped): Hinweis statt Warnung, kein weiteres Nachfassen' {
+        $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
+        $script:SaKill = 0
+        Mock Get-HMRunningProcs { @([pscustomobject]@{ Name = 'msedge'; Id = 90 }) }
+        Mock Invoke-HMTarget {
+            if ("$Script" -match 'HasWindow = ') { return @($ArgumentList[0] | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Name = 'msedge'; Start = [long]5; SameSession = $true; HasWindow = $false } }) }
+            if ("$Script" -match "Result = 'Skipped'") { $script:SaKill++; return @([pscustomobject]@{ Id = 90; Name = 'msedge'; Result = 'Skipped'; Msg = '' }) }
+        }
+        $r = Enter-HMModule @{ ProcDecisions = @{ Edge = 'Close' }; UserSid = 'S-1-5-21-1'; AppCatalog = @() } $script:J $b @{} 'Backup'
+        $script:SaKill | Should -Be 1
+        @($r.Warn).Count | Should -Be 0
+        @($r.Info | Where-Object { $_ -match 'laeuft nach dem Schliessen wieder' }).Count | Should -Be 1
+    }
     It 'Browser zeigt nach dem Schliessen wieder ein Fenster (vom Benutzer geoeffnet): nichts wird angefasst, Hinweis statt Fehler' {
         $b = [pscustomobject]@{ Id = 'Edge'; Name = 'Edge-Profil'; Group = 'Browser'; CloseProcess = @('msedge'); Items = @() }
         $script:SaKill = 0

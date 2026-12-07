@@ -1549,6 +1549,8 @@ $script:HMKillWindowlessScript = {
 # (Feld CloseNoWindow = true, bisher nur PowerToys) oder das Modul ein Browser ist: ein Browser ohne Fenster (Hintergrundbetrieb,
 # Startbeschleunigung) hat nichts Ungespeichertes und haelt nur das Profil gesperrt. Quelle: Modul-Feld, sonst Katalog im Ctx, sonst
 # Config\apps.default.json + apps.json (spaeter gewinnt, wie beim Laden des Katalogs). Der Katalog-Editor behaelt unbekannte Felder (Extra).
+# Wie lange nach dem Schliessen eines Browsers im Backup hoechstens nachgefasst wird, wenn er sich ohne Fenster neu startet (Sekunden)
+$script:HMRespawnMaxSec = 12
 # Programme, die "Schliessen" nie hart beendet (nur hoeflich bitten): Konsolen und Windows-Oberflaeche
 $script:HMCloseSoftOnlyRx = '^(WindowsTerminal|OpenConsole|conhost|powershell|pwsh|cmd|explorer)$'
 function Test-HMCloseNoWindow([hashtable]$Ctx, $Module) {
@@ -1703,28 +1705,51 @@ function Enter-HMModule([hashtable]$Ctx, $Job, $Module, [hashtable]$TEnv, [strin
                         # Browser wieder ein Fenster (Benutzer hat ihn geoeffnet) oder ist der Zustand nicht lesbar (entfernter PC),
                         # wird nichts angefasst; gesperrte Dateien sind dann nur ein Hinweis.
                         if ($Phase -eq 'Backup' -and (Test-HMBrowserModule $Module)) {
-                            $again = @(); $respawn = $false
-                            foreach ($try in 1..2) {
+                            # Nachfassen bis zu 12 s: Edge kann sich nach dem Beenden noch einmal starten. Fertig ist es erst, wenn zweimal
+                            # hintereinander nichts mehr laeuft. Jedes Ergebnis des Beendens kommt ins Protokoll (Grund, wenn es nicht geht).
+                            # Prozesse, die zwischen Suchen und Zustandslesen enden (kurzlebige Hilfsprozesse), zaehlen als beendet.
+                            $again = @(); $respawn = $false; $stuck = $false; $unknown = $false; $calm = 0; $why = ''; $kills = 0; $tr = Get-Date
+                            while (((Get-Date) - $tr).TotalSeconds -lt $script:HMRespawnMaxSec -and -not (Test-HMCancel $Job)) {
+                                Start-Sleep -Milliseconds 1000
                                 if (Test-HMCancel $Job) { break }
-                                Start-Sleep -Milliseconds 1200
-                                $again = @(); try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) } catch { $again = @() }
-                                if (-not $again.Count) { break }
-                                $respawn = $true
-                                $wl2 = @()
-                                try { $wl2 = @(Get-HMWindowlessProcs @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($again | ForEach-Object { [int]$_.Id })))) } catch { $wl2 = @() }
-                                if (-not $wl2.Count -or $wl2.Count -ne $again.Count) { break }
-                                if ($try -eq 1) { Write-HMLog $Job "   $pn hat sich ohne Fenster neu gestartet (Hintergrundbetrieb) - wird beendet" 'Info' }
+                                $stuck = $false
+                                try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) }
+                                catch { $again = @(); $unknown = $true; Write-HMLog $Job "      Laufende Prozesse nicht lesbar: $($_.Exception.Message)" 'Debug'; break }
+                                if (-not $again.Count) { $calm++; if (-not $respawn -or $calm -ge 2) { break }; continue }
+                                $calm = 0; $respawn = $true
+                                $state = $null
+                                try { $state = @(Invoke-HMTarget $Ctx $script:HMProcStateScript @(, [int[]]@($again | ForEach-Object { [int]$_.Id })) | Where-Object { $_ }) }
+                                catch { Write-HMLog $Job "      Fensterzustand nicht pruefbar: $($_.Exception.Message)" 'Debug'; break }
+                                if (-not $state.Count) { continue }   # alle schon wieder weg: naechste Runde liest neu
+                                # Fenster (Benutzer hat den Browser geoeffnet) oder andere Sitzung (entfernter PC): nichts anfassen
+                                if (@($state | Where-Object { -not $_.SameSession -or $_.HasWindow }).Count) { Write-HMLog $Job "      $pn laeuft wieder mit Fenster oder in einer anderen Sitzung - wird nicht beendet" 'Debug'; break }
+                                if (Test-HMCancel $Job) { break }
+                                if (-not $kills -and -not $why) { Write-HMLog $Job "   $pn hat sich ohne Fenster neu gestartet (Hintergrundbetrieb) - wird beendet" 'Info' }
+                                $stuck = $true; $shown = $false
                                 try {
-                                    $tg = @($wl2 | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
-                                    Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $tg) | Out-Null
-                                } catch { Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Debug' }
+                                    $tg = @($state | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; Start = [long]$_.Start } })
+                                    $kills++
+                                    foreach ($k in @(Invoke-HMTarget $Ctx $script:HMKillWindowlessScript @(, $tg) | Where-Object { $_ })) {
+                                        if ("$($k.Result)" -eq 'Failed') { $why = "$($k.Msg)"; Write-HMLog $Job "      $($k.Name) ($($k.Id)) liess sich nicht beenden: $($k.Msg)" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Skipped') { $shown = $true; Write-HMLog $Job "      $($k.Name) ($($k.Id)) zeigt jetzt ein Fenster - nicht beendet" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Gone') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) ist nicht mehr derselbe Prozess - nicht beendet" 'Info' }
+                                        elseif ("$($k.Result)" -eq 'Killed') { Write-HMLog $Job "      $($k.Name) ($($k.Id)) beendet" 'Debug' }
+                                    }
+                                } catch { $why = "$($_.Exception.Message)"; Write-HMLog $Job "      Beenden nicht moeglich: $($_.Exception.Message)" 'Info' }
+                                if ($shown) { $stuck = $false; break }
                             }
-                            if ($again.Count -and -not (Test-HMCancel $Job)) {
+                            $cancelled = [bool](Test-HMCancel $Job)
+                            if ($again.Count -and -not $cancelled) {
                                 Start-Sleep -Milliseconds 800
                                 try { $again = @(Get-HMRunningProcs $Ctx $names $Ctx.UserSid) } catch { }
                             }
                             if ($respawn) { $st.LockedHint = $true }
-                            if ($again.Count) { $st.Info += "$pn laeuft nach dem Schliessen wieder - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
+                            # Laeuft der Neustart ohne Fenster trotz Beenden weiter: Warnung (das Backup ist dann nicht "OK"). Mit Fenster
+                            # (Benutzer hat den Browser geoeffnet) oder ohne lesbaren Zustand (entfernter PC) bleibt es beim Hinweis.
+                            if ($cancelled) { }
+                            elseif ($again.Count -and $stuck) { $st.Warn += "$pn startet sich ohne Fenster immer wieder neu$(if ($why) { " und liess sich nicht beenden ($why)" } else { " ($kills mal beendet)" }) - gesperrte Dateien (z.B. Cookies) fehlen im Backup. Browser selbst ganz beenden und das Backup wiederholen." }
+                            elseif ($again.Count) { $st.Info += "$pn laeuft nach dem Schliessen wieder - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
+                            elseif ($unknown -and $respawn) { $st.Info += "${pn}: nach dem Beenden war nicht pruefbar, ob der Browser noch laeuft - gesperrte Dateien (z.B. Cookies) fehlen evtl. im Backup" }
                             elseif ($respawn) { $st.ProcAction += ', Neustart im Hintergrund beendet' }
                         }
                     }
