@@ -1,5 +1,18 @@
 ﻿# Changelog
 
+## v2.1.38 - 2026-12-09
+### 🔄 App-Updates
+- **Programme, die nur für einen Benutzer registriert sind, werden in seinem Konto aktualisiert:** Manche MSI-Programme stehen in der Liste "für alle Benutzer", sind bei Windows aber nur für den Benutzer registriert, der sie installiert hat (zum Beispiel Blender, von einem Benutzer ohne Adminrechte installiert). HUMig erkennt das jetzt und zeigt in der Spalte "Bereich" den Benutzer statt "alle Benutzer".
+  - Bisher lief das Update als SYSTEM und endete sofort mit "Deinstallation der alten Version fehlgeschlagen" (0x8A150030), weil SYSTEM das Programm nicht kennt.
+  - Gilt nach dem nächsten "Updates suchen", solange der Benutzer angemeldet ist.
+- **Hinweis bei 0x8A150030 ergänzt:** Die Meldung nennt jetzt auch den Fall "nur für einen Benutzer installiert".
+
+### 🚧 Grenzen
+- Verlangt der Installer im Benutzerkonto Adminrechte, muss am PC jemand die Abfrage bestätigen. Ohne Bestätigung bricht HUMig das Programm nach 15 Minuten ab und macht mit den übrigen weiter.
+- Der Zeitplan (als SYSTEM, ohne Anmeldung) kann solche Programme weiterhin nicht aktualisieren.
+
+### ✅ Qualität
+- Tests: 1258 bestanden
 ## v2.1.37 - 2026-12-07
 ### 💾 Backup und Restore
 - **"Daten auf Systemlaufwerk" im Backup sichtbar:** Der Ordner `DATA_C` im Backup ist nicht mehr versteckt. Bisher wirkte der Ordner `DataC` im Explorer leer, obwohl die Daten vollständig gesichert waren.

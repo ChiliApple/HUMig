@@ -13,11 +13,49 @@ param([Parameter(Mandatory)][string]$Dir)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Write-WLog([string]$m) { try { Add-Content -LiteralPath (Join-Path $Dir 'log.txt') -Value $m -Encoding UTF8 } catch { } }
-# Bereich aus der Registry: Deinstallations-Eintrag unter HKLM = fuer alle Benutzer, unter HKCU = nur dieser Benutzer
+# Produktcode {GUID} -> gepackte Schreibweise, unter der Windows Installer ein Produkt registriert ('' = kein Produktcode)
+function ConvertTo-WPackedGuid([string]$Guid) {
+    $g = [guid]::Empty
+    if ("$Guid" -notmatch '^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$' -or -not [guid]::TryParse("$Guid", [ref]$g)) { return '' }
+    $h = $g.ToString('N').ToUpper()
+    $rev = { param($s) $a = "$s".ToCharArray(); [array]::Reverse($a); -join $a }
+    $out = (& $rev $h.Substring(0, 8)) + (& $rev $h.Substring(8, 4)) + (& $rev $h.Substring(12, 4))
+    for ($i = 16; $i -lt 32; $i += 2) { $out += (& $rev $h.Substring($i, 2)) }
+    return $out
+}
+# MSI-Programm mit Deinstallations-Eintrag unter HKLM, das Windows Installer aber nur fuer DIESEN Benutzer kennt (z.B. Blender,
+# von einem Benutzer ohne Adminrechte installiert und dabei von einem Administrator bestaetigt): SYSTEM kann es weder entfernen
+# noch aktualisieren (0x8A150030) - es gehoert ins Benutzerkonto. Im Zweifel (Fehler, kein Produktcode) $false = wie bisher.
+function Test-WUserOnlyMsi($Entry, [string]$MachineProducts, [string]$UserProducts) {
+    try {
+        if (-not $Entry -or "$($Entry.WindowsInstaller)" -ne '1') { return $false }
+        $p = ConvertTo-WPackedGuid "$($Entry.PSChildName)"
+        if (-not $p) { return $false }
+        if (Test-Path -LiteralPath (Join-Path $MachineProducts $p)) { return $false }
+        return [bool](Test-Path -LiteralPath (Join-Path $UserProducts $p))
+    } catch { return $false }
+}
+# Bereich aus der Registry: Deinstallations-Eintrag unter HKLM = fuer alle Benutzer, unter HKCU = nur dieser Benutzer.
+# Ausnahme: MSI-Programme unter HKLM, die nur fuer diesen Benutzer registriert sind (Test-WUserOnlyMsi) = nur dieser Benutzer.
+# Sie stehen in einer eigenen Liste UserMsi: Get-WScope vergleicht sie nur genau bzw. ueber den Vergleichsschluessel (nicht ueber
+# Teilnamen), und ein gleichnamiger Eintrag fuer alle Benutzer geht vor - sonst wanderten aehnlich benannte Programme mit.
+# Die Pfade sind Parameter, damit die Tests mit einem eigenen Registry-Zweig arbeiten koennen.
 function Get-WScopeMap {
-    $m = @{ Machine = @(); User = @() }
-    foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) { $m.Machine += @(Get-ItemProperty -Path $k -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DisplayName)".Trim() } | Where-Object { $_ }) }
-    $m.User += @(Get-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DisplayName)".Trim() } | Where-Object { $_ })
+    param(
+        [string[]]$MachineKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+        [string]$UserKey = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        [string]$MachineProducts = 'HKLM:\SOFTWARE\Classes\Installer\Products',
+        [string]$UserProducts = 'HKCU:\Software\Microsoft\Installer\Products'
+    )
+    $m = @{ Machine = @(); User = @(); UserMsi = @() }
+    foreach ($k in @($MachineKeys)) {
+        foreach ($e in @(Get-ItemProperty -Path "$k\*" -ErrorAction SilentlyContinue)) {
+            $n = "$($e.DisplayName)".Trim()
+            if (-not $n) { continue }
+            if (Test-WUserOnlyMsi $e $MachineProducts $UserProducts) { $m.UserMsi += $n } else { $m.Machine += $n }
+        }
+    }
+    $m.User += @(Get-ItemProperty -Path "$UserKey\*" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DisplayName)".Trim() } | Where-Object { $_ })
     return $m
 }
 function ConvertTo-WKey([string]$n) {
@@ -30,12 +68,15 @@ function Get-WScope($Map, [string]$Name) {
     if (-not $n) { return 'User' }
     if ($Map.User -contains $n) { return 'User' }
     if ($Map.Machine -contains $n) { return 'Machine' }
+    $um = @($Map.UserMsi | Where-Object { $_ })   # nur fuer diesen Benutzer registrierte MSI (aeltere Aufrufer: fehlt = leer)
+    if ($um -contains $n) { return 'User' }
     $k = ConvertTo-WKey $n
     if ($k.Length -lt 4) { return 'User' }
     $uk = @($Map.User | ForEach-Object { ConvertTo-WKey $_ })
     $mk = @($Map.Machine | ForEach-Object { ConvertTo-WKey $_ })
     if ($uk -contains $k) { return 'User' }
     if ($mk -contains $k) { return 'Machine' }
+    if (@($um | ForEach-Object { ConvertTo-WKey $_ }) -contains $k) { return 'User' }
     # Teilname (z.B. "Adobe Acrobat Reader" <-> "Adobe Acrobat", "PuTTY" <-> "PuTTY release"): der kuerzere Name mind. 5 Zeichen
     $pre = { param($a, $b) $a.Length -ge 5 -and $b.Length -ge 5 -and ($a.StartsWith($b) -or $b.StartsWith($a)) }
     if (@($uk | Where-Object { & $pre $_ $k }).Count) { return 'User' }
