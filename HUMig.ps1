@@ -778,7 +778,7 @@ $ui = @{}
 foreach ($n in @('btnWizard', 'btnRemote', 'brdMonBackup', 'brdMonRestore', 'brdMonServer', 'tabStatus', 'pnlStatus', 'btnStatusRefresh', 'lblStatusTime', 'imgLogo', 'lblTitle', 'lblSubTitle', 'btnUpdate', 'btnSettings', 'btnHelp', 'btnAbout', 'cmbComputer', 'lblConnected', 'btnConnect', 'btnLocal', 'cmbUser', 'lblSid',
     'txtBackupRoot', 'btnBrowseRoot', 'btnOpenRoot', 'lblFree', 'tabMain', 'cmbPreset', 'btnAllOn', 'btnAllOff', 'btnPresetSave', 'pnlBackupModules', 'lstExtra', 'btnExtraAdd',
     'btnExtraDel', 'chkMinProfileExc', 'chkNoProfileFileExc', 'chkMinSystemExc', 'chkNoSystemFileExc', 'btnEditExceptions', 'cmbThreads', 'btnPrecheck',
-    'btnProfileSize', 'btnBackup', 'btnBackupLogoff', 'btnCancel', 'btnRefreshBackups', 'btnOpenBackup', 'btnDeleteBackup', 'btnCleanupBackups', 'btnEmptyDeleted', 'btnArchiveBackup', 'dgBackups', 'lblRestoreInfo',
+    'btnProfileSize', 'btnBackup', 'btnUserLogoff', 'btnCancel', 'btnRefreshBackups', 'btnOpenBackup', 'btnDeleteBackup', 'btnCleanupBackups', 'btnEmptyDeleted', 'btnArchiveBackup', 'dgBackups', 'lblRestoreInfo',
     'pnlRestoreModules', 'lblRestoreTarget', 'chkGpUpdate', 'chkWUDrivers', 'chkNumLock', 'chkFavorites', 'chkFastBoot', 'txtPostScript', 'btnPostScript',
     'btnRestore', 'btnCancelRestore', 'btnExtraTargets', 'lblExtraTargets', 'btnToolCredWiz', 'btnToolCredList', 'btnToolUserAppData', 'btnToolUserStartup', 'btnToolProfileFolder', 'pnlSysTools',
     'pnlLinks', 'rtbConsole', 'pbMain', 'lblStatus', 'lblElapsed', 'rowConsole', 'btnToolSoftDeploy', 'btnToolDrvDeploy', 'btnToolSoftList', 'lblSizeTotal', 'lstExclude',
@@ -1768,6 +1768,8 @@ function Get-SelectedProfile {
 }
 function Update-SidLabel {
     $p = Get-SelectedProfile
+    # Abmelden nur, wenn der gewaehlte Benutzer angemeldet ist (Desktop-Sitzung oder Registry geladen, z.B. getrennte Sitzung)
+    if ($ui.btnUserLogoff) { $ui.btnUserLogoff.Visibility = $(if (-not $script:UserMode -and $p -and -not $p.NoProfile -and ($p.Interactive -or $p.Loaded)) { 'Visible' } else { 'Collapsed' }) }
     if (Get-Command Update-HMToolHeads -ErrorAction SilentlyContinue) { Update-HMToolHeads }   # Ueberschriften im Reiter Werkzeuge
     if (-not $p) { $ui.lblSid.Text = ''; return }
     if ($p.NoProfile) { $ui.lblSid.Text = 'kein Profil an diesem PC (nur Restore mit USMT)'; $ui.lblSid.Foreground = Get-ConsoleBrush '#FFF9E2AF' }
@@ -1861,7 +1863,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
             if (Test-HMAskCredential $comp "$($r.Error)") {
                 $script:HMCredAsk[$comp.ToUpper()] = 1 + [int]$script:HMCredAsk[$comp.ToUpper()]
-                $c = Request-HMRemoteCred $comp "Zugriff auf $comp verweigert$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. Sie gelten nur, bis HUMig beendet wird."
+                $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. Sie gelten nur, bis HUMig beendet wird."
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
                     $script:RemoteCred = $c
@@ -1941,7 +1943,7 @@ function Request-HMRemoteCred([string]$Comp, [string]$Text) {
 $script:HMCredAsk = @{}
 function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
     if (-not "$Comp" -or (Test-HMIsLocal $Comp) -or $script:UserMode) { return $false }
-    if ("$ErrorText" -notmatch '(?i)Zugriff verweigert|Access is denied|0x80070005') { return $false }
+    if ("$ErrorText" -notmatch '(?i)Zugriff verweigert|Access is denied|0x80070005|UserName.*Format|user ?name.*format|Benutzername oder (das )?Kennwort ist falsch|user name or password is incorrect|0x8007052E|0x80070523|Format f.r einen Kontennamen|format for an account name') { return $false }
     return ([int]$script:HMCredAsk["$Comp".ToUpper()] -lt 3)
 }
 $ui.btnConnect.Add_MouseRightButtonUp({
@@ -2715,9 +2717,9 @@ $ui.btnApps.Add_Click({ if (Confirm-HMTarget 'Programme erkennen') { Start-HMApp
 $ui.btnFeedback.Add_Click({ Start-HMAppFeedback -Source 'Detected' })
 $ui.btnFeedbackR.Add_Click({ Start-HMAppFeedback -Source 'Backup' })
 $ui.btnBackupSchedule.Add_Click({ if (Confirm-HMTarget 'Zeitplan') { New-HMBackupSchedule } })
-# Benutzer abmelden vor dem Backup: dasselbe Fenster wie Werkzeuge > Angemeldete Benutzer (Ziel = verbundener PC)
-# laeuft ein Backup oder Restore, fragt HUMig erst nach (Abmelden schliesst die Dateien des Benutzers mitten im Vorgang)
-$ui.btnBackupLogoff.Add_Click({ if (Test-HMToolStart @{ Kind = 'Pc'; Busy = $true; Name = 'Benutzer abmelden' }) { Show-HMSessions } })
+# Knopf "Abmelden" neben der Benutzerauswahl: meldet den gewaehlten Benutzer am verbundenen PC ab (Rueckfrage); laeuft ein
+# Backup oder Restore, fragt HUMig erst nach (Abmelden schliesst die Dateien des Benutzers mitten im Vorgang)
+$ui.btnUserLogoff.Add_Click({ if (Test-HMToolStart @{ Kind = 'User'; Busy = $true; Name = 'Benutzer abmelden' }) { Start-HMUserLogoff (Get-SelectedProfile) } })
 $ui.btnBackupSchedule.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Show-HMBackupSchedules })
 $ui.btnApps.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Show-HMAppCatalog })
 $ui.btnReinstall.Add_Click({ if (Use-HMPcTarget 'Neu installieren') { Start-HMAppReinstall } })
@@ -3689,7 +3691,7 @@ function Set-HMUserModeUi {
     $ui.cmbComputer.IsEnabled = $false; $ui.cmbUser.IsEnabled = $false
     # Backup / Restore: Funktionen mit Systemzugriff ausblenden
     foreach ($c in @($ui.btnEditExceptions, $ui.chkMinSystemExc, $ui.chkNoSystemFileExc, $ui.btnCleanupBackups, $ui.btnReinstall,
-                     $ui.chkGpUpdate, $ui.chkWUDrivers, $ui.chkNumLock, $ui.chkFastBoot, $ui.txtPostScript, $ui.btnPostScript, $ui.btnBackupLogoff)) { & $hide $c }
+                     $ui.chkGpUpdate, $ui.chkWUDrivers, $ui.chkNumLock, $ui.chkFastBoot, $ui.txtPostScript, $ui.btnPostScript, $ui.btnUserLogoff)) { & $hide $c }
     # Werkzeuge: nur Suche und Ordner/Anmeldedaten des eigenen Profils (gleiche Auswahl wie bisher, in welchem Abschnitt sie auch stehen)
     $keep = @('Im Backup suchen', 'Wichtige Dateien suchen', 'Datenbanken suchen')
     $keepUi = @($ui.btnToolCredWiz, $ui.btnToolCredList, $ui.btnToolUserAppData, $ui.btnToolUserStartup, $ui.btnToolProfileFolder)

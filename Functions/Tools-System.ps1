@@ -1356,8 +1356,52 @@ function Show-HMSessions {
                 if ("$((Show-HMDialogBox -Owner $win -Text ("$(@($rows).Count) Sitzung(en) auf $($ctx.Computer) abmelden?`n`nNicht gespeicherte Daten gehen verloren.") -Title 'Abmelden' -Mode 'YesNo' -Icon 'Warning'))" -ne 'Yes') { return }
                 $ids = @($rows | ForEach-Object { [int]$_.ID })
                 $win.Close()
-                Invoke-HMTool -Title 'Abmelden' -Computer $ctx.Computer -ArgumentList @(, $ids) -Script { param($ids) foreach ($i in $ids) { & logoff.exe $i 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { "OK Sitzung $i abgemeldet" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" } } }
+                # danach die Benutzerliste neu laden, wenn es der verbundene PC ist (sonst bliebe oben "[angemeldet]" stehen)
+                Invoke-HMTool -Title 'Abmelden' -Computer $ctx.Computer -ArgumentList @(, $ids) -Script { param($ids) foreach ($i in $ids) { & logoff.exe $i 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { "OK Sitzung $i abgemeldet" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" } } } -OnResult {
+                    param($r, $comp)
+                    Write-HMToolResult $r
+                    if (@(@($r) | Where-Object { "$_" -match '^OK ' }).Count -and (Test-HMSameComputer $comp (Get-TargetComputer)) -and -not (Test-HMBackupRestoreRunning)) {
+                        Out-Console "Benutzerliste von $comp neu laden ..." 'Info'
+                        Connect-Target
+                    }
+                }
             } })
+    }
+}
+
+# --- Gewaehlten Benutzer abmelden (Knopf neben der Benutzerauswahl) ---
+# Die Sitzungen des Profils werden ueber die SID bestimmt (Sitzung des explorer.exe, dessen Besitzer die SID ist), nicht ueber den
+# Namen aus quser: der ist gekuerzt, trennt Namen mit Leerzeichen falsch und unterscheidet PC\Konto und DOMAENE\Konto nicht.
+# Die eigene Sitzung von HUMig wird nie abgemeldet. Danach laedt HUMig die Benutzerliste neu (wie nach "Angemeldete Benutzer").
+$script:HMUserLogoffScript = {
+    param([string]$Sid, [string]$Name)
+    $me = -1; try { $me = (Get-Process -Id $PID).SessionId } catch { }
+    $ids = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
+        $o = $null; try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop } catch { }
+        if ($o -and "$($o.Sid)" -eq $Sid -and $ids -notcontains [int]$p.SessionId) { $ids += [int]$p.SessionId }
+    }
+    if (-not $ids.Count) { "WARN keine Sitzung von $Name gefunden (schon abgemeldet oder nur Registry geladen)"; return }
+    foreach ($i in $ids) {
+        if ($i -eq $me) { "WARN Sitzung $i ist die Sitzung von HUMig - nicht abgemeldet"; continue }
+        & logoff.exe $i 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { "OK $Name abgemeldet (Sitzung $i)" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" }
+    }
+}
+function Start-HMUserLogoff($Prof) {
+    # gleiche Bedingung wie die Sichtbarkeit des Knopfs (Update-SidLabel): echtes Profil, angemeldet oder aktiv
+    if (-not $Prof -or $Prof.NoProfile -or -not "$($Prof.SID)" -or -not ($Prof.Interactive -or $Prof.Loaded)) { Out-Console 'Abmelden: der gewaehlte Benutzer ist nicht angemeldet (oben "Verbinden" laedt die Liste neu)' 'Warning'; return }
+    $c = Get-TargetComputer
+    $acc = $(if ("$($Prof.Account)") { "$($Prof.Account)" } else { "$($Prof.Folder)" })
+    if (-not (Confirm-Action "$acc an $c abmelden?`n`nNicht gespeicherte Daten des Benutzers gehen verloren." 'Abmelden')) { return }
+    Invoke-HMTool -Title "Abmelden $acc" -Computer $c -ArgumentList @("$($Prof.SID)", $acc) -Script $script:HMUserLogoffScript -OnResult {
+        param($r, $comp)
+        Write-HMToolResult $r
+        # nur neu laden, wenn wirklich jemand abgemeldet wurde
+        if (@(@($r) | Where-Object { "$_" -match '^OK ' }).Count -and (Test-HMSameComputer $comp (Get-TargetComputer)) -and -not (Test-HMBackupRestoreRunning)) {
+            Out-Console "Benutzerliste von $comp neu laden ..." 'Info'
+            Connect-Target
+        }
     }
 }
 

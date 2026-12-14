@@ -134,6 +134,14 @@ function Show-HMDialogBox {
 
 # Wartefenster (nicht modal): zeigt "bitte warten", wird spaeter mit Update-HMWaitBox auf Ergebnis gestellt und freigegeben.
 # Rueckgabe: Fenster (oder $null, wenn das Hauptfenster noch nicht steht).
+# Benutzer im Anmeldefenster pruefen: '' = in Ordnung, sonst der Hinweis (leer, nur "PC\" ohne Konto, Leerzeichen am Rand der Teile)
+function Test-HMCredUserName([string]$Name) {
+    $n = "$Name".Trim()
+    if (-not $n) { return 'Bitte einen Benutzer eingeben, z.B. PC\Konto.' }
+    if ($n -match '\\$' -or $n -match '^\\') { return 'Bitte den Kontonamen ergaenzen, z.B. PC\Konto (nur "PC\" reicht nicht).' }
+    if ($n -match '@$' -or $n -match '^@') { return 'Bitte den Benutzer vollstaendig eingeben, z.B. konto@domaene oder PC\Konto.' }
+    return ''
+}
 # Anmeldedaten fuer einen anderen PC im HUMig-Design (Get-Credential zeigt unter PowerShell 7 kein Fenster, sondern fragt in der
 # Konsole - die ist bei HUMig nicht sichtbar). Rueckgabe: PSCredential oder $null (Abbrechen, leerer Benutzer)
 function Show-HMCredentialBox {
@@ -159,6 +167,7 @@ function Show-HMCredentialBox {
       <TextBox x:Name="txtUser" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF45475A" CaretBrush="#FFCDD6F4" Padding="4,3" Margin="0,0,0,10" ToolTip="Konto mit Adminrechten am anderen PC, z.B. PC\Konto fuer ein lokales Konto oder DOMAENE\Konto"/>
       <TextBlock Text="Kennwort:" Foreground="#FFA6ADC8" Margin="0,0,0,3"/>
       <PasswordBox x:Name="pwd" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF45475A" CaretBrush="#FFCDD6F4" Padding="4,3" ToolTip="Kennwort des Kontos - wird nicht gespeichert, gilt nur bis HUMig beendet wird"/>
+      <TextBlock x:Name="txtErr" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="480" Foreground="#FFF38BA8" Margin="0,8,0,0"/>
     </StackPanel>
   </DockPanel>
 </Window>
@@ -177,7 +186,13 @@ function Show-HMCredentialBox {
         $u = $w.FindName('txtUser'); $u.Text = "$UserName"
         $st = @{ Ok = $false }
         $w.Tag = $st
-        $w.FindName('btnOk').Add_Click({ param($sd, $e) $win = [System.Windows.Window]::GetWindow($sd); $win.Tag.Ok = $true; $win.Close() })
+        $w.FindName('btnOk').Add_Click({
+            param($sd, $e)
+            $win = [System.Windows.Window]::GetWindow($sd)
+            $why = Test-HMCredUserName "$($win.FindName('txtUser').Text)"
+            if ($why) { $er = $win.FindName('txtErr'); $er.Text = $why; $er.Visibility = 'Visible'; [void]$win.FindName('txtUser').Focus(); return }
+            $win.Tag.Ok = $true; $win.Close()
+        })
         $w.Add_ContentRendered({ param($sd, $e) $t = $sd.FindName('txtUser'); if ("$($t.Text)" -and "$($t.Text)" -notmatch '\\$') { [void]$sd.FindName('pwd').Focus() } else { [void]$t.Focus(); $t.CaretIndex = $t.Text.Length } })
         try { Set-HMWindowScale $w } catch { }
         [void]$w.ShowDialog()
@@ -487,6 +502,7 @@ $script:RemoteErrorMap = @(
     @{ P = '0x80072ee7|cannot be resolved|could not be resolved|nicht aufgel|Cannot find the computer|Der angeforderte Name ist g'; T = 'DNS: Computername nicht aufloesbar (0x80072EE7)' }
     @{ P = 'MaxShellsPerUser|maximale Anzahl|maximum number of concurrent|Kontingent|quota'; T = 'WinRM-Kontingent erschoepft (zu viele offene Sitzungen) - WinRM-Dienst am Client neu starten' }
     @{ P = '0x800706BA|RPC-Server ist nicht verf|RPC server is unavailable'; T = 'WMI nicht erreichbar (RPC-Server nicht verfuegbar) - PC aus bzw. nicht im Netz, oder die Firewall am PC laesst WMI nicht durch. Abhilfe: am PC selbst HUMig starten, Lokal waehlen, dann Werkzeuge > Fernwartung aktivieren' }
+    @{ P = 'UserName.*Format|user ?name.*format|Benutzername oder (das )?Kennwort ist falsch|user name or password is incorrect|0x8007052E|0x80070523|Format f.r einen Kontennamen|format for an account name'; T = 'Anmeldung abgelehnt - Benutzername oder Kennwort falsch bzw. Benutzer nicht im Format PC\Konto' }
     @{ P = 'Zugriff verweigert|Access is denied|0x80070005'; T = 'Zugriff verweigert - dein Konto ist am Client kein lokaler Admin. PC ohne AD-Domaene mit lokalem Konto: Windows sperrt lokale Admin-Konten fuer den Fernzugriff - am PC selbst HUMig starten, Lokal waehlen, Werkzeuge > Fernwartung aktivieren und lokale Admin-Konten freigeben' }
     @{ P = '0x80338029|within the time specified|innerhalb der angegebenen Zeit|0x80072efd|0x80072ee2|0x800705b4|Zeit.berschreitung|timed out'; T = 'Zeitueberschreitung - PC aus, Firewall blockt WinRM (5985) oder Netzwerk sehr langsam' }
     @{ P = 'WinRM(-| )?(client )?cannot (complete|process)|WinRM(-Client)? kann (den Vorgang|die Anforderung) nicht'; T = 'WinRM nicht erreichbar - PC aus, falscher Name, Firewall oder WinRM deaktiviert' }

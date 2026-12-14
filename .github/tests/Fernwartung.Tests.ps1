@@ -264,20 +264,62 @@ Describe 'App-Updates: Hinweis, wenn ein Programm fuer alle Benutzer im Benutzer
     }
 }
 
-Describe 'Reiter Backup: Benutzer abmelden' {
+Describe 'Benutzer abmelden: Knopf neben der Benutzerauswahl' {
     BeforeAll {
         $script:Xaml = Get-Content (Join-Path $script:Root 'XAML\MainWindow.xaml') -Raw
         $script:Main = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
     }
-    It 'Knopf steht im Reiter Backup, mit Hilfetext' {
-        $b = $script:Xaml.IndexOf('<TabItem Header="Backup">'); $r = $script:Xaml.IndexOf('<TabItem', $b + 10); $k = $script:Xaml.IndexOf('x:Name="btnBackupLogoff"')
-        ($k -gt $b -and $k -lt $r) | Should -BeTrue
-        $script:Xaml | Should -Match 'x:Name="btnBackupLogoff"[^>]*ToolTip="Angemeldete Benutzer am Ziel-PC'
+    It 'Knopf steht in der Kopfzeile direkt nach cmbUser, ist zuerst ausgeblendet und hat einen Hilfetext' {
+        $u = $script:Xaml.IndexOf('x:Name="cmbUser"'); $k = $script:Xaml.IndexOf('x:Name="btnUserLogoff"')
+        ($k -gt $u -and ($k - $u) -lt 600) | Should -BeTrue
+        $script:Xaml | Should -Match 'x:Name="btnUserLogoff"[^>]*Visibility="Collapsed"[^>]*ToolTip="Den gewaehlten Benutzer'
+        $script:Xaml | Should -Not -Match 'btnBackupLogoff'
     }
-    It 'Knopf wird geladen, oeffnet das Fenster aus Werkzeuge und ist im Benutzer-Modus ausgeblendet' {
-        $script:Main | Should -Match "'btnBackup', 'btnBackupLogoff',"
-        $script:Main | Should -Match "\`$ui\.btnBackupLogoff\.Add_Click\(\{ if \(Test-HMToolStart @\{ Kind = 'Pc'; Busy = \`$true; Name = 'Benutzer abmelden' \}\) \{ Show-HMSessions \} \}\)"
-        $script:Main | Should -Match '\$ui\.btnPostScript, \$ui\.btnBackupLogoff\)\) \{ & \$hide \$c \}'
+    It 'Knopf wird geladen, fragt bei laufendem Vorgang, ist im Benutzer-Modus ausgeblendet' {
+        $script:Main | Should -Match "'btnBackup', 'btnUserLogoff',"
+        $script:Main | Should -Match "\`$ui\.btnUserLogoff\.Add_Click\(\{ if \(Test-HMToolStart @\{ Kind = 'User'; Busy = \`$true; Name = 'Benutzer abmelden' \}\) \{ Start-HMUserLogoff \(Get-SelectedProfile\) \} \}\)"
+        $script:Main | Should -Match '\$ui\.btnPostScript, \$ui\.btnUserLogoff\)\) \{ & \$hide \$c \}'
+        $script:Main | Should -Not -Match 'btnBackupLogoff'
+    }
+    It 'sichtbar nur bei angemeldetem bzw. aktivem Benutzer' {
+        $f = Get-FwFunction (Get-FwAst 'HUMig.ps1') 'Update-SidLabel'
+        $f | Should -Match '\$p\.Interactive -or \$p\.Loaded'
+        $f | Should -Match '-not \$script:UserMode'
+    }
+    It 'Abmelden: Rueckfrage, gleiche Bedingung wie der Knopf, neu laden nur nach OK' {
+        $f = Get-FwFunction $script:SysAst 'Start-HMUserLogoff'
+        $f | Should -Match 'Confirm-Action'
+        $f | Should -Match '\$Prof\.NoProfile'
+        $f | Should -Match '\$Prof\.Interactive -or \$Prof\.Loaded'
+        $f | Should -Match ([regex]::Escape('Where-Object { "$_" -match ''^OK '' }'))
+        $f | Should -Match 'Connect-Target'
+    }
+    It 'Abmelde-Skript: nur Sitzungen der SID, nie die eigene, gleicher Name eines anderen Kontos bleibt' {
+        $asg = $script:SysAst.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and $x.Left.Extent.Text -eq '$script:HMUserLogoffScript' }, $true)
+        $txt = $asg.Right.Extent.Text.Trim()
+        $sb = [scriptblock]::Create($txt.Substring(1, $txt.Length - 2))
+        $me = (Get-Process -Id $PID).SessionId
+        $script:Procs = @(
+            [pscustomobject]@{ SessionId = 7; Sid = 'S-1-5-21-1-1001' },
+            [pscustomobject]@{ SessionId = 8; Sid = 'S-1-5-21-2-1001' },
+            [pscustomobject]@{ SessionId = $me; Sid = 'S-1-5-21-1-1001' }
+        )
+        $script:Off = New-Object System.Collections.Generic.List[int]
+        function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) $script:Procs }
+        function Invoke-CimMethod { param($InputObject, $MethodName, $ErrorAction) [pscustomobject]@{ Sid = $InputObject.Sid } }
+        function logoff.exe { param($i) $script:Off.Add([int]$i); $global:LASTEXITCODE = 0 }
+        $r = @(& $sb 'S-1-5-21-1-1001' 'PC\Benutzer Eins')
+        @($script:Off) | Should -Be @(7)
+        ($r -join ' | ') | Should -Match ([regex]::Escape('OK PC\Benutzer Eins abgemeldet (Sitzung 7)'))
+        ($r -join ' | ') | Should -Match "WARN Sitzung $me ist die Sitzung von HUMig"
+        $script:Procs = @(); $script:Off.Clear()
+        $r2 = @(& $sb 'S-1-5-21-9-1' 'PC\X')
+        $script:Off.Count | Should -Be 0
+        ($r2 -join ' ') | Should -Match '^WARN keine Sitzung'
+    }
+    It 'Satz der Rueckfrage' {
+        $f = Get-FwFunction $script:SysAst 'Start-HMUserLogoff'
+        $f | Should -Match '"\$acc an \$c abmelden\?'
     }
 }
 
@@ -297,6 +339,27 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
         Test-HMAskCredential $env:COMPUTERNAME 'Zugriff verweigert' | Should -BeFalse
         Test-HMAskCredential '' 'Zugriff verweigert' | Should -BeFalse
     }
+    It 'fragt auch bei falschem Benutzer oder Kennwort und bei ungueltigem Benutzernamen' {
+        Test-HMAskCredential 'PC-X' 'Der Wert für "UserName" weist nicht das richtige Format auf.' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'Der Benutzername oder das Kennwort ist falsch.' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'Benutzername oder Kennwort ist falsch.' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'The user name or password is incorrect.' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'HRESULT 0x8007052E' | Should -BeTrue
+    }
+    It 'Anmeldefenster laesst einen Benutzer ohne Kontonamen nicht durch' {
+        . ([scriptblock]::Create((Get-FwFunction (Get-FwAst 'Functions\UI-Common.ps1') 'Test-HMCredUserName')))
+        Test-HMCredUserName '' | Should -Not -BeNullOrEmpty
+        Test-HMCredUserName 'PC-TEST\' | Should -Match 'Kontonamen'
+        Test-HMCredUserName '\Konto' | Should -Not -BeNullOrEmpty
+        Test-HMCredUserName 'konto@' | Should -Not -BeNullOrEmpty
+        Test-HMCredUserName 'PC-TEST\Admin' | Should -Be ''
+        Test-HMCredUserName 'konto@firma.at' | Should -Be ''
+        Test-HMCredUserName 'Admin' | Should -Be ''
+    }
+    It 'Konsole deutet einen ungueltigen Benutzernamen als Anmeldefehler' {
+        Format-RemoteError 'Der Wert für "UserName" weist nicht das richtige Format auf.' -Remote | Should -Match 'Anmeldung abgelehnt'
+        Format-RemoteError 'Der Benutzername oder das Kennwort ist falsch.' -Remote | Should -Match 'Anmeldung abgelehnt'
+    }
     It 'hoechstens 3 Mal hintereinander je PC, nie im Benutzer-Modus' {
         $script:HMCredAsk['PC-X'] = 3
         Test-HMAskCredential 'pc-x' 'Zugriff verweigert' | Should -BeFalse
@@ -305,16 +368,16 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
         Test-HMAskCredential 'PC-Y' 'Zugriff verweigert' | Should -BeFalse
     }
     It 'Vorschlag fuer den Benutzer: PC-Name ohne Domaene, bei IP leer, nie die Anmeldedaten eines anderen PCs' {
-        Get-HMCredUserHint 'MINI-PC.lan' | Should -Be 'MINI-PC\'
+        Get-HMCredUserHint 'PC-TEST.lan' | Should -Be 'PC-TEST\'
         Get-HMCredUserHint '10.1.2.3' | Should -Be ''
         $script:RemoteCred = [pscustomobject]@{ UserName = 'ANDERER\Konto' }
-        Get-HMCredUserHint 'MINI-PC.lan' | Should -Be 'MINI-PC\'
+        Get-HMCredUserHint 'PC-TEST.lan' | Should -Be 'PC-TEST\'
     }
     It 'gemerkter Benutzer je PC wird vorgeschlagen, ohne Kennwort gespeichert, Gross/Klein egal' {
-        Save-HMCredUser 'mini-pc.lan' 'MINI-PC\Admin'
-        Save-HMCredUser '10.1.2.3' 'MINI-PC\Admin'
-        Get-HMCredUserHint 'MINI-PC.LAN' | Should -Be 'MINI-PC\Admin'
-        Get-HMCredUserHint '10.1.2.3' | Should -Be 'MINI-PC\Admin'
+        Save-HMCredUser 'pc-test.lan' 'PC-TEST\Admin'
+        Save-HMCredUser '10.1.2.3' 'PC-TEST\Admin'
+        Get-HMCredUserHint 'PC-TEST.LAN' | Should -Be 'PC-TEST\Admin'
+        Get-HMCredUserHint '10.1.2.3' | Should -Be 'PC-TEST\Admin'
         Get-HMCredUserHint 'ANDERER-PC' | Should -Be 'ANDERER-PC\'
         $j = Get-Content (Join-Path $script:ConfigDir 'remote_users.json') -Raw
         $j | Should -Not -Match '(?i)password|kennwort'
@@ -340,7 +403,7 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
     It 'Verbinden fragt nach dem Fehler, zaehlt mit, verbindet neu und setzt den Zaehler bei Erfolg zurueck' {
         $a = $script:MainText.IndexOf('if (Test-HMAskCredential $comp "$($r.Error)")')
         $a | Should -BeGreaterThan 0
-        $blk = $script:MainText.Substring($a, 900)
+        $blk = $script:MainText.Substring($a, 1600)
         $blk | Should -Match 'Request-HMRemoteCred \$comp'
         $blk | Should -Match 'Connect-Target'
         $script:MainText | Should -Match 'if \(\$script:HMCredAsk\) \{ \$script:HMCredAsk\.Remove\(\$comp\.ToUpper\(\)\) \}'
@@ -354,7 +417,7 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
         $x0 = $fn.IndexOf("@'") + 2; $x1 = $fn.IndexOf("'@", $x0)
         Add-Type -AssemblyName PresentationFramework
         $w = [System.Windows.Markup.XamlReader]::Parse($fn.Substring($x0, $x1 - $x0).Trim())
-        foreach ($n in 'txt', 'txtUser', 'pwd', 'btnOk', 'btnCancel') { $w.FindName($n) | Should -Not -BeNullOrEmpty -Because $n }
+        foreach ($n in 'txt', 'txtUser', 'pwd', 'btnOk', 'btnCancel', 'txtErr') { $w.FindName($n) | Should -Not -BeNullOrEmpty -Because $n }
         $fn | Should -Match 'SecurePassword'
         $fn | Should -Match "if \(\`$PSVersionTable\.PSEdition -ne 'Desktop'\) \{ return \`$null \}"
         # Rueckfall auf Get-Credential nur beim Laden der XAML, nicht nach dem Anzeigen
@@ -379,5 +442,56 @@ Describe 'Backup: Spiele und Apps aus dem Store immer auslassen' {
         $ctx = @{ Exceptions = [pscustomobject]@{ SystemFolders = @('XboxGames'); ProfileFolders = @('AppData'); ProfileFiles = @() }; Options = @{} }
         @((Get-HMExceptionLists $ctx 'System').XD | Where-Object { $_ -eq 'XboxGames' }).Count | Should -Be 1
         (Get-HMExceptionLists $ctx 'Profile').XD | Should -Not -Contain 'XboxGames'
+    }
+}
+
+Describe 'Abmelden: Benutzerliste wird danach neu geladen' {
+    It 'nach erfolgreichem Abmelden am verbundenen PC und ohne laufenden Vorgang: Connect-Target' {
+        $f = Get-FwFunction $script:SysAst 'Show-HMSessions'
+        $f | Should -Match "Invoke-HMTool -Title 'Abmelden'[^\n]*-OnResult \{"
+        $a = $f.IndexOf("-OnResult {", $f.IndexOf("Invoke-HMTool -Title 'Abmelden'"))
+        $blk = $f.Substring($a)
+        $blk | Should -Match 'Write-HMToolResult \$r'
+        $blk | Should -Match 'Test-HMSameComputer \$comp \(Get-TargetComputer\)'
+        $blk | Should -Match '-not \(Test-HMBackupRestoreRunning\)'
+        $blk | Should -Match 'Connect-Target'
+    }
+}
+
+Describe 'Fernbedienung: Ziel des laufenden Vorgangs am Handy' {
+    BeforeAll {
+        $ast = Get-FwAst 'Functions\Remote-Core.ps1'
+        . ([scriptblock]::Create((Get-FwFunction $ast 'Get-HMRemoteJobTarget') + "`n" + (Get-FwFunction $ast 'ConvertTo-HMRemoteJobJson')))
+        $script:Job = @{ Started = (Get-Date).AddMinutes(-2); Progress = 40; Status = 'Treiber (Export)'; Cancel = $false; PlanTotal = 0 }
+    }
+    It 'Backup/Restore: PC und Benutzer' {
+        Get-HMRemoteJobTarget @{ Computer = 'PC-TEST.lan'; UserFolder = 'Benutzer1' } | Should -Be 'PC-TEST.lan \ Benutzer1'
+        Get-HMRemoteJobTarget @{ Computer = 'PC-TEST.lan' } | Should -Be 'PC-TEST.lan'
+    }
+    It 'App-Updates: PCs, ab sechs gekuerzt' {
+        Get-HMRemoteJobTarget @{ ByPc = @{ 'B' = 1; 'A' = 1 } } | Should -Be 'A, B'
+        $m = @{}; foreach ($i in 1..7) { $m["PC$i"] = 1 }
+        Get-HMRemoteJobTarget @{ ByPc = $m } | Should -Match ' und 2 weitere$'
+    }
+    It 'ohne Kontext leer' { Get-HMRemoteJobTarget $null | Should -Be '' }
+    It 'JSON hat das Ziel nur, wenn es eines gibt' {
+        (ConvertTo-HMRemoteJobJson $script:Job 'Backup' -Target 'PC-TEST.lan \ Benutzer1' | ConvertFrom-Json).target | Should -Be 'PC-TEST.lan \ Benutzer1'
+        (ConvertTo-HMRemoteJobJson $script:Job 'Backup' | ConvertFrom-Json).PSObject.Properties.Name | Should -Not -Contain 'target'
+    }
+    It 'Webseite zeigt das Ziel unter dem Titel und blendet es ohne Vorgang aus' {
+        $w = Get-Content (Join-Path $script:Root 'Functions\Remote-Web.ps1') -Raw
+        $w | Should -Match 'id="jTarget"'
+        $w | Should -Match "\`$\('jTarget'\)\.textContent = job\.target \|\| '';"
+        $w | Should -Match "show\('jTarget', false\)"
+        $u = Get-Content (Join-Path $script:Root 'Functions\UI-Remote.ps1') -Raw
+        @([regex]::Matches($u, '-Target \(Get-HMRemoteJobTarget \$script:JobCtx\)')).Count | Should -Be 2
+    }
+}
+
+Describe 'Fernbedienung: Push-Versand steht in der Konsole' {
+    It 'Erfolg und fehlende Empfaenger werden gemeldet' {
+        $u = Get-Content (Join-Path $script:Root 'Functions\UI-Remote.ps1') -Raw
+        $u | Should -Match ([regex]::Escape("Push-Meldung an '`$(`$x.Name)' abgegeben (HTTP `$c"))
+        $u | Should -Match 'keine Push-Meldung gesendet - kein Handy mit eingeschalteten Benachrichtigungen'
     }
 }

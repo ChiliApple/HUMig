@@ -2,8 +2,9 @@
 
 ## v2.1.39 - 2026-12-14
 ### 💾 Backup und Restore
-- **Knopf "Benutzer abmelden ..." im Reiter Backup:** Öffnet dasselbe Fenster wie Werkzeuge > Angemeldete Benutzer. Dort lassen sich die Sitzungen am Ziel-PC vor dem Backup abmelden, damit offene Dateien des Benutzers mitgesichert werden.
-  - Läuft gerade ein Backup oder Restore, fragt HUMig vorher nach.
+- **Knopf "Abmelden" neben der Benutzerauswahl:** Ist der gewählte Benutzer am PC angemeldet, erscheint oben neben "Benutzer" der Knopf "Abmelden". Er meldet nach einer Rückfrage genau diesen Benutzer ab, damit offene Dateien beim Backup mitgesichert werden.
+  - Danach lädt HUMig die Benutzerliste neu, oben steht dann nicht mehr "[angemeldet]". Das gilt auch für Werkzeuge > Angemeldete Benutzer.
+  - Läuft gerade ein Backup oder Restore, fragt HUMig vorher nach. Die eigene Sitzung von HUMig wird nie abgemeldet.
   - Im Benutzer-Modus ist der Knopf ausgeblendet.
 - **Spiele und Apps aus dem Microsoft Store werden ausgelassen:** Die Ordner `XboxGames` und `WpSystem` kommen bei "Daten auf Systemlaufwerk" nicht mehr ins Backup, auch mit eigenen Ausnahmen.
   - Diese Ordner sind für normale Konten gesperrt, das Backup endete deshalb mit Fehler. Zurückspielen lässt sich ihr Inhalt ohnehin nicht, die Spiele werden über die Xbox-App neu installiert.
@@ -20,6 +21,7 @@
   - "Zugriff verweigert": nennt auch den Fall eines lokalen Kontos an einem PC ohne Domäne.
   - Ist der Name des PCs nicht auflösbar, meldet HUMig das als DNS-Problem. Bisher kam dafür ebenfalls "RPC-Server nicht verfügbar".
 - **Bei "Zugriff verweigert" fragt HUMig nach Anmeldedaten:** Wie der Explorer bei C$ öffnet HUMig ein Fenster für Benutzer und Kennwort und verbindet danach gleich neu. Die Anmeldedaten gelten nur, bis HUMig beendet wird.
+  - Das Fenster kommt auch bei falschem Benutzer oder Kennwort wieder. Ohne Kontonamen (nur "PC\") lässt es "Verbinden" nicht zu und zeigt einen Hinweis.
   - Vorgeschlagen wird der Benutzer, der zuletzt an diesem PC verwendet wurde (nur der Name, nie das Kennwort), sonst der Name des PCs.
   - Höchstens drei automatische Abfragen hintereinander für denselben PC, ein eigener Klick auf "Verbinden" setzt das zurück. "Abbrechen" beendet die Abfrage.
   - Rechtsklick auf "Verbinden" verwendet dasselbe Fenster. Bisher kam dort unter PowerShell 7 keine Abfrage.
@@ -32,13 +34,17 @@
   - Neu dazu: Der Installer brauchte im Benutzerkonto vermutlich Adminrechte. Abhilfe: am PC die Abfrage bestätigen oder als Administrator aktualisieren.
   - Gilt nach dem nächsten "Updates suchen".
 
+### 📱 Fernbedienung
+- **Ziel des Vorgangs am Handy:** Unter dem Titel des laufenden Vorgangs steht jetzt, um welchen PC und Benutzer es geht, zum Beispiel "PC \ Benutzer". Bei App-Updates stehen die PCs.
+- **Push-Meldungen nachvollziehbar:** Die Konsole zeigt jetzt auch, wenn eine Meldung beim Push-Dienst abgegeben wurde, oder dass kein Handy Benachrichtigungen eingeschaltet hat. Bisher standen dort nur Fehler.
+
 ### 🚧 Grenzen
 - Aus der Ferne lässt sich die Freigabe lokaler Admin-Konten nicht setzen, weil HUMig ohne sie gar nicht auf den PC kommt. Dafür HUMig am PC selbst starten.
 - Bei "Fernwartung aktivieren" für mehrere PCs wird die Freigabe nie gesetzt.
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1316 bestanden
+- Tests: 1330 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates

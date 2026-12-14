@@ -88,6 +88,7 @@ $script:HMRemoteHtml = @'
       </div>
       <div class="jinfo">
         <div class="jtitle" id="jTitle">Kein Vorgang</div>
+        <div class="jtarget hidden" id="jTarget"></div>
         <div class="muted" id="jStatus"></div>
         <div class="muted small" id="jTime"></div>
         <div class="muted small" id="jBytes"></div>
@@ -204,7 +205,7 @@ ol{margin:6px 0 4px 18px;padding:0;color:var(--sub)}li{margin:6px 0}
 .item .s.ml{white-space:pre-line;font-weight:400;line-height:1.45}
 .item .act{margin-top:8px}.btn.mini{padding:5px 12px;font-size:13px;border-radius:9px}
 #jSchedMsg{margin:4px 0 8px}#jSchedMsg.ok{color:var(--green)}#jSchedMsg.bad{color:var(--red)}
-.jinfo{min-width:0}.jtitle{font-size:18px;font-weight:700;word-break:break-word}
+.jinfo{min-width:0}.jtitle{font-size:18px;font-weight:700;word-break:break-word}.jtarget{font-size:15px;color:#89b4fa;word-break:break-word;margin:1px 0 2px}
 .console{background:var(--crust);border:1px solid var(--s0);border-radius:14px;padding:10px 12px;height:46vh;overflow:auto;
 font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .console .ln{color:var(--tx)}.console .z{color:var(--ov);margin-right:6px}
@@ -510,11 +511,14 @@ $script:HMRemoteJs = @'
     $('jPct').textContent = S.running ? p + '%' : '-';
     if (S.running) {
       $('jTitle').textContent = job.title || 'Vorgang laeuft';
+      $('jTarget').textContent = job.target || '';
+      show('jTarget', !!job.target);
       $('jStatus').textContent = job.cancel ? 'Abbruch angefordert ...' : (job.status || '');
       $('jTime').textContent = 'laeuft seit ' + fmtDur(job.elapsed) + (job.eta > 0 ? ' · noch ' + fmtEta(job.eta) : '');
       $('jBytes').textContent = job.bytesTotal > 0 ? fmtSize(job.bytesDone) + ' von ' + fmtSize(job.bytesTotal) : '';
     } else {
       $('jTitle').textContent = 'Kein Vorgang';
+      $('jTarget').textContent = ''; show('jTarget', false);
       $('jStatus').textContent = job.lastTitle ? 'zuletzt: ' + job.lastTitle + (job.lastResult ? ' - ' + job.lastResult : '') : '';
       $('jTime').textContent = job.lastTime || '';
       $('jBytes').textContent = '';
