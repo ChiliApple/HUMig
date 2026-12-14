@@ -834,7 +834,7 @@ $script:RS_ProfileOp = {
 function Start-HMProfileRenew {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst einen Benutzer mit Profil waehlen.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     if (-not (Confirm-Action "Profil von $($p.Account) auf $c ERNEUERN?`n`n  Ordner $($p.LocalPath) wird umbenannt (.alt_Datum),`n  der Profil-Eintrag entfernt (Sicherung als .reg unter ProgramData\HUMig).`n`nBei der naechsten Anmeldung entsteht ein leeres Profil - Daten danach z.B. per Restore zurueckholen.`n`nFortfahren?")) { return }
     Invoke-HMTool -Title "Profil erneuern ($($p.Folder))" -Computer $c -ArgumentList @('Renew', $p.SID, '') -Script $script:RS_ProfileOp -ProtectData -OnResult { param($r) Write-HMToolResult $r; Connect-Target }
@@ -862,7 +862,7 @@ function Show-HMProfileRestore {
 function Start-HMProfileRename {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst einen Benutzer mit Profil waehlen.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     $f = Show-HMFormDialog -Title "Profilordner umbenennen - $c" -OkText 'Umbenennen' -OkColor '#FFFAB387' -Fields @(
         @{ Type = 'Info'; Label = "Aktuell: $($p.LocalPath)"; Color = '#FFCDD6F4' }
@@ -1285,7 +1285,7 @@ $script:RS_ProfileAssign = {
 function Start-HMProfileAssign {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst den Benutzer waehlen, dessen Profil uebernommen werden soll.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     $f = Show-HMFormDialog -Title "Profil einem anderen Konto zuweisen - $c" -OkText 'Zuweisen' -OkColor '#FFFAB387' -Width 600 -Fields @(
         @{ Type = 'Info'; Label = "Profil: $($p.LocalPath)  (bisher: $($p.Account))"; Color = '#FFCDD6F4' }

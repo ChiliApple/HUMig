@@ -1246,6 +1246,32 @@ function Disconnect-HMShare([string]$UncRoot) {
     if ('HMNet.Mpr' -as [type]) { try { [void][HMNet.Mpr]::WNetCancelConnection2($UncRoot, 0, $true) } catch { } }
 }
 
+# Gehaltene Verbindung zum verbundenen PC (\\PC\IPC$ mit den Remote-Anmeldedaten), solange HUMig mit ihm verbunden ist.
+# Damit nutzen auch Explorer, Ordnerdialoge und Pruefungen mit \\PC\X$-Pfaden, die HUMig startet, diese Anmeldedaten (sie
+# laufen in derselben Anmeldesitzung). Nichts wird gespeichert; getrennt beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal",
+# nach gescheitertem Verbinden und beim Beenden. Ob ein von HUMig gestarteter Explorer sie nutzt, haengt davon ab, ob er in
+# derselben Anmeldesitzung laeuft (HUMig angehoben unter einem anderen Konto: im Fenster pruefen).
+# Rueckgabe: '' = gehalten oder nicht noetig, sonst ein Hinweis. Getrennt wird nur, was hier selbst aufgebaut wurde (rc 0).
+$script:HMHeldShare = $null
+function Open-HMHeldShare([string]$Computer, [System.Management.Automation.PSCredential]$Credential) {
+    Close-HMHeldShare
+    if (-not $Credential -or -not "$Computer".Trim() -or (Test-HMIsLocal $Computer)) { return '' }
+    Initialize-HMMpr
+    $unc = "\\$("$Computer".Trim())\IPC$"
+    $nr = New-Object HMNet.Mpr+NETRESOURCE
+    $nr.lpRemoteName = $unc
+    $rc = [HMNet.Mpr]::WNetAddConnection2($nr, $Credential.GetNetworkCredential().Password, $Credential.UserName, 0)
+    if ($rc -eq 0) { $script:HMHeldShare = @{ Unc = $unc; Computer = "$Computer".Trim() }; return '' }
+    if ($rc -eq 1219) { return "zu $Computer besteht schon eine Verbindung mit anderen Anmeldedaten - Explorer und Ordner nutzen diese" }
+    return "Verbindung zu $Computer fuer Explorer und Ordner nicht moeglich (Fehler $rc)"
+}
+function Close-HMHeldShare {
+    $h = $script:HMHeldShare
+    $script:HMHeldShare = $null
+    # IPC$ erzwungen trennen: offene Named Pipes (Remoteregistrierung, Dienste) hielten die Verbindung sonst ohne Verwaltung offen
+    if ($h -and ('HMNet.Mpr' -as [type])) { try { [void][HMNet.Mpr]::WNetCancelConnection2("$($h.Unc)", 0, $true) } catch { } }
+}
+
 # Admin-Freigabe C$ des Ziel-PCs pruefen. Mit Anmeldedaten: mit diesen pruefen (ohne vorher mit dem eigenen Konto - das waere am
 # Ziel-PC eine fehlgeschlagene Anmeldung und meldete "nicht erreichbar", obwohl C$ mit den Anmeldedaten geht). Die Verbindung wird
 # nur getrennt, wenn diese Pruefung sie selbst aufgebaut hat (bei 1219 besteht schon eine, z.B. eines laufenden Backups).

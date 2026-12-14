@@ -1573,7 +1573,7 @@ function Test-HMConnectCurrent([int]$Seq, [int]$Current) { return ($Seq -eq $Cur
 # Kennzeichnet am anderen PC das Profil des Kontos, mit dem HUMig verbunden ist (Remote-Anmeldedaten bzw. eigenes Konto), wenn es
 # dort nicht angemeldet ist: seine Registry hat nur die Verbindung von HUMig geladen (WinRM). ByConnection = $true heisst: nicht
 # vorwaehlen, nicht "[aktiv]" anzeigen, kein Abmelden. Loaded bleibt fuer Backup und Restore unveraendert.
-function Set-HMConnectionProfile($Profiles, [string]$Computer, $Credential) {
+function Set-HMConnectionProfile($Profiles, [string]$Computer, $Credential, [string]$Sid = '') {
     if (Test-HMIsLocal $Computer) { return }
     $u = $(if ($Credential) { "$($Credential.UserName)" } else { "$env:USERDOMAIN\$env:USERNAME" })
     $short = "$Computer".Trim().Split('.')[0]
@@ -1581,7 +1581,9 @@ function Set-HMConnectionProfile($Profiles, [string]$Computer, $Credential) {
     if ($u -notmatch '\\' -and $u -notmatch '@') { $names += "$short\$u" }   # nur "Konto" = lokales Konto des Ziel-PCs
     if ($u -match '^\.\\(.+)$') { $names += "$short\$($Matches[1])" }      # ".\Konto"
     foreach ($p in @($Profiles | Where-Object { $_ })) {
-        $by = (-not $p.Interactive -and $p.Loaded -and ($names -icontains "$($p.Account)"))
+        # zuerst ueber die SID (vom Ziel-PC gemeldet, wirkt auch bei IP, UPN und Microsoft-Konto), sonst ueber den Namen
+        $hit = $(if ($Sid) { "$($p.SID)" -eq $Sid } else { $names -icontains "$($p.Account)" })
+        $by = (-not $p.Interactive -and $p.Loaded -and $hit)
         $p | Add-Member -NotePropertyName ByConnection -NotePropertyValue ([bool]$by) -Force
     }
 }
@@ -1835,6 +1837,8 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     # Verbinden aus dem Feld (Enter, Verbinden, Lokal) merkt nichts - dort gilt, was zuletzt gestartet wurde.
     if (-not $FromField -and -not $NoMemory) { Save-HMUserMemory }
     $same = [bool]($old -and (Test-HMSameComputer $comp "$($old.Computer)"))
+    # anderer PC: gehaltene Verbindung zum bisherigen trennen
+    if (-not $same) { Close-HMHeldShare }
     $seq = $script:ConnectSeq
     $script:Target = @{ Computer = $comp; Connected = $false; Connecting = $true; Seq = $seq }
     Set-ConnectStatus "Verbinde mit $comp ..." '#FFF9E2AF'
@@ -1847,7 +1851,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     Invoke-AsyncCommand -ScriptBlock {
         param($eng, $comp, $cred)
         . $eng
-        $out = [ordered]@{ Profiles = @(); Laptop = $false; Error = $null; Smb = $null; WinRM = $null }
+        $out = [ordered]@{ Profiles = @(); Laptop = $false; Error = $null; Smb = $null; WinRM = $null; ConnSid = '' }
         # unbekannter Name: DCOM meldete sonst "RPC-Server nicht verfuegbar" (fuehrte auf die Firewall statt auf das DNS)
         $dn = Get-HMNameError $comp
         if ($dn) { $out.Error = $dn; return [pscustomobject]$out }
@@ -1859,8 +1863,10 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             $sb = { [bool](@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count) -or [bool](@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes | Where-Object { $_ -in 8, 9, 10, 14, 30, 31, 32 }).Count) }
             if (Test-HMIsLocal $comp) { $out.Laptop = & $sb }
             else {
-                $p = @{ ComputerName = $comp; ScriptBlock = $sb; ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }
-                try { $out.Laptop = Invoke-Command @p; $out.WinRM = $true } catch { $out.WinRM = $false }
+                # zugleich die SID des Kontos, mit dem HUMig verbunden ist (Profil der eigenen Verbindung erkennen, Set-HMConnectionProfile)
+                $sbr = [scriptblock]::Create("@{ Laptop = (& { $($sb.ToString()) }); Sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }")
+                $p = @{ ComputerName = $comp; ScriptBlock = $sbr; ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }
+                try { $rr = Invoke-Command @p; $out.Laptop = [bool]$rr.Laptop; $out.ConnSid = "$($rr.Sid)"; $out.WinRM = $true } catch { $out.WinRM = $false }
                 $out.Smb = Test-HMAdminShare $comp $cred
             }
         } catch { }
@@ -1874,6 +1880,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
         $script:Target.Connecting = $false
         if ($r -is [string]) { Out-Console "Verbindung zu ${comp}: $r" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel; return }
         if ($r.Error -and -not @($r.Profiles).Count) {
+            Close-HMHeldShare
             Out-Console "Profile von $comp nicht lesbar: $(Format-RemoteError "$($r.Error)" -Remote:(-not (Test-HMIsLocal $comp)))" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel
             # Zugriff verweigert an einem anderen PC: wie der Explorer bei C$ nach Anmeldedaten fragen und gleich neu verbinden
             # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
@@ -1882,6 +1889,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
                 $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. Sie gelten nur, bis HUMig beendet wird."
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
+                    Close-HMHeldShare
                     $script:RemoteCred = $c
                     Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target -NoMemory
                 }
@@ -1889,11 +1897,15 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             return
         }
         if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }
+        # Verbindung mit den Anmeldedaten halten, damit auch Explorer und Ordnerdialoge (\\PC\C$) sie nutzen
+        # nur wenn C$ eben erreichbar war (sonst wartete das Fenster auf den Verbindungs-Timeout, z.B. Port 445 gesperrt)
+        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp) -and $r.Smb) { $hs = Open-HMHeldShare $comp $script:RemoteCred; if ($hs) { Out-Console "   $hs" 'Warning' } } else { Close-HMHeldShare }
         # Benutzername (nie das Kennwort) fuer diesen PC merken, damit die naechste Abfrage ihn vorschlaegt
         if ($script:RemoteCred -and -not (Test-HMIsLocal $comp)) { Save-HMCredUser $comp "$($script:RemoteCred.UserName)" }
         $script:Profiles = @($r.Profiles)
         # Profil des Kontos, mit dem HUMig selbst verbunden ist: dessen Registry ist nur durch diese Verbindung geladen
-        Set-HMConnectionProfile $script:Profiles $comp $script:RemoteCred
+        Set-HMConnectionProfile $script:Profiles $comp $script:RemoteCred "$($r.ConnSid)"
+        foreach ($cp in @($script:Profiles | Where-Object { $_.ByConnection })) { Out-Console "   Registry von $($cp.Account) ist nur durch die Verbindung von HUMig geladen - gilt nicht als angemeldet" 'Info' }
         $script:Target.Connected = $true
         foreach ($p in $script:Profiles) { [void]$ui.cmbUser.Items.Add((Format-ProfileEntry $p)) }
         # Vorauswahl: fuer diesen PC gemerkter Benutzer (Gedaechtnis PC -> Benutzer); sonst lokal der Benutzer, der das Tool startet
@@ -1966,6 +1978,8 @@ function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
 }
 $ui.btnConnect.Add_MouseRightButtonUp({
     $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). Sie gelten nur, bis HUMig beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
+    # andere Anmeldedaten: die mit den alten gehaltene Verbindung trennen (sonst liefe SMB weiter mit dem alten Konto)
+    Close-HMHeldShare
     $script:RemoteCred = $c
     Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung)" } else { 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet' }) 'Info'
 })
@@ -2182,7 +2196,7 @@ $ui.btnBackup.Add_Click({
     $ctx.BackupPath = [System.IO.Path]::Combine($root, $name)   # reiner Text (Join-Path prueft das Laufwerk und kann bei fehlendem Laufwerk nichts liefern)
     if (-not "$($ctx.BackupPath)".Trim()) { Out-Console 'Backup nicht gestartet: Backup-Ziel ist leer - bitte einen Backup-Ordner waehlen.' 'Error'; return }
     if ($p.Loaded) {
-        if (-not (Confirm-Action "$($p.Folder) ist an $($ctx.Computer) angemeldet.`n`nGeoeffnete Dateien (Outlook-PST, Browser-Profile ...) koennen nicht gesichert werden - bitte Programme schliessen oder Benutzer abmelden.`n`nTrotzdem starten?")) { return }
+        if (-not $p.ByConnection -and -not (Confirm-Action "$($p.Folder) ist an $($ctx.Computer) angemeldet.`n`nGeoeffnete Dateien (Outlook-PST, Browser-Profile ...) koennen nicht gesichert werden - bitte Programme schliessen oder Benutzer abmelden.`n`nTrotzdem starten?")) { return }
     }
     if (@($mods | Where-Object { $_.Id -eq 'Usmt' }).Count -and -not $isAdmin) { Out-Console 'USMT braucht Administratorrechte - Modul wird fehlschlagen.' 'Warning' }
     $ctx.Modules = $mods
@@ -3778,6 +3792,10 @@ $script:Window.Add_Loaded({
     # Handy-Fernbedienung: Reste aufraeumen, ggf. automatisch einschalten
     [void]$script:Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action]{ try { Initialize-HMRemote } catch { Out-Console "Fernbedienung: $($_.Exception.Message)" 'Warning' } })
 })
+# Beim Start: Uebergabedateien eines abgestuerzten Laufs entfernen (aelter als 10 Minuten, eine zweite HUMig-Instanz bleibt unberuehrt)
+try { Get-ChildItem -LiteralPath $env:TEMP -Filter 'HUMig-cred-*.xml' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
+# Beim Beenden: gehaltene Verbindung trennen, uebergebene Anmeldedaten-Dateien (Remote-PowerShell) entfernen
+$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { } })
 $script:Window.Add_Closing({
     param($s, $e)
     if ($script:JobRunning -and "$($script:JobTitle)" -like 'Server-Backup*') {

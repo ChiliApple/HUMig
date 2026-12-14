@@ -496,6 +496,21 @@ function Start-HMAutopilotMulti([string[]]$Hosts) {
 # ----------------------------------------------------------------------------
 # Remote-PowerShell / Remote-CMD (eigenes Fenster)
 # ----------------------------------------------------------------------------
+# Uebergabe der Remote-Anmeldedaten an ein eigenes Fenster: Export-Clixml (DPAPI, nur dieses Konto auf diesem PC), Datei im
+# Temp-Ordner; das Fenster loescht sie nach dem Lesen, HUMig beim Beenden alle uebrig gebliebenen.
+$script:HMCredHandoffFiles = New-Object System.Collections.Generic.List[string]
+function New-HMCredHandoff([System.Management.Automation.PSCredential]$Credential) {
+    try {
+        $f = Join-Path $env:TEMP ("HUMig-cred-" + [guid]::NewGuid().ToString('N') + '.xml')
+        $Credential | Export-Clixml -LiteralPath $f -ErrorAction Stop
+        $script:HMCredHandoffFiles.Add($f)
+        return $f
+    } catch { return '' }
+}
+function Remove-HMCredHandoff {
+    foreach ($f in @($script:HMCredHandoffFiles)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    $script:HMCredHandoffFiles.Clear()
+}
 function Start-HMRemoteShell([bool]$Cmd) {
     $c = Get-TargetComputer
     if (Test-HMIsLocal $c) { Out-Console 'Lokaler PC gewaehlt - Remote-Konsole nur fuer andere PCs.' 'Warning'; return }
@@ -505,7 +520,14 @@ function Start-HMRemoteShell([bool]$Cmd) {
         Start-Process cmd.exe -ArgumentList '/k', "title winrs $c & winrs -r:$c$u cmd"
     } else {
         Out-Console "Remote-PowerShell zu $c ..." 'Info'
-        $cmdText = if ($script:RemoteCred) { "Enter-PSSession -ComputerName '$c' -Credential (Get-Credential -UserName '$($script:RemoteCred.UserName)' -Message 'Kennwort fuer $c')" } else { "Enter-PSSession -ComputerName '$c'" }
+        $cq = "$c".Replace("'", "''")
+        $cmdText = "Enter-PSSession -ComputerName '$cq'"
+        if ($script:RemoteCred) {
+            # Anmeldedaten verschluesselt (nur fuer dieses Windows-Konto lesbar) uebergeben; das neue Fenster liest und loescht die Datei
+            $f = New-HMCredHandoff $script:RemoteCred
+            if ($f) { $fq = $f.Replace("'", "''"); $cmdText = "`$hmc = Import-Clixml -LiteralPath '$fq'; Remove-Item -LiteralPath '$fq' -Force -ErrorAction SilentlyContinue; Enter-PSSession -ComputerName '$cq' -Credential `$hmc" }
+            else { $cmdText = "Enter-PSSession -ComputerName '$cq' -Credential (Get-Credential -UserName '$("$($script:RemoteCred.UserName)".Replace("'", "''"))' -Message 'Kennwort fuer $cq')" }
+        }
         Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', $cmdText
     }
 }

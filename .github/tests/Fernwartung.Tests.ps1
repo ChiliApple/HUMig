@@ -516,6 +516,12 @@ Describe 'Profil der eigenen Verbindung: nicht vorwaehlen, nicht als aktiv zeige
         Set-HMConnectionProfile $l 'PC-TEST.lan' ([pscustomobject]@{ UserName = 'PC-TEST\Admin2' })
         $l[1].ByConnection | Should -BeFalse -Because 'angemeldet ist angemeldet'
     }
+    It 'mit SID vom Ziel-PC: Treffer auch bei IP-Ziel und UPN, Name allein zaehlt dann nicht' {
+        $l = @((New-FwProf 'Admin' 'PC-TEST\Admin' $true $false), (New-FwProf 'Benutzer1' 'PC-TEST\Benutzer1' $true $false))
+        Set-HMConnectionProfile $l '10.1.2.3' ([pscustomobject]@{ UserName = 'admin@example.org' }) 'S-1-5-21-Admin'
+        $l[0].ByConnection | Should -BeTrue
+        $l[1].ByConnection | Should -BeFalse
+    }
     It 'am eigenen PC wird nichts gekennzeichnet' {
         $l = @((New-FwProf 'Admin' "$env:COMPUTERNAME\Admin" $true $false))
         Set-HMConnectionProfile $l $env:COMPUTERNAME ([pscustomobject]@{ UserName = "$env:COMPUTERNAME\Admin" })
@@ -538,5 +544,52 @@ Describe 'Profil der eigenen Verbindung: nicht vorwaehlen, nicht als aktiv zeige
         $m | Should -Match ([regex]::Escape('$script:Profiles = @($r.Profiles)') + '\s+#[^\n]*\n\s+Set-HMConnectionProfile \$script:Profiles \$comp \$script:RemoteCred')
         $m | Should -Match ([regex]::Escape('($p.Interactive -or ($p.Loaded -and -not $p.ByConnection))'))
         (Get-FwFunction $script:SysAst 'Start-HMUserLogoff') | Should -Match ([regex]::Escape('($Prof.Loaded -and -not $Prof.ByConnection)'))
+    }
+}
+
+Describe 'Gehaltene Verbindung und Uebergabe der Anmeldedaten an eigene Fenster' {
+    BeforeAll {
+        $script:EngText = Get-Content (Join-Path $script:Root 'Functions\Migration-Engine.ps1') -Raw
+        $script:MainText2 = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+        $tm = Get-FwAst 'Functions\Tools-Multi.ps1'
+        . ([scriptblock]::Create((Get-FwFunction $tm 'New-HMCredHandoff') + "`n" + (Get-FwFunction $tm 'Remove-HMCredHandoff')))
+        # SecureString ohne ConvertTo-SecureString -AsPlainText (Analyzer-Regel), nur fuer Testwerte
+        function New-FwSecure([string]$t) { $ss = New-Object System.Security.SecureString; foreach ($ch in $t.ToCharArray()) { $ss.AppendChar($ch) }; $ss.MakeReadOnly(); return $ss }
+        $script:HMCredHandoffFiles = New-Object System.Collections.Generic.List[string]
+        . ([scriptblock]::Create((Get-FwFunction $script:EngAst 'Open-HMHeldShare') + "`n" + (Get-FwFunction $script:EngAst 'Close-HMHeldShare')))
+    }
+    It 'gehalten wird \\PC\IPC$, getrennt nur die eigene Verbindung (erzwungen, wegen offener Named Pipes)' {
+        $f = Get-FwFunction $script:EngAst 'Open-HMHeldShare'
+        $f | Should -Match ([regex]::Escape('\IPC$'))
+        $f | Should -Match ([regex]::Escape('if ($rc -eq 0) { $script:HMHeldShare ='))
+        (Get-FwFunction $script:EngAst 'Close-HMHeldShare') | Should -Match ([regex]::Escape('WNetCancelConnection2("$($h.Unc)", 0, $true)'))
+    }
+    It 'ohne Anmeldedaten oder am eigenen PC wird nichts gehalten' {
+        $script:HMHeldShare = $null
+        Open-HMHeldShare 'PC-TEST' $null | Should -Be ''
+        $script:HMHeldShare | Should -BeNullOrEmpty
+        $c = New-Object System.Management.Automation.PSCredential('x', (New-FwSecure 'y'))
+        Open-HMHeldShare $env:COMPUTERNAME $c | Should -Be ''
+        $script:HMHeldShare | Should -BeNullOrEmpty
+    }
+    It 'Verbinden haelt nach Erfolg, Wechsel des PCs und Beenden trennen' {
+        $script:MainText2 | Should -Match ([regex]::Escape('$hs = Open-HMHeldShare $comp $script:RemoteCred'))
+        $script:MainText2 | Should -Match ([regex]::Escape('if (-not $same) { Close-HMHeldShare }'))
+        $script:MainText2 | Should -Match ([regex]::Escape('$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { } })'))
+    }
+    It 'Uebergabedatei: verschluesselt lesbar fuer dieses Konto, wird entfernt' {
+        $c = New-Object System.Management.Automation.PSCredential('PC-TEST\Admin', (New-FwSecure 'geheim-123'))
+        $f = New-HMCredHandoff $c
+        Test-Path -LiteralPath $f | Should -BeTrue
+        (Get-Content -LiteralPath $f -Raw) | Should -Not -Match 'geheim-123'
+        (Import-Clixml -LiteralPath $f).GetNetworkCredential().Password | Should -Be 'geheim-123'
+        Remove-HMCredHandoff
+        Test-Path -LiteralPath $f | Should -BeFalse
+    }
+    It 'Remote-PowerShell liest die Datei, loescht sie und verbindet ohne neue Abfrage' {
+        $t = Get-FwFunction (Get-FwAst 'Functions\Tools-Multi.ps1') 'Start-HMRemoteShell'
+        $i = $t.IndexOf('Import-Clixml'); $r = $t.IndexOf('Remove-Item', $i); $e = $t.IndexOf('Enter-PSSession -ComputerName', $r)
+        ($i -gt 0 -and $r -gt $i -and $e -gt $r) | Should -BeTrue
+        $t | Should -Match ([regex]::Escape('-Credential `$hmc'))
     }
 }
