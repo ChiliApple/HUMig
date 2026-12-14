@@ -38,7 +38,7 @@
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1314 bestanden
+- Tests: 1316 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates

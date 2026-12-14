@@ -1788,7 +1788,8 @@ $ui.cmbUser.Add_KeyUp({ Update-SidLabel })
 
 # Verbinden. -FromField: mit dem PC im Feld Computer (Verbinden, Enter, Lokal, Geraete-Dialog).
 # Ohne Schalter: das bisherige Ziel neu laden (nach dem Restore, nach Profil-Werkzeugen, beim Start) - die Auswahl bleibt.
-function Connect-Target([switch]$FromField) {
+# -NoMemory: Neuverbinden nach der Abfrage der Anmeldedaten - die Benutzerliste ist dann leer, der gemerkte Benutzer bleibt
+function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     # Ergebnis des gerade beendeten Vorgangs (nur waehrend dessen OnFinished gesetzt) beim Verbinden vorn behalten
     $script:ConnectKeepStatus = $script:JobEndStatus
     $script:ConnectSeq++
@@ -1814,7 +1815,7 @@ function Connect-Target([switch]$FromField) {
     if ($FromField -and $script:HMCredAsk) { $script:HMCredAsk.Remove("$comp".ToUpper()) }
     # HUMig laedt von sich aus neu (nach Restore, Profil-Werkzeugen, beim Start): wirksamen Benutzer vorher merken.
     # Verbinden aus dem Feld (Enter, Verbinden, Lokal) merkt nichts - dort gilt, was zuletzt gestartet wurde.
-    if (-not $FromField) { Save-HMUserMemory }
+    if (-not $FromField -and -not $NoMemory) { Save-HMUserMemory }
     $same = [bool]($old -and (Test-HMSameComputer $comp "$($old.Computer)"))
     $seq = $script:ConnectSeq
     $script:Target = @{ Computer = $comp; Connected = $false; Connecting = $true; Seq = $seq }
@@ -1833,6 +1834,9 @@ function Connect-Target([switch]$FromField) {
         $dn = Get-HMNameError $comp
         if ($dn) { $out.Error = $dn; return [pscustomobject]$out }
         try { $out.Profiles = @(Get-HMUserProfiles -Computer $comp -Credential $cred) } catch { $out.Error = $_.Exception.Message }
+        # Profile nicht lesbar: keine weiteren Anmeldeversuche (WinRM, C$) mit denselben Daten - bei einem falschen Kennwort
+        # zaehlte sonst jeder Versuch als Fehlanmeldung (Kontosperre bei Domaenenkonten)
+        if ($out.Error -and -not @($out.Profiles).Count) { return [pscustomobject]$out }
         try {
             $sb = { [bool](@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count) -or [bool](@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes | Where-Object { $_ -in 8, 9, 10, 14, 30, 31, 32 }).Count) }
             if (Test-HMIsLocal $comp) { $out.Laptop = & $sb }
@@ -1861,7 +1865,7 @@ function Connect-Target([switch]$FromField) {
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
                     $script:RemoteCred = $c
-                    Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target
+                    Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target -NoMemory
                 }
             }
             return

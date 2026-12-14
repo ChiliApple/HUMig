@@ -327,6 +327,16 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
         $script:MainText | Should -Match 'if \(\$c -and \(Test-HMConnectCurrent \$st\.Seq \$script:ConnectSeq\) -and -not \(Test-HMBackupRestoreRunning\)\)'
         $script:MainText | Should -Match 'Save-HMCredUser \$comp'
     }
+    It 'Neuverbinden nach der Abfrage ueberschreibt den gemerkten Benutzer nicht' {
+        $script:MainText | Should -Match "verbinde neu \.\.\.`" 'Info'; Connect-Target -NoMemory"
+        $script:MainText | Should -Match 'if \(-not \$FromField -and -not \$NoMemory\) \{ Save-HMUserMemory \}'
+    }
+    It 'nach gescheitertem Profil-Laden keine weiteren Anmeldeversuche (WinRM, C$)' {
+        $a = $script:MainText.IndexOf('try { $out.Profiles = @(Get-HMUserProfiles')
+        $e = $script:MainText.IndexOf('if ($out.Error -and -not @($out.Profiles).Count) { return [pscustomobject]$out }', $a)
+        $w = $script:MainText.IndexOf('Test-HMAdminShare $comp $cred', $a)
+        ($e -gt $a -and $w -gt $e) | Should -BeTrue
+    }
     It 'Verbinden fragt nach dem Fehler, zaehlt mit, verbindet neu und setzt den Zaehler bei Erfolg zurueck' {
         $a = $script:MainText.IndexOf('if (Test-HMAskCredential $comp "$($r.Error)")')
         $a | Should -BeGreaterThan 0
