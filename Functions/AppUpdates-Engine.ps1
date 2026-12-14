@@ -234,6 +234,20 @@ function Find-HMAuExclusion($Item, $Exclusions) {
     }
     return $null
 }
+# Hinweis, wenn ein Programm fuer alle Benutzer (Eintrag in der Programmliste, ScopeKnown) im Benutzerkonto gescheitert ist: als SYSTEM
+# hat winget es nicht der Paket-ID zugeordnet (0x8A150014, z.B. GIMP 2 -> 3), im Benutzerkonto brauchte der Installer dann meist
+# Adminrechte (am PC niemand, der die Abfrage bestaetigt). Der Versuch im Benutzerkonto bleibt (auf anderen PCs gelingt er so).
+# Rueckgabe: Text zum Anhaengen oder ''
+function Get-HMAuAdminHint([string]$Status, $Result, $Item) {
+    if ($Status -ne 'Error' -or -not $Result -or -not $Item) { return '' }
+    # nur, wenn der Installer selbst einen Fehler meldet (nicht Download, Quelle, kein Update ...), ohne "andere Installation laeuft"
+    # (1618) und "andere Version installiert" (1638)
+    if ("$($Result.Status)" -ne 'InstallError') { return '' }
+    $ic = 0; try { $ic = [int64]$Result.InstallerErrorCode } catch { }
+    if ($ic -in @(1618, 1638)) { return '' }
+    if ("$($Item.Scope)" -eq 'User' -or -not [bool]$Item.ScopeKnown) { return '' }
+    return ' - das Programm ist fuer alle Benutzer installiert; im Benutzerkonto brauchte der Installer vermutlich Adminrechte: am PC die Abfrage bestaetigen oder als Administrator aktualisieren'
+}
 # Ergebnis von Update-WinGetPackage lesbar machen
 function Format-HMAuResult([string]$Status, $InstallerCode, $ExtendedCode, [bool]$Reboot) {
     $t = switch ($Status) {
@@ -993,7 +1007,7 @@ function Start-HMAppUpdate([hashtable]$Ctx, $Job) {
         }
         if ($todo.Count) {
             # Name + Ausnahmen: am Ziel-PC werden die Ausnahmen vor dem Update noch einmal geprueft
-            $byPc[$k] = @{ UserSid = "$($Ctx.ByPc[$k].UserSid)"; Items = @($todo | ForEach-Object { @{ Id = "$($_.Id)"; Name = "$($_.Name)"; Source = "$($_.Source)"; Unknown = [bool]$_.Unknown; Scope = "$($_.Scope)"; Proc = "$($procMap["$k|$($_.Id)"])" } })
+            $byPc[$k] = @{ UserSid = "$($Ctx.ByPc[$k].UserSid)"; Items = @($todo | ForEach-Object { @{ Id = "$($_.Id)"; Name = "$($_.Name)"; Source = "$($_.Source)"; Unknown = [bool]$_.Unknown; Scope = "$($_.Scope)"; ScopeKnown = [bool]$_.ScopeKnown; Proc = "$($procMap["$k|$($_.Id)"])" } })
                 Exclude = @(@($Ctx.ByPc[$k].Exclude) | Where-Object { $_ } | ForEach-Object { @{ Pattern = "$($_.Pattern)"; Reason = "$($_.Reason)" } }) }
         }
     }
@@ -1067,9 +1081,13 @@ function Start-HMAppUpdate([hashtable]$Ctx, $Job) {
                 $c = Convert-HMAuInstallResult @{ Ok = ($e.Status -eq 'OK'); Reboot = $e.Reboot; Text = $e.Text } ($op -eq 'Install')
                 if ($c.Ok -and $e.Status -ne 'OK') { $e.Status = 'OK'; $e.Text = $c.Text }
             }
+            # Programm mit Eintrag fuer alle Benutzer, das als SYSTEM nicht gefunden wurde und im Benutzerkonto gescheitert ist
+            # (Ergebnis kommt von Update-WinGetPackage, nicht von winget.exe als SYSTEM): dort fehlten vermutlich Adminrechte
+            $amHint = [bool](Get-HMAuAdminHint $e.Status $x $it)
+            if ($amHint) { $e.Text += (Get-HMAuAdminHint $e.Status $x $it) }
             # noch nicht gemeldet - oder der Ziel-PC hat den Grund nachtraeglich praezisiert (z. B. Store-App statt "nicht gefunden")
             $lk2 = "$k|$($it.Id)"
-            $refined = ($x -and "$($x.Status)" -eq 'Exception' -and $st.Live.ContainsKey($lk2) -and "$($st.Live[$lk2].Text)" -ne "$($e.Text)")
+            $refined = $amHint -or ($x -and "$($x.Status)" -eq 'Exception' -and $st.Live.ContainsKey($lk2) -and "$($st.Live[$lk2].Text)" -ne "$($e.Text)")
             if (-not $st.Logged.ContainsKey($lk2) -or $refined) {
                 Write-HMLog $Job "  $(if ($st.Multi) { "[$k] " })$($it.Name): $($e.Text)" $(if ($e.Status -eq 'OK') { 'Success' } elseif ($e.Status -eq 'Skipped') { 'Warning' } else { 'Error' })
             }

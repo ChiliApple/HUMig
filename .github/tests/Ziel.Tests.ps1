@@ -195,6 +195,11 @@ Describe 'Ziel: Verbinden verwirft veraltete Antworten und behaelt die Auswahl' 
         function Add-ComputerHistory { }
         function Format-ProfileEntry($p) { "$($p.Account)" }
         function Test-HMIsLocal($c) { $false }
+        # neu in 2.1.39 (gehaltene Verbindung, Profil der eigenen Verbindung, gemerkter Benutzer): hier ohne Wirkung
+        function Close-HMHeldShare { }
+        function Open-HMHeldShare { '' }
+        function Set-HMConnectionProfile { }
+        function Save-HMCredUser { }
         function Get-SelectedProfile { $i = $ui.cmbUser.SelectedIndex; if ($i -ge 0 -and $i -lt @($script:Profiles).Count) { return $script:Profiles[$i] }; if ("$($ui.cmbUser.Text)".Trim()) { return [pscustomobject]@{ SID = $null; Account = "$($ui.cmbUser.Text)".Trim(); Folder = ''; LocalPath = $null; NoProfile = $true } }; return $null }
         function Invoke-AsyncCommand { param($ScriptBlock, $ArgumentList, $TimeoutSec, $State, $OnComplete) $script:Calls.Add(@{ State = $State; OnComplete = $OnComplete }) }
     }

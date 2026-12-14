@@ -1,5 +1,60 @@
 ﻿# Changelog
 
+## v2.1.39 - 2026-12-14
+### 💾 Backup und Restore
+- **Knopf "Abmelden" neben der Benutzerauswahl:** Ist der gewählte Benutzer am PC angemeldet, erscheint oben neben "Benutzer" der Knopf "Abmelden". Er meldet nach einer Rückfrage genau diesen Benutzer ab, damit offene Dateien beim Backup mitgesichert werden.
+  - Danach lädt HUMig die Benutzerliste neu, oben steht dann nicht mehr "[angemeldet]". Das gilt auch für Werkzeuge > Angemeldete Benutzer.
+  - Läuft gerade ein Backup oder Restore, fragt HUMig vorher nach. Die eigene Sitzung von HUMig wird nie abgemeldet.
+  - Im Benutzer-Modus ist der Knopf ausgeblendet.
+- **Spiele und Apps aus dem Microsoft Store werden ausgelassen:** Die Ordner `XboxGames` und `WpSystem` kommen bei "Daten auf Systemlaufwerk" nicht mehr ins Backup, auch mit eigenen Ausnahmen.
+  - Diese Ordner sind für normale Konten gesperrt, das Backup endete deshalb mit Fehler. Zurückspielen lässt sich ihr Inhalt ohnehin nicht, die Spiele werden über die Xbox-App neu installiert.
+
+### 🛠️ Werkzeuge
+- **Fernwartung für PCs ohne AD-Domäne:** "Fernwartung aktivieren" fragt am PC selbst ("Lokal") zusätzlich, ob lokale Admin-Konten für den Fernzugriff freigegeben werden sollen.
+  - Ohne diese Freigabe sperrt Windows lokale Admin-Konten (zum Beispiel PC\Admin) für den Zugriff von einem anderen PC, HUMig meldete dann "Zugriff verweigert".
+  - Die Frage kommt nur, wenn HUMig am PC selbst läuft und der PC in keiner AD-Domäne ist. Bei Nein läuft alles wie bisher.
+  - Der vorherige Wert steht im Protokoll am PC. Zurücknehmen ist in HUMig nicht vorgesehen.
+
+### 🔌 Verbinden
+- **Verständliche Hinweise, wenn ein PC nicht erreichbar ist:** HUMig sagt jetzt, was zu tun ist.
+  - "RPC-Server nicht verfügbar": Der PC ist aus bzw. nicht im Netz, oder die Firewall am PC lässt WMI nicht durch. HUMig nennt den Weg über "Lokal" und "Fernwartung aktivieren".
+  - "Zugriff verweigert": nennt auch den Fall eines lokalen Kontos an einem PC ohne Domäne.
+  - Ist der Name des PCs nicht auflösbar, meldet HUMig das als DNS-Problem. Bisher kam dafür ebenfalls "RPC-Server nicht verfügbar".
+- **Bei "Zugriff verweigert" fragt HUMig nach Anmeldedaten:** Wie der Explorer bei C$ öffnet HUMig ein Fenster für Benutzer und Kennwort und verbindet danach gleich neu. Die Anmeldedaten gelten nur, bis HUMig beendet wird.
+  - Das Fenster kommt auch bei falschem Benutzer oder Kennwort wieder. Ohne Kontonamen (nur "PC\") lässt es "Verbinden" nicht zu und zeigt einen Hinweis.
+  - Vorgeschlagen wird der Benutzer, der zuletzt an diesem PC verwendet wurde (nur der Name, nie das Kennwort), sonst der Name des PCs.
+  - Höchstens drei automatische Abfragen hintereinander für denselben PC, ein eigener Klick auf "Verbinden" setzt das zurück. "Abbrechen" beendet die Abfrage.
+  - Rechtsklick auf "Verbinden" verwendet dasselbe Fenster. Bisher kam dort unter PowerShell 7 keine Abfrage.
+- **Ordner, Prüfungen und Remote-PowerShell nutzen die eingegebenen Anmeldedaten:** Solange HUMig mit einem PC verbunden ist, hält es mit deinen Anmeldedaten eine Verbindung zu ihm offen. Ordnerauswahl und Prüfungen über `\\PC\C$` gehen damit ohne eigene Anmeldung.
+  - Getrennt wird beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal", nach gescheitertem Verbinden und beim Beenden.
+  - "Remote-PowerShell" fragt nicht mehr nach dem Kennwort. HUMig übergibt die Anmeldedaten verschlüsselt (nur für dein Windows-Konto lesbar), das neue Fenster löscht die Datei sofort.
+- **Explorer für einen anderen PC ohne Kennwortabfrage von Windows:** Der Explorer läuft immer unter dem Windows-Konto, das am Bildschirm angemeldet ist, und kennt die Anmeldedaten von HUMig nicht. Läuft HUMig mit Administratorrechten und mit eigenen Anmeldedaten, fragt es beim ersten Öffnen ("Laufwerke (C$)", Laufwerksmenü, Profilordner) einmal je PC, ob gespeichert werden soll. Der Dialog nennt das Windows-Konto, um das es geht.
+  - Danach öffnet sich ein Konsolenfenster unter diesem Konto. Der Benutzer ist schon eingetragen, du gibst nur das Kennwort ein. Danach geht der Explorer auf.
+  - "Speichern" legt die Anmeldedaten in der Windows-Anmeldeinformationsverwaltung dieses Kontos ab und prüft sie gleich mit einem Zugriff auf C$. Stimmt das Kennwort nicht, wird nichts gespeichert. Für einen gespeicherten PC fragt HUMig danach nicht mehr, auch nach einem Neustart.
+  - "Nur bis Abmeldung" speichert nichts. Schlägt die Anmeldung fehl, öffnet sich der Explorer trotzdem und fragt selbst.
+  - Das Kennwort geht dabei nie durch HUMig. Ohne Administratorrechte oder ohne eigene Anmeldedaten (zum Beispiel mit einem Domänen-Admin-Konto) öffnet sich der Explorer direkt wie bisher.
+- **Das eigene Verbindungskonto gilt nicht als angemeldet:** Das Profil des Kontos, mit dem HUMig verbunden ist, wird nicht mehr vorgewählt und nicht als "[aktiv]" mit Knopf "Abmelden" gezeigt. Seine Registry hat nur die Verbindung von HUMig geladen. Erkannt wird es über die SID, auch bei IP-Adresse, UPN oder Microsoft-Konto.
+- **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
+  - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
+
+### 🔄 App-Updates
+- **Hinweis, wenn ein Programm für alle Benutzer im Benutzerkonto scheitert:** Findet winget ein Programm, das für alle Benutzer installiert ist, als SYSTEM nicht (0x8A150014), versucht HUMig es wie bisher im Benutzerkonto. Scheitert es dort, sagt die Meldung jetzt, woran es meist liegt.
+  - Beispiel: GIMP 2 auf GIMP 3, im Benutzerkonto "Installer meldet Fehler (Code 1)".
+  - Neu dazu: Der Installer brauchte im Benutzerkonto vermutlich Adminrechte. Abhilfe: am PC die Abfrage bestätigen oder als Administrator aktualisieren.
+  - Gilt nach dem nächsten "Updates suchen".
+
+### 📱 Fernbedienung
+- **Ziel des Vorgangs am Handy:** Unter dem Titel des laufenden Vorgangs steht jetzt, um welchen PC und Benutzer es geht, zum Beispiel "PC \ Benutzer". Bei App-Updates stehen die PCs.
+- **Push-Meldungen nachvollziehbar:** Die Konsole zeigt jetzt auch, wenn eine Meldung beim Push-Dienst abgegeben wurde, oder dass kein Handy Benachrichtigungen eingeschaltet hat. Bisher standen dort nur Fehler.
+
+### 🚧 Grenzen
+- Aus der Ferne lässt sich die Freigabe lokaler Admin-Konten nicht setzen, weil HUMig ohne sie gar nicht auf den PC kommt. Dafür HUMig am PC selbst starten.
+- Bei "Fernwartung aktivieren" für mehrere PCs wird die Freigabe nie gesetzt.
+- Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
+
+### ✅ Qualität
+- Tests: 1355 bestanden
+
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates
 - **Programme, die nur für einen Benutzer registriert sind, werden in seinem Konto aktualisiert:** Manche MSI-Programme stehen in der Liste "für alle Benutzer", sind bei Windows aber nur für den Benutzer registriert, der sie installiert hat (zum Beispiel Blender, von einem Benutzer ohne Adminrechte installiert). HUMig erkennt das jetzt und zeigt in der Spalte "Bereich" den Benutzer statt "alle Benutzer".

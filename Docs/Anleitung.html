@@ -125,7 +125,7 @@ footer{color:var(--sub);font-size:12px;text-align:center;padding:10px}
     <li><b>Neuer PC:</b> Computer + Benutzer wählen, Reiter <b>Restore</b>, Backup markieren, optional <span class="ui">Vorschau: was wird ueberschrieben?</span></li>
     <li><span class="ui g">Restore starten</span> – fehlen am neuen PC Programme aus dem Backup, bietet HUMig an, sie <b>zuerst</b> zu installieren; danach läuft der Restore automatisch. Am Ende <span class="ui">Checkliste</span>.</li>
   </ol>
-  <div class="note warn"><b class="h">Benutzer abmelden</b>Am besten ist der Benutzer beim Backup <b>nicht angemeldet</b> – dann lädt HUMig seine Registry direkt und keine Datei ist gesperrt. Werkzeug <span class="ui t">Angemeldete Benutzer</span> meldet Sitzungen ab.</div>
+  <div class="note warn"><b class="h">Benutzer abmelden</b>Am besten ist der Benutzer beim Backup <b>nicht angemeldet</b> – dann lädt HUMig seine Registry direkt und keine Datei ist gesperrt. Der Knopf <span class="ui">Abmelden</span> neben der Benutzerauswahl (erscheint, wenn der Benutzer angemeldet ist) oder das Werkzeug <span class="ui t">Angemeldete Benutzer</span> meldet Sitzungen ab.</div>
 </section>
 
 <section id="oberflaeche">
@@ -1056,6 +1056,7 @@ footer{color:var(--sub);font-size:12px;text-align:center;padding:10px}
   <p>Ist der <b>Prüfsummen-Katalog</b> eingeschaltet, wird jede Datei gelesen – beim ersten Mal dauert das. Das Backup selbst ist dann schon fertig. Threads erhöhen (NVMe: 64–128).</p>
   <h3>Remote-PC nicht erreichbar</h3>
   <p><span class="ui">Netzwerktest</span> ausführen, dann <span class="ui g">Fernwartung aktivieren</span>. Über VPN funktioniert Wake-on-LAN meist nur über einen PC im Zielnetz.</p>
+  <p><b>PC ohne AD-Domäne</b> (zu Hause, Arbeitsgruppe) mit einem lokalen Admin-Konto: Meldet HUMig "RPC-Server nicht verfügbar" oder "Zugriff verweigert", HUMig am PC selbst starten, <span class="ui">Lokal</span> wählen und <span class="ui g">Fernwartung aktivieren</span>. Die Zusatzfrage "lokale Admin-Konten für den Fernzugriff freigeben" mit Ja beantworten. Danach am anderen PC verbinden: Bei "Zugriff verweigert" fragt HUMig nach Benutzer (<code>PC\Konto</code>) und Kennwort. Meldet HUMig "Name nicht auflösbar (DNS)", die IP-Adresse verwenden oder den Namen im Router eintragen.</p>
   <h3>Desktop-Symbole landen nicht an ihrem Platz</h3>
   <p>Die Positionen werden beim Backup direkt vom laufenden Desktop gelesen – dafür muss der Benutzer <b>angemeldet</b> sein. Rechtsklick auf den Desktop › <i>Ansicht</i> › <b>Symbole automatisch anordnen</b> muss aus sein. Beim Restore startet der Explorer kurz neu, danach werden die Symbole gesetzt (auch bei der ersten Anmeldung am neuen PC). Sind noch nicht alle Symbole am Desktop (z.&nbsp;B. weil der Desktop in OneDrive liegt und noch synchronisiert), versucht HUMig es jede Minute neu, bis zu 30 Minuten lang, im Hintergrund. Das Ergebnis steht im Erstanmelde-Protokoll <code>HUMig_FirstLogon.log</code> im Temp-Ordner des Benutzers. Andere Bildschirmauflösung, Bildschirmzahl oder Skalierung: Symbole können verschoben wirken, HUMig vermerkt das im Protokoll und rechnet nichts um.</p>
   <h3>Grenzen</h3>

@@ -778,7 +778,7 @@ $ui = @{}
 foreach ($n in @('btnWizard', 'btnRemote', 'brdMonBackup', 'brdMonRestore', 'brdMonServer', 'tabStatus', 'pnlStatus', 'btnStatusRefresh', 'lblStatusTime', 'imgLogo', 'lblTitle', 'lblSubTitle', 'btnUpdate', 'btnSettings', 'btnHelp', 'btnAbout', 'cmbComputer', 'lblConnected', 'btnConnect', 'btnLocal', 'cmbUser', 'lblSid',
     'txtBackupRoot', 'btnBrowseRoot', 'btnOpenRoot', 'lblFree', 'tabMain', 'cmbPreset', 'btnAllOn', 'btnAllOff', 'btnPresetSave', 'pnlBackupModules', 'lstExtra', 'btnExtraAdd',
     'btnExtraDel', 'chkMinProfileExc', 'chkNoProfileFileExc', 'chkMinSystemExc', 'chkNoSystemFileExc', 'btnEditExceptions', 'cmbThreads', 'btnPrecheck',
-    'btnProfileSize', 'btnBackup', 'btnCancel', 'btnRefreshBackups', 'btnOpenBackup', 'btnDeleteBackup', 'btnCleanupBackups', 'btnEmptyDeleted', 'btnArchiveBackup', 'dgBackups', 'lblRestoreInfo',
+    'btnProfileSize', 'btnBackup', 'btnUserLogoff', 'btnCancel', 'btnRefreshBackups', 'btnOpenBackup', 'btnDeleteBackup', 'btnCleanupBackups', 'btnEmptyDeleted', 'btnArchiveBackup', 'dgBackups', 'lblRestoreInfo',
     'pnlRestoreModules', 'lblRestoreTarget', 'chkGpUpdate', 'chkWUDrivers', 'chkNumLock', 'chkFavorites', 'chkFastBoot', 'txtPostScript', 'btnPostScript',
     'btnRestore', 'btnCancelRestore', 'btnExtraTargets', 'lblExtraTargets', 'btnToolCredWiz', 'btnToolCredList', 'btnToolUserAppData', 'btnToolUserStartup', 'btnToolProfileFolder', 'pnlSysTools',
     'pnlLinks', 'rtbConsole', 'pbMain', 'lblStatus', 'lblElapsed', 'rowConsole', 'btnToolSoftDeploy', 'btnToolDrvDeploy', 'btnToolSoftList', 'lblSizeTotal', 'lstExclude',
@@ -1570,6 +1570,23 @@ function Test-HMConnectCurrent([int]$Seq, [int]$Current) { return ($Seq -eq $Cur
 # Gleicher PC wie vorher (z.B. nach dem Restore oder einem Profil-Werkzeug): bisherige Auswahl behalten - zuerst ueber die SID,
 # sonst ueber das Konto (ein Konto ohne Profil hat nach dem Restore mit USMT eine SID). Sonst: lokal der eigene angemeldete
 # Benutzer, dann ein angemeldeter, dann einer mit geladener Registry, dann der zuletzt verwendete.
+# Kennzeichnet am anderen PC das Profil des Kontos, mit dem HUMig verbunden ist (Remote-Anmeldedaten bzw. eigenes Konto), wenn es
+# dort nicht angemeldet ist: seine Registry hat nur die Verbindung von HUMig geladen (WinRM). ByConnection = $true heisst: nicht
+# vorwaehlen, nicht "[aktiv]" anzeigen, kein Abmelden. Loaded bleibt fuer Backup und Restore unveraendert.
+function Set-HMConnectionProfile($Profiles, [string]$Computer, $Credential, [string]$Sid = '') {
+    if (Test-HMIsLocal $Computer) { return }
+    $u = $(if ($Credential) { "$($Credential.UserName)" } else { "$env:USERDOMAIN\$env:USERNAME" })
+    $short = "$Computer".Trim().Split('.')[0]
+    $names = @("$u")
+    if ($u -notmatch '\\' -and $u -notmatch '@') { $names += "$short\$u" }   # nur "Konto" = lokales Konto des Ziel-PCs
+    if ($u -match '^\.\\(.+)$') { $names += "$short\$($Matches[1])" }      # ".\Konto"
+    foreach ($p in @($Profiles | Where-Object { $_ })) {
+        # zuerst ueber die SID (vom Ziel-PC gemeldet, wirkt auch bei IP, UPN und Microsoft-Konto), sonst ueber den Namen
+        $hit = $(if ($Sid) { "$($p.SID)" -eq $Sid } else { $names -icontains "$($p.Account)" })
+        $by = (-not $p.Interactive -and $p.Loaded -and $hit)
+        $p | Add-Member -NotePropertyName ByConnection -NotePropertyValue ([bool]$by) -Force
+    }
+}
 function Select-HMProfileIndex($Profiles, $Previous, [bool]$SamePc, [bool]$IsLocal, [string]$MySid) {
     $list = @($Profiles | Where-Object { $_ })
     if (-not $list.Count) { return -1 }
@@ -1584,7 +1601,8 @@ function Select-HMProfileIndex($Profiles, $Previous, [bool]$SamePc, [bool]$IsLoc
     $sel = $null
     if ($IsLocal -and $MySid) { $sel = @($list | Where-Object { "$($_.SID)" -eq $MySid -and $_.Interactive })[0] }
     if (-not $sel) { $sel = @($list | Where-Object { $_.Interactive })[0] }
-    if (-not $sel) { $sel = @($list | Where-Object { $_.Loaded })[0] }
+    if (-not $sel) { $sel = @($list | Where-Object { $_.Loaded -and -not $_.ByConnection })[0] }
+    if (-not $sel) { $sel = @($list | Where-Object { -not $_.ByConnection } | Sort-Object { "$($_.LastUse)" } -Descending)[0] }
     if (-not $sel) { $sel = @($list | Sort-Object { "$($_.LastUse)" } -Descending)[0] }
     if (-not $sel) { return -1 }
     return [array]::IndexOf($list, $sel)
@@ -1729,7 +1747,7 @@ function Remove-HMDeleting([string[]]$Paths) { foreach ($p in @($Paths)) { if ("
 function Format-ProfileEntry($p, [switch]$NoSize) {
     $s = $p.Folder
     if ($p.Account -and ($p.Account.Split('\')[-1] -ne $p.Folder)) { $s += "  ($($p.Account))" } elseif ($p.Account) { $s += "  ($($p.Account.Split('\')[0]))" }
-    if ($p.Interactive) { $s += '  [angemeldet]' } elseif ($p.Loaded) { $s += '  [aktiv]' }
+    if ($p.Interactive) { $s += '  [angemeldet]' } elseif ($p.Loaded -and -not $p.ByConnection) { $s += '  [aktiv]' }
     if (-not $NoSize) { $h = Get-HMProfileSizeHint $p; if ($h) { $s += "  $([char]0x00B7) ~$(Format-HMSize $h.Bytes)" } }
     return $s
 }
@@ -1768,11 +1786,13 @@ function Get-SelectedProfile {
 }
 function Update-SidLabel {
     $p = Get-SelectedProfile
+    # Abmelden nur, wenn der gewaehlte Benutzer angemeldet ist (Desktop-Sitzung oder Registry geladen, z.B. getrennte Sitzung)
+    if ($ui.btnUserLogoff) { $ui.btnUserLogoff.Visibility = $(if (-not $script:UserMode -and $p -and -not $p.NoProfile -and ($p.Interactive -or ($p.Loaded -and -not $p.ByConnection))) { 'Visible' } else { 'Collapsed' }) }
     if (Get-Command Update-HMToolHeads -ErrorAction SilentlyContinue) { Update-HMToolHeads }   # Ueberschriften im Reiter Werkzeuge
     if (-not $p) { $ui.lblSid.Text = ''; return }
     if ($p.NoProfile) { $ui.lblSid.Text = 'kein Profil an diesem PC (nur Restore mit USMT)'; $ui.lblSid.Foreground = Get-ConsoleBrush '#FFF9E2AF' }
     else {
-        $ui.lblSid.Text = "$($p.LocalPath)$(if ($p.LastUse) { "   zuletzt $($p.LastUse)" })$(if ($p.Interactive) { '   (angemeldet)' } elseif ($p.Loaded) { '   (aktiv - Registry geladen, z.B. getrennte Sitzung)' })"
+        $ui.lblSid.Text = "$($p.LocalPath)$(if ($p.LastUse) { "   zuletzt $($p.LastUse)" })$(if ($p.Interactive) { '   (angemeldet)' } elseif ($p.Loaded -and $p.ByConnection) { '   (Registry geladen durch die Verbindung von HUMig)' } elseif ($p.Loaded) { '   (aktiv - Registry geladen, z.B. getrennte Sitzung)' })"
         $ui.lblSid.Foreground = Get-ConsoleBrush $(if ($p.Loaded) { '#FFF9E2AF' } else { '#FFA6ADC8' })
         $amp = $null; try { $amp = Get-HMProfileSizeAmpel $p } catch { }
         if ($amp) { $ui.lblSid.Text += "   |   $($amp.Text)"; if ($amp.Color) { $ui.lblSid.Foreground = Get-ConsoleBrush $amp.Color } }
@@ -1788,7 +1808,8 @@ $ui.cmbUser.Add_KeyUp({ Update-SidLabel })
 
 # Verbinden. -FromField: mit dem PC im Feld Computer (Verbinden, Enter, Lokal, Geraete-Dialog).
 # Ohne Schalter: das bisherige Ziel neu laden (nach dem Restore, nach Profil-Werkzeugen, beim Start) - die Auswahl bleibt.
-function Connect-Target([switch]$FromField) {
+# -NoMemory: Neuverbinden nach der Abfrage der Anmeldedaten - die Benutzerliste ist dann leer, der gemerkte Benutzer bleibt
+function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     # Ergebnis des gerade beendeten Vorgangs (nur waehrend dessen OnFinished gesetzt) beim Verbinden vorn behalten
     $script:ConnectKeepStatus = $script:JobEndStatus
     $script:ConnectSeq++
@@ -1810,10 +1831,14 @@ function Connect-Target([switch]$FromField) {
     }
     $old = $script:Target
     $comp = $(if ($FromField -or -not $old -or -not "$($old.Computer)") { Get-HMFieldComputer } else { "$($old.Computer)" })
+    # eigener Klick auf Verbinden (Feld, Enter, Lokal): die automatische Abfrage der Anmeldedaten darf wieder kommen
+    if ($FromField -and $script:HMCredAsk) { $script:HMCredAsk.Remove("$comp".ToUpper()) }
     # HUMig laedt von sich aus neu (nach Restore, Profil-Werkzeugen, beim Start): wirksamen Benutzer vorher merken.
     # Verbinden aus dem Feld (Enter, Verbinden, Lokal) merkt nichts - dort gilt, was zuletzt gestartet wurde.
-    if (-not $FromField) { Save-HMUserMemory }
+    if (-not $FromField -and -not $NoMemory) { Save-HMUserMemory }
     $same = [bool]($old -and (Test-HMSameComputer $comp "$($old.Computer)"))
+    # anderer PC: gehaltene Verbindung zum bisherigen trennen
+    if (-not $same) { Close-HMHeldShare }
     $seq = $script:ConnectSeq
     $script:Target = @{ Computer = $comp; Connected = $false; Connecting = $true; Seq = $seq }
     Set-ConnectStatus "Verbinde mit $comp ..." '#FFF9E2AF'
@@ -1826,15 +1851,23 @@ function Connect-Target([switch]$FromField) {
     Invoke-AsyncCommand -ScriptBlock {
         param($eng, $comp, $cred)
         . $eng
-        $out = [ordered]@{ Profiles = @(); Laptop = $false; Error = $null; Smb = $null; WinRM = $null }
+        $out = [ordered]@{ Profiles = @(); Laptop = $false; Error = $null; Smb = $null; WinRM = $null; ConnSid = '' }
+        # unbekannter Name: DCOM meldete sonst "RPC-Server nicht verfuegbar" (fuehrte auf die Firewall statt auf das DNS)
+        $dn = Get-HMNameError $comp
+        if ($dn) { $out.Error = $dn; return [pscustomobject]$out }
         try { $out.Profiles = @(Get-HMUserProfiles -Computer $comp -Credential $cred) } catch { $out.Error = $_.Exception.Message }
+        # Profile nicht lesbar: keine weiteren Anmeldeversuche (WinRM, C$) mit denselben Daten - bei einem falschen Kennwort
+        # zaehlte sonst jeder Versuch als Fehlanmeldung (Kontosperre bei Domaenenkonten)
+        if ($out.Error -and -not @($out.Profiles).Count) { return [pscustomobject]$out }
         try {
             $sb = { [bool](@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count) -or [bool](@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes | Where-Object { $_ -in 8, 9, 10, 14, 30, 31, 32 }).Count) }
             if (Test-HMIsLocal $comp) { $out.Laptop = & $sb }
             else {
-                $p = @{ ComputerName = $comp; ScriptBlock = $sb; ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }
-                try { $out.Laptop = Invoke-Command @p; $out.WinRM = $true } catch { $out.WinRM = $false }
-                $out.Smb = Test-Path -LiteralPath "\\$comp\C$\Windows"
+                # zugleich die SID des Kontos, mit dem HUMig verbunden ist (Profil der eigenen Verbindung erkennen, Set-HMConnectionProfile)
+                $sbr = [scriptblock]::Create("@{ Laptop = (& { $($sb.ToString()) }); Sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }")
+                $p = @{ ComputerName = $comp; ScriptBlock = $sbr; ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }
+                try { $rr = Invoke-Command @p; $out.Laptop = [bool]$rr.Laptop; $out.ConnSid = "$($rr.Sid)"; $out.WinRM = $true } catch { $out.WinRM = $false }
+                $out.Smb = Test-HMAdminShare $comp $cred
             }
         } catch { }
         [pscustomobject]$out
@@ -1846,8 +1879,33 @@ function Connect-Target([switch]$FromField) {
         if (-not (Test-HMConnectCurrent $st.Seq $script:ConnectSeq)) { Out-Console "Antwort von $comp verworfen - inzwischen ist $(Get-TargetComputer) das Ziel" 'Info'; return }
         $script:Target.Connecting = $false
         if ($r -is [string]) { Out-Console "Verbindung zu ${comp}: $r" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel; return }
-        if ($r.Error -and -not @($r.Profiles).Count) { Out-Console "Profile von $comp nicht lesbar: $($r.Error)" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel; return }
+        if ($r.Error -and -not @($r.Profiles).Count) {
+            Close-HMHeldShare
+            Out-Console "Profile von $comp nicht lesbar: $(Format-RemoteError "$($r.Error)" -Remote:(-not (Test-HMIsLocal $comp)))" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel
+            # Zugriff verweigert an einem anderen PC: wie der Explorer bei C$ nach Anmeldedaten fragen und gleich neu verbinden
+            # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
+            if (Test-HMAskCredential $comp "$($r.Error)") {
+                $script:HMCredAsk[$comp.ToUpper()] = 1 + [int]$script:HMCredAsk[$comp.ToUpper()]
+                $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. HUMig verwendet sie, bis es beendet wird."
+                # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
+                if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
+                    Close-HMHeldShare; $script:HMUserExplorerDone = @{}
+                    $script:RemoteCred = $c
+                    Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target -NoMemory
+                }
+            }
+            return
+        }
+        if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }
+        # Verbindung mit den Anmeldedaten halten, damit auch Explorer und Ordnerdialoge (\\PC\C$) sie nutzen
+        # nur wenn C$ eben erreichbar war (sonst wartete das Fenster auf den Verbindungs-Timeout, z.B. Port 445 gesperrt)
+        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp) -and $r.Smb) { $hs = Open-HMHeldShare $comp $script:RemoteCred; if ($hs) { Out-Console "   $hs" 'Warning' } } else { Close-HMHeldShare }
+        # Benutzername (nie das Kennwort) fuer diesen PC merken, damit die naechste Abfrage ihn vorschlaegt
+        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp)) { Save-HMCredUser $comp "$($script:RemoteCred.UserName)" }
         $script:Profiles = @($r.Profiles)
+        # Profil des Kontos, mit dem HUMig selbst verbunden ist: dessen Registry ist nur durch diese Verbindung geladen
+        Set-HMConnectionProfile $script:Profiles $comp $script:RemoteCred "$($r.ConnSid)"
+        foreach ($cp in @($script:Profiles | Where-Object { $_.ByConnection })) { Out-Console "   Registry von $($cp.Account) ist nur durch die Verbindung von HUMig geladen - gilt nicht als angemeldet" 'Info' }
         $script:Target.Connected = $true
         foreach ($p in $script:Profiles) { [void]$ui.cmbUser.Items.Add((Format-ProfileEntry $p)) }
         # Vorauswahl: fuer diesen PC gemerkter Benutzer (Gedaechtnis PC -> Benutzer); sonst lokal der Benutzer, der das Tool startet
@@ -1882,8 +1940,46 @@ function Connect-Target([switch]$FromField) {
     }
 }
 $ui.btnConnect.Add_Click({ Connect-Target -FromField })
+# Anmeldedaten fuer einen anderen PC abfragen (eigenes Fenster, auch unter PowerShell 7). Vorschlag: bisheriges Konto, sonst "PC\"
+# Vorschlag: zuletzt an diesem PC verwendeter Benutzer (Config\remote_users.json, nur Namen), sonst "PC\", bei einer IP leer
+function Get-HMCredUserHint([string]$Comp) {
+    $k = "$Comp".Trim().ToUpper()
+    if (-not $k) { return '' }
+    $m = Read-HMCredUsers
+    if ($m -and $m.PSObject.Properties[$k] -and "$($m.$k)") { return "$($m.$k)" }
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($k, [ref]$ip)) { return '' }
+    return ("$Comp".Trim().Split('.')[0] + '\')
+}
+function Read-HMCredUsers {
+    $p = Join-Path $script:ConfigDir 'remote_users.json'
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    try { return (Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+function Save-HMCredUser([string]$Comp, [string]$User) {
+    $k = "$Comp".Trim().ToUpper()
+    if (-not $k -or -not "$User".Trim()) { return }
+    $m = [ordered]@{}
+    $old = Read-HMCredUsers
+    if ($old) { foreach ($p in $old.PSObject.Properties) { $m[$p.Name] = "$($p.Value)" } }
+    if ("$($m[$k])" -eq "$User") { return }
+    $m[$k] = "$User"
+    try { Write-JsonFile (Join-Path $script:ConfigDir 'remote_users.json') ([pscustomobject]$m) } catch { }
+}
+function Request-HMRemoteCred([string]$Comp, [string]$Text) {
+    return (Show-HMCredentialBox -Owner $script:Window -Title "Anmeldedaten fuer $Comp" -Text $Text -UserName (Get-HMCredUserHint $Comp))
+}
+# Nach Anmeldedaten fragen? Nur an einem anderen PC, nur bei "Zugriff verweigert", hoechstens 3 Mal hintereinander je PC
+$script:HMCredAsk = @{}
+function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
+    if (-not "$Comp" -or (Test-HMIsLocal $Comp) -or $script:UserMode) { return $false }
+    if ("$ErrorText" -notmatch '(?i)Zugriff verweigert|Access is denied|0x80070005|UserName.*Format|user ?name.*format|Benutzername oder (das )?Kennwort ist falsch|user name or password is incorrect|0x8007052E|0x80070523|Format f.r einen Kontennamen|format for an account name') { return $false }
+    return ([int]$script:HMCredAsk["$Comp".ToUpper()] -lt 3)
+}
 $ui.btnConnect.Add_MouseRightButtonUp({
-    $c = Get-Credential -Message "Anmeldedaten fuer $(Get-HMFieldComputer) (nur fuer diese Sitzung, leer/Abbrechen = eigene Anmeldung)"
+    $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). HUMig verwendet sie, bis es beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
+    # andere Anmeldedaten: die mit den alten gehaltene Verbindung trennen (sonst liefe SMB weiter mit dem alten Konto)
+    Close-HMHeldShare; $script:HMUserExplorerDone = @{}
     $script:RemoteCred = $c
     Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung)" } else { 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet' }) 'Info'
 })
@@ -2100,7 +2196,7 @@ $ui.btnBackup.Add_Click({
     $ctx.BackupPath = [System.IO.Path]::Combine($root, $name)   # reiner Text (Join-Path prueft das Laufwerk und kann bei fehlendem Laufwerk nichts liefern)
     if (-not "$($ctx.BackupPath)".Trim()) { Out-Console 'Backup nicht gestartet: Backup-Ziel ist leer - bitte einen Backup-Ordner waehlen.' 'Error'; return }
     if ($p.Loaded) {
-        if (-not (Confirm-Action "$($p.Folder) ist an $($ctx.Computer) angemeldet.`n`nGeoeffnete Dateien (Outlook-PST, Browser-Profile ...) koennen nicht gesichert werden - bitte Programme schliessen oder Benutzer abmelden.`n`nTrotzdem starten?")) { return }
+        if (-not $p.ByConnection -and -not (Confirm-Action "$($p.Folder) ist an $($ctx.Computer) angemeldet.`n`nGeoeffnete Dateien (Outlook-PST, Browser-Profile ...) koennen nicht gesichert werden - bitte Programme schliessen oder Benutzer abmelden.`n`nTrotzdem starten?")) { return }
     }
     if (@($mods | Where-Object { $_.Id -eq 'Usmt' }).Count -and -not $isAdmin) { Out-Console 'USMT braucht Administratorrechte - Modul wird fehlschlagen.' 'Warning' }
     $ctx.Modules = $mods
@@ -2653,6 +2749,9 @@ $ui.btnApps.Add_Click({ if (Confirm-HMTarget 'Programme erkennen') { Start-HMApp
 $ui.btnFeedback.Add_Click({ Start-HMAppFeedback -Source 'Detected' })
 $ui.btnFeedbackR.Add_Click({ Start-HMAppFeedback -Source 'Backup' })
 $ui.btnBackupSchedule.Add_Click({ if (Confirm-HMTarget 'Zeitplan') { New-HMBackupSchedule } })
+# Knopf "Abmelden" neben der Benutzerauswahl: meldet den gewaehlten Benutzer am verbundenen PC ab (Rueckfrage); laeuft ein
+# Backup oder Restore, fragt HUMig erst nach (Abmelden schliesst die Dateien des Benutzers mitten im Vorgang)
+$ui.btnUserLogoff.Add_Click({ if (Test-HMToolStart @{ Kind = 'User'; Busy = $true; Name = 'Benutzer abmelden' }) { Start-HMUserLogoff (Get-SelectedProfile) } })
 $ui.btnBackupSchedule.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Show-HMBackupSchedules })
 $ui.btnApps.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Show-HMAppCatalog })
 $ui.btnReinstall.Add_Click({ if (Use-HMPcTarget 'Neu installieren') { Start-HMAppReinstall } })
@@ -2668,9 +2767,9 @@ function Get-SelectedProfilePath([string]$Sub) {
     $ctx = @{ Computer = (Get-TargetComputer); IsRemote = -not (Test-HMIsLocal (Get-TargetComputer)) }
     return (Convert-HMPath $ctx $path)
 }
-$ui.btnToolUserAppData.Add_Click({ $x = Get-SelectedProfilePath 'AppData'; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
-$ui.btnToolUserStartup.Add_Click({ $x = Get-SelectedProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
-$ui.btnToolProfileFolder.Add_Click({ $x = Get-SelectedProfilePath ''; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
+$ui.btnToolUserAppData.Add_Click({ $x = Get-SelectedProfilePath 'AppData'; if ($x) { Open-HMDrivePath $x } })
+$ui.btnToolUserStartup.Add_Click({ $x = Get-SelectedProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; if ($x) { Open-HMDrivePath $x } })
+$ui.btnToolProfileFolder.Add_Click({ $x = Get-SelectedProfilePath ''; if ($x) { Open-HMDrivePath $x } })
 $ui.btnToolCredWiz.Add_Click({
     Out-Console 'Assistent fuer Anmeldeinformationen (credwiz) - sichert/stellt die Anmeldedaten des ANGEMELDETEN Windows-Benutzers her. Sicherungsdatei am besten in den Backup-Ordner legen.' 'Info'
     Start-Process credwiz.exe
@@ -2726,7 +2825,7 @@ Add-ToolButton $tc 'Ordnerfreigaben' 'BtnDefault' 'Freigaben mit Freigabe- und N
 Add-ToolButton $tc 'BitLocker-Schluessel' 'BtnDefault' 'Status und Schluesselschutz aller Laufwerke, Wiederherstellungskennwort in AD oder Entra ID sichern' { Show-HMBitLockerKeys }
 Add-ToolButton $tc 'Autopilot-Hash' 'BtnDefault' 'Hardware-Hash fuer Intune/Autopilot als CSV (Backup-Ordner\Autopilot) - ist HUPilot eingetragen, auf Wunsch auch an HUPilot uebergeben' { Start-HMAutopilotHash }
 Add-ToolButton $tc 'Wake-on-LAN' 'BtnDefault' 'PC aufwecken (MAC aus Inventar/Backup) - optional ueber einen PC im Zielnetz senden' { Start-HMWakeOnLan }
-Add-ToolButton $tc 'Laufwerke (C$)' 'BtnDefault' 'Links: Laufwerk C: des gewaehlten PCs im Explorer oeffnen (remote \\PC\C$) | Rechts: Laufwerk oder Freigabe waehlen - auch USB-Sticks am Remote-PC. Der angemeldete Windows-Benutzer braucht Adminrechte am Ziel-PC.' { Open-HMAdminShare } { Show-HMDriveMenu }
+Add-ToolButton $tc 'Laufwerke (C$)' 'BtnDefault' 'Links: Laufwerk C: des gewaehlten PCs im Explorer oeffnen (remote \\PC\C$) | Rechts: Laufwerk oder Freigabe waehlen - auch USB-Sticks am Remote-PC. Der Explorer laeuft unter dem angemeldeten Windows-Benutzer. Hat HUMig eigene Anmeldedaten fuer den PC, fragt es einmal, wie sich der Explorer anmelden soll.' { Open-HMAdminShare } { Show-HMDriveMenu }
 Add-ToolButton $tc 'Profil zurueckholen' 'BtnChange' 'Erneuerte Profile anzeigen und das alte Profil wiederherstellen (Test-Profil wird beiseitegelegt)' { Show-HMProfileRestore } -Busy
 Add-ToolButton $tc 'Aufgaben aus Backup importieren' 'BtnChange' 'Geplante Aufgaben aus dem im Reiter Restore markierten Backup einzeln importieren' { Show-HMTaskImport }
 Add-ToolButton $tc 'Alte Profile loeschen' 'BtnDanger' 'Alle Profile mit letzter Anmeldung anzeigen, markierte sauber loeschen (Ordner + Registry)' { Show-HMOldProfiles } -Busy
@@ -3624,7 +3723,7 @@ function Set-HMUserModeUi {
     $ui.cmbComputer.IsEnabled = $false; $ui.cmbUser.IsEnabled = $false
     # Backup / Restore: Funktionen mit Systemzugriff ausblenden
     foreach ($c in @($ui.btnEditExceptions, $ui.chkMinSystemExc, $ui.chkNoSystemFileExc, $ui.btnCleanupBackups, $ui.btnReinstall,
-                     $ui.chkGpUpdate, $ui.chkWUDrivers, $ui.chkNumLock, $ui.chkFastBoot, $ui.txtPostScript, $ui.btnPostScript)) { & $hide $c }
+                     $ui.chkGpUpdate, $ui.chkWUDrivers, $ui.chkNumLock, $ui.chkFastBoot, $ui.txtPostScript, $ui.btnPostScript, $ui.btnUserLogoff)) { & $hide $c }
     # Werkzeuge: nur Suche und Ordner/Anmeldedaten des eigenen Profils (gleiche Auswahl wie bisher, in welchem Abschnitt sie auch stehen)
     $keep = @('Im Backup suchen', 'Wichtige Dateien suchen', 'Datenbanken suchen')
     $keepUi = @($ui.btnToolCredWiz, $ui.btnToolCredList, $ui.btnToolUserAppData, $ui.btnToolUserStartup, $ui.btnToolProfileFolder)
@@ -3693,6 +3792,14 @@ $script:Window.Add_Loaded({
     # Handy-Fernbedienung: Reste aufraeumen, ggf. automatisch einschalten
     [void]$script:Window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action]{ try { Initialize-HMRemote } catch { Out-Console "Fernbedienung: $($_.Exception.Message)" 'Warning' } })
 })
+# Beim Start: Uebergabedateien eines abgestuerzten Laufs entfernen (aelter als 10 Minuten, eine zweite HUMig-Instanz bleibt unberuehrt)
+try { Get-ChildItem -LiteralPath $env:TEMP -Filter 'HUMig-cred-*.xml' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
+# ... voruebergehende Eintraege fuer den Explorer aus 2.1.39-Teststaenden (Anmeldeinformationsverwaltung von HUMig) und
+# uebrig gebliebene Anmeldekonsolen (enthalten kein Kennwort)
+try { Clear-HMExplorerCredLeftovers } catch { }
+try { Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'HUMig\Start') -Filter 'hm-*.cmd' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
+# Beim Beenden: gehaltene Verbindung trennen, uebergebene Anmeldedaten-Dateien (Remote-PowerShell) entfernen
+$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { }; try { Remove-HMUserExplorerFiles } catch { } })
 $script:Window.Add_Closing({
     param($s, $e)
     if ($script:JobRunning -and "$($script:JobTitle)" -like 'Server-Backup*') {

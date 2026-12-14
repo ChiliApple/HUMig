@@ -707,11 +707,13 @@ function ConvertTo-HMRemoteStatusJson($Data) {
 }
 # Laufender Vorgang als JSON. $Job: New-JobState-Hashtable oder $null; $Last: @{ Title; Result; Time } des letzten Vorgangs
 # $Mon: Live-Anzeige (Durchsatz, CPU, RAM mit Verlauf) aus UI-Monitor.ps1 - bleibt nach dem Ende mit dem Durchschnitt stehen
-function ConvertTo-HMRemoteJobJson($Job, [string]$Title, $Last = $null, [datetime]$Now = (Get-Date), $Mon = $null) {
+# $Target: Ziel des Vorgangs ("PC \ Benutzer" bzw. Liste der PCs), am Handy unter dem Titel
+function ConvertTo-HMRemoteJobJson($Job, [string]$Title, $Last = $null, [datetime]$Now = (Get-Date), $Mon = $null, [string]$Target = '') {
     if ($Job) {
         $el = [int]($Now - $Job.Started).TotalSeconds
         $pr = [Math]::Max(0, [Math]::Min(100, [int]$Job.Progress))
         $o = [ordered]@{ running = $true; title = "$Title"; progress = $pr; status = "$($Job.Status)"; elapsed = $el; cancel = [bool]$Job.Cancel }
+        if ("$Target".Trim()) { $o.target = "$Target".Trim() }
         # Menge (Backup mit Platzpruefung) und geschaetzte Restzeit aus dem bisherigen Tempo
         $tot = [long]$Job.PlanTotal
         if ($tot -gt 0) { $o.bytesTotal = $tot; $o.bytesDone = [Math]::Min($tot, [long]$Job.DoneBytes + [long]$Job.CurBytes) }
@@ -722,6 +724,18 @@ function ConvertTo-HMRemoteJobJson($Job, [string]$Title, $Last = $null, [datetim
     }
     if ($Mon) { $o.mon = $Mon }
     return (ConvertTo-Json -InputObject $o -Depth 4 -Compress)
+}
+# Ziel eines Vorgangs fuer das Handy aus dem Kontext: Backup/Restore "PC \ Benutzer", App-Updates die PCs (hoechstens 5)
+function Get-HMRemoteJobTarget($Ctx) {
+    if (-not $Ctx) { return '' }
+    try {
+        if ("$($Ctx.Computer)") { return ("$($Ctx.Computer)" + $(if ("$($Ctx.UserFolder)") { " \ $($Ctx.UserFolder)" } else { '' })) }
+        if ($Ctx.ByPc -and $Ctx.ByPc.Keys.Count) {
+            $k = @($Ctx.ByPc.Keys | Sort-Object)
+            return (($k | Select-Object -First 5) -join ', ') + $(if ($k.Count -gt 5) { " und $($k.Count - 5) weitere" } else { '' })
+        }
+    } catch { }
+    return ''
 }
 # Konsolenzeile merken (Ringpuffer, Nummer laeuft weiter)
 function Add-HMRemoteLineTo($S, [string]$Msg, [string]$Lvl) {

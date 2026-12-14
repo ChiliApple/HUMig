@@ -834,7 +834,7 @@ $script:RS_ProfileOp = {
 function Start-HMProfileRenew {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst einen Benutzer mit Profil waehlen.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     if (-not (Confirm-Action "Profil von $($p.Account) auf $c ERNEUERN?`n`n  Ordner $($p.LocalPath) wird umbenannt (.alt_Datum),`n  der Profil-Eintrag entfernt (Sicherung als .reg unter ProgramData\HUMig).`n`nBei der naechsten Anmeldung entsteht ein leeres Profil - Daten danach z.B. per Restore zurueckholen.`n`nFortfahren?")) { return }
     Invoke-HMTool -Title "Profil erneuern ($($p.Folder))" -Computer $c -ArgumentList @('Renew', $p.SID, '') -Script $script:RS_ProfileOp -ProtectData -OnResult { param($r) Write-HMToolResult $r; Connect-Target }
@@ -862,7 +862,7 @@ function Show-HMProfileRestore {
 function Start-HMProfileRename {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst einen Benutzer mit Profil waehlen.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     $f = Show-HMFormDialog -Title "Profilordner umbenennen - $c" -OkText 'Umbenennen' -OkColor '#FFFAB387' -Fields @(
         @{ Type = 'Info'; Label = "Aktuell: $($p.LocalPath)"; Color = '#FFCDD6F4' }
@@ -1285,7 +1285,7 @@ $script:RS_ProfileAssign = {
 function Start-HMProfileAssign {
     $p = Get-SelectedProfile
     if (-not $p -or $p.NoProfile -or -not $p.SID) { Out-Console 'Bitte zuerst den Benutzer waehlen, dessen Profil uebernommen werden soll.' 'Warning'; return }
-    if ($p.Loaded) { Out-Console "$($p.Folder) ist angemeldet - erst abmelden." 'Warning'; return }
+    if ($p.Loaded) { Out-Console $(if ($p.ByConnection) { "Registry von $($p.Folder) ist durch die Verbindung von HUMig geladen - mit einem anderen Admin-Konto verbinden" } else { "$($p.Folder) ist angemeldet - erst abmelden." }) 'Warning'; return }
     $c = Get-TargetComputer
     $f = Show-HMFormDialog -Title "Profil einem anderen Konto zuweisen - $c" -OkText 'Zuweisen' -OkColor '#FFFAB387' -Width 600 -Fields @(
         @{ Type = 'Info'; Label = "Profil: $($p.LocalPath)  (bisher: $($p.Account))"; Color = '#FFCDD6F4' }
@@ -1356,8 +1356,52 @@ function Show-HMSessions {
                 if ("$((Show-HMDialogBox -Owner $win -Text ("$(@($rows).Count) Sitzung(en) auf $($ctx.Computer) abmelden?`n`nNicht gespeicherte Daten gehen verloren.") -Title 'Abmelden' -Mode 'YesNo' -Icon 'Warning'))" -ne 'Yes') { return }
                 $ids = @($rows | ForEach-Object { [int]$_.ID })
                 $win.Close()
-                Invoke-HMTool -Title 'Abmelden' -Computer $ctx.Computer -ArgumentList @(, $ids) -Script { param($ids) foreach ($i in $ids) { & logoff.exe $i 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { "OK Sitzung $i abgemeldet" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" } } }
+                # danach die Benutzerliste neu laden, wenn es der verbundene PC ist (sonst bliebe oben "[angemeldet]" stehen)
+                Invoke-HMTool -Title 'Abmelden' -Computer $ctx.Computer -ArgumentList @(, $ids) -Script { param($ids) foreach ($i in $ids) { & logoff.exe $i 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { "OK Sitzung $i abgemeldet" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" } } } -OnResult {
+                    param($r, $comp)
+                    Write-HMToolResult $r
+                    if (@(@($r) | Where-Object { "$_" -match '^OK ' }).Count -and (Test-HMSameComputer $comp (Get-TargetComputer)) -and -not (Test-HMBackupRestoreRunning)) {
+                        Out-Console "Benutzerliste von $comp neu laden ..." 'Info'
+                        Connect-Target
+                    }
+                }
             } })
+    }
+}
+
+# --- Gewaehlten Benutzer abmelden (Knopf neben der Benutzerauswahl) ---
+# Die Sitzungen des Profils werden ueber die SID bestimmt (Sitzung des explorer.exe, dessen Besitzer die SID ist), nicht ueber den
+# Namen aus quser: der ist gekuerzt, trennt Namen mit Leerzeichen falsch und unterscheidet PC\Konto und DOMAENE\Konto nicht.
+# Die eigene Sitzung von HUMig wird nie abgemeldet. Danach laedt HUMig die Benutzerliste neu (wie nach "Angemeldete Benutzer").
+$script:HMUserLogoffScript = {
+    param([string]$Sid, [string]$Name)
+    $me = -1; try { $me = (Get-Process -Id $PID).SessionId } catch { }
+    $ids = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
+        $o = $null; try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop } catch { }
+        if ($o -and "$($o.Sid)" -eq $Sid -and $ids -notcontains [int]$p.SessionId) { $ids += [int]$p.SessionId }
+    }
+    if (-not $ids.Count) { "WARN keine Sitzung von $Name gefunden (schon abgemeldet oder nur Registry geladen)"; return }
+    foreach ($i in $ids) {
+        if ($i -eq $me) { "WARN Sitzung $i ist die Sitzung von HUMig - nicht abgemeldet"; continue }
+        & logoff.exe $i 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { "OK $Name abgemeldet (Sitzung $i)" } else { "FEHLER Sitzung ${i}: logoff $LASTEXITCODE" }
+    }
+}
+function Start-HMUserLogoff($Prof) {
+    # gleiche Bedingung wie die Sichtbarkeit des Knopfs (Update-SidLabel): echtes Profil, angemeldet oder aktiv
+    if (-not $Prof -or $Prof.NoProfile -or -not "$($Prof.SID)" -or -not ($Prof.Interactive -or ($Prof.Loaded -and -not $Prof.ByConnection))) { Out-Console 'Abmelden: der gewaehlte Benutzer ist nicht angemeldet (oben "Verbinden" laedt die Liste neu)' 'Warning'; return }
+    $c = Get-TargetComputer
+    $acc = $(if ("$($Prof.Account)") { "$($Prof.Account)" } else { "$($Prof.Folder)" })
+    if (-not (Confirm-Action "$acc an $c abmelden?`n`nNicht gespeicherte Daten des Benutzers gehen verloren." 'Abmelden')) { return }
+    Invoke-HMTool -Title "Abmelden $acc" -Computer $c -ArgumentList @("$($Prof.SID)", $acc) -Script $script:HMUserLogoffScript -OnResult {
+        param($r, $comp)
+        Write-HMToolResult $r
+        # nur neu laden, wenn wirklich jemand abgemeldet wurde
+        if (@(@($r) | Where-Object { "$_" -match '^OK ' }).Count -and (Test-HMSameComputer $comp (Get-TargetComputer)) -and -not (Test-HMBackupRestoreRunning)) {
+            Out-Console "Benutzerliste von $comp neu laden ..." 'Info'
+            Connect-Target
+        }
     }
 }
 
@@ -1816,6 +1860,20 @@ try {
     L 'OK SMB: LanmanServer Automatisch + gestartet'
 } catch { L "FEHLER SMB: $($_.Exception.Message)" }
 try { Set-Service RemoteRegistry -StartupType Automatic -ErrorAction Stop; Start-Service RemoteRegistry -ErrorAction SilentlyContinue; L 'OK RemoteRegistry: Automatisch + gestartet' } catch { L "FEHLER RemoteRegistry: $($_.Exception.Message)" }
+# Lokale Admin-Konten fuer den Fernzugriff (nur nach eigener Rueckfrage, nur ohne AD-Domaene): ohne diesen Wert bekommt ein
+# lokales Admin-Konto uebers Netz nur ein eingeschraenktes Token (UAC-Fernsperre) - WMI, WinRM und C$ melden "Zugriff verweigert".
+if ((Get-Variable -Name HMSetTokenFilter -ValueOnly -ErrorAction SilentlyContinue) -eq $true) {
+    try {
+        $dom = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain
+        if ($dom) { L 'INFO Token-Filter: PC ist in einer AD-Domaene - nicht gesetzt' }
+        else {
+            $tp = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+            $old = (Get-ItemProperty -Path $tp -Name LocalAccountTokenFilterPolicy -ErrorAction SilentlyContinue).LocalAccountTokenFilterPolicy
+            New-ItemProperty -Path $tp -Name LocalAccountTokenFilterPolicy -PropertyType DWord -Value 1 -Force -ErrorAction Stop | Out-Null
+            L "OK Token-Filter: LocalAccountTokenFilterPolicy=1 (vorher: $(if ($null -eq $old) { 'nicht gesetzt' } else { $old })) - lokale Admin-Konten haben uebers Netz volle Rechte"
+        }
+    } catch { L "FEHLER Token-Filter: $($_.Exception.Message)" }
+}
 $groups = [ordered]@{
     '@FirewallAPI.dll,-30267' = 'Windows-Remoteverwaltung (WinRM)'
     '@FirewallAPI.dll,-28752' = 'Remotedesktop'
@@ -1844,12 +1902,19 @@ L '=== Ende ==='
 $script:RS_EnableAllJob = {
     param($h, $inner, $cred)
     $out = @()
-    $isLocal = ($h -eq '.' -or $h -ieq 'localhost' -or $h -ieq $env:COMPUTERNAME -or $h -ilike "$($env:COMPUTERNAME).*")
+    $isLocal = ($h -eq '.' -or $h -ieq 'localhost' -or $h -eq '127.0.0.1' -or $h -ieq $env:COMPUTERNAME -or $h -ilike "$($env:COMPUTERNAME).*")
     if ($isLocal) {
         try { & ([scriptblock]::Create($inner)); Get-Content (Join-Path $env:SystemRoot 'Temp\HUMig_Fernwartung.log') | ForEach-Object { "$_" -replace '^\S+ \S+ ', '' } } catch { "FEHLER: $($_.Exception.Message)" }
         return
     }
     $cs = $null
+    # unbekannter Name: DCOM meldete sonst "RPC-Server nicht verfuegbar" (fuehrte auf die Firewall statt auf das DNS)
+    $ipx = $null
+    if (-not [System.Net.IPAddress]::TryParse("$h", [ref]$ipx)) {
+        $known = $false
+        try { $known = [bool]@([System.Net.Dns]::GetHostAddresses("$h")).Count } catch { }
+        if (-not $known) { return "FEHLER: Name '$h' nicht aufloesbar (DNS) - IP-Adresse verwenden oder den Namen im DNS bzw. Router eintragen" }
+    }
     try {
         $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
         $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $b64"
@@ -1859,7 +1924,7 @@ $script:RS_EnableAllJob = {
         $res = Invoke-CimMethod -CimSession $cs -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } -ErrorAction Stop
         if ($res.ReturnValue -ne 0) { return "FEHLER: WMI Win32_Process.Create ReturnValue=$($res.ReturnValue)" }
         $out += "OK Aktivierung gestartet (WMI, PID $($res.ProcessId)) - warte auf Abschluss ..."
-    } catch { return "FEHLER: WMI/DCOM (Port 135) nicht erreichbar oder kein Zugriff ($($_.Exception.Message)). Dann nur per GPO oder direkt am PC." }
+    } catch { return "FEHLER: WMI/DCOM (Port 135) nicht erreichbar oder kein Zugriff ($($_.Exception.Message)). Abhilfe: am PC selbst HUMig starten, 'Lokal' waehlen, dann Werkzeuge > Fernwartung aktivieren (Domaenen-PCs: auch per GPO)." }
     finally { if ($cs) { Remove-CimSession $cs -ErrorAction SilentlyContinue } }
     # Pruefung: bis zu 60 s auf WinRM warten, dann Ports + Protokoll am Ziel
     $deadline = (Get-Date).AddSeconds(60)
@@ -1889,13 +1954,30 @@ $script:RS_EnableAllJob = {
     } catch { $out += 'WARN Protokoll nicht lesbar (WinRM noch nicht bereit?) - in einer Minute erneut Verbinden' }
     $out
 }
+# Text der Zusatzfrage fuer PCs ohne AD-Domaene (lokale Admin-Konten fuer den Fernzugriff freigeben)
+function Get-HMTokenFilterQuestion([string]$Computer) {
+    return "Der PC $Computer ist in keiner AD-Domaene.`n`nZusaetzlich lokale Admin-Konten fuer den Fernzugriff freigeben (LocalAccountTokenFilterPolicy = 1)?`n`n  - Noetig, damit HUMig von einem anderen PC mit einem lokalen Admin-Konto ($Computer\<Konto>) arbeiten kann`n  - Folge: Jedes lokale Admin-Konto dieses PCs hat uebers Netz volle Adminrechte`n  - Auch Entra-/Intune-Geraete gelten als nicht in einer Domaene - dort meist nicht noetig`n  - HUMig nimmt das nicht zurueck (am PC den Wert wieder loeschen)`n`nJa = freigeben, Nein = Fernwartung ohne diese Freigabe aktivieren"
+}
+# Vor den Skripttext setzen, ob der Token-Filter gesetzt werden soll (das Skript prueft die Domaene am PC selbst noch einmal)
+function Get-HMEnableClientText([bool]$TokenFilter) {
+    if ($TokenFilter) { return "`$HMSetTokenFilter = `$true`r`n" + $script:HMEnableAllClientScript }
+    return $script:HMEnableAllClientScript
+}
 function Start-HMEnableRemote {
     $c = Get-TargetComputer
     if (-not (Confirm-Action "Am PC $c alles fuer die Fernwartung aktivieren?`n`n  - WinRM / PowerShell-Remoting`n  - Remotedesktop (mit NLA)`n  - SMB + Admin-Freigabe C$`n  - Remoteregistrierung`n  - Firewall: Datei/Drucker (inkl. Ping), WMI, Dienst- und Ereignisprotokoll-Verwaltung (nur Domaene/Privat)`n`nStart ueber WMI/DCOM (Port 135), danach automatische Pruefung (ca. 1 Minute).`n`nFortfahren?" 'Fernwartung aktivieren')) { return }
-    Out-Console "Fernwartung aktivieren - $c (ueber WMI) ..." 'Info'
-    Invoke-AsyncCommand -ScriptBlock $script:RS_EnableAllJob -ArgumentList @($c, $script:HMEnableAllClientScript, $script:RemoteCred) -TimeoutSec 240 -State $c -OnComplete {
+    # Nur lokal und nur ohne AD-Domaene: eigene Rueckfrage fuer den Token-Filter. Aus der Ferne kaeme HUMig mit einem lokalen
+    # Konto ohne den Wert gar nicht erst auf den PC - dort hilft nur der Weg ueber 'Lokal' am PC selbst.
+    $tf = $false
+    if (Test-HMIsLocal $c) {
+        $dom = $true
+        try { $dom = [bool](Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 5 -ErrorAction Stop).PartOfDomain } catch { }
+        if (-not $dom) { $tf = [bool](Confirm-Action (Get-HMTokenFilterQuestion $c) 'Lokale Admin-Konten freigeben') }
+    }
+    Out-Console "Fernwartung aktivieren - $c $(if (Test-HMIsLocal $c) { '(lokal)' } else { '(ueber WMI)' })$(if ($tf) { ', mit Freigabe lokaler Admin-Konten' }) ..." 'Info'
+    Invoke-AsyncCommand -ScriptBlock $script:RS_EnableAllJob -ArgumentList @($c, (Get-HMEnableClientText $tf), $script:RemoteCred) -TimeoutSec 240 -State $c -OnComplete {
         param($r, $comp)
-        if ("$r" -match '^FEHLER' -and -not ($r -is [System.Array])) { Out-Console (Format-RemoteError "$r") 'Error'; return }
+        if ("$r" -match '^FEHLER' -and -not ($r -is [System.Array])) { Out-Console (Format-RemoteError "$r" -Remote:(-not (Test-HMIsLocal $comp))) 'Error'; return }
         Write-HMToolResult $r
         Out-Console "Fertig - jetzt 'Verbinden' fuer $comp" 'Info'
     }

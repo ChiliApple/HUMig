@@ -9,6 +9,8 @@ Config/modules.json
 Config/update.json
 Config/installed.json
 Config/computer_history.json
+Config/remote_users.json
+Config/explorer_saved.json
 Config/GitHubToken_*.xml
 *.pulltmp
 *.log

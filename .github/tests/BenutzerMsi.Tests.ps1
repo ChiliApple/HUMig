@@ -7,7 +7,7 @@ BeforeAll {
     $script:Root = $(if ($env:HMBM_ROOT) { $env:HMBM_ROOT } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent })
     $tk = $null; $er = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\AppUpdates-Worker.ps1'), [ref]$tk, [ref]$er)
-    $src = foreach ($n in @('ConvertTo-WPackedGuid', 'Test-WUserOnlyMsi', 'Get-WScopeMap', 'ConvertTo-WKey', 'Get-WScope')) {
+    $src = foreach ($n in @('ConvertTo-WPackedGuid', 'Test-WUserOnlyMsi', 'Get-WScopeMap', 'ConvertTo-WKey', 'Get-WScopeInfo', 'Get-WScope')) {
         $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
         if (-not $fn) { throw "Funktion $n fehlt in AppUpdates-Worker.ps1" }
         $fn.Extent.Text

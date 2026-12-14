@@ -290,7 +290,7 @@ function Update-HMRemoteTick {
         $r.StatusObj = $script:StatusData
         try { $S.StatusJson = ConvertTo-HMRemoteStatusJson $script:StatusData } catch { }
     }
-    $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap
+    $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap -Target (Get-HMRemoteJobTarget $script:JobCtx)
     try { Update-HMRemotePushRuns } catch { }
     # Zeitplaene vom Handy: Anfrage ausfuehren, Liste regelmaessig im Hintergrund lesen (bei beobachteten Laeufen oefter)
     try { Invoke-HMRemoteSchedReq $S } catch { Out-Console "Zeitplan-Start vom Handy: $($_.Exception.Message)" 'Warning' }
@@ -879,9 +879,10 @@ function Send-HMRemotePush([string]$Text = '') {
         } catch { }
     }
     # Stand sofort bereitstellen - das Handy fragt gleich nach dem Anklopfen nach
-    try { $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap } catch { }
+    try { $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap -Target (Get-HMRemoteJobTarget $script:JobCtx) } catch { }
     $reqs = Get-HMRemotePushRequests $S.Devices $script:HMPushVapid   # liefert ,@() - nicht in @() wickeln
-    if (-not $reqs -or -not $reqs.Count) { return }
+    # Zeile in der Konsole, damit sich ein Ausbleiben der Meldung eingrenzen laesst (PC hat gesendet oder nicht)
+    if (-not $reqs -or -not $reqs.Count) { Out-Console 'Fernbedienung: keine Push-Meldung gesendet - kein Handy mit eingeschalteten Benachrichtigungen' 'Info'; return }
     $ps = [PowerShell]::Create()
     [void]$ps.AddScript($script:HMPushSendScript).AddArgument($reqs)
     # Zeitlimit nach Anzahl (je Handy bis 15 s): danach Abbruch im Hintergrund und Meldung
@@ -912,7 +913,7 @@ function Update-HMRemotePushRuns([switch]$Final) {
             if (-not $x) { continue }
             $c = [int]$x.Code
             $dv = if ($S) { $S.Devices[$x.Hash] } else { $null }
-            if ($c -ge 200 -and $c -lt 300) { if ($dv) { $dv.PushFail = 0 }; continue }
+            if ($c -ge 200 -and $c -lt 300) { if ($dv) { $dv.PushFail = 0 }; Out-Console "Fernbedienung: Push-Meldung an '$($x.Name)' abgegeben (HTTP $c, Push-Dienst hat angenommen)" 'Info'; continue }
             if ($c -in @(404, 410) -and $dv) {
                 # Abo abgelaufen/abgemeldet (App oder Browserdaten geloescht)
                 if ("$($dv.PushEndpoint)" -eq "$($x.Url)") { $dv.PushEndpoint = ''; $S.DevDirty = $true }
