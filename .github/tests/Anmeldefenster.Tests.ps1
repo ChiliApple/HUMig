@@ -86,17 +86,20 @@ Describe 'Anmeldefenster: Rueckgabe von Show-HMCredentialBox' {
     It 'Anfangszustand des Hakens kommt aus SaveChecked, nur mit SaveText' {
         $script:BoxSrc | Should -Match "if \(\`$withSave\) \{ \`$w\.FindName\('chkSave'\)\.IsChecked = \`$SaveChecked \}"
     }
-    It 'Request-HMRemoteCred in HUMig.ps1 ruft ohne SaveText auf, liefert also weiter eine PSCredential' {
+    It 'Request-HMRemoteCred nutzt den Haken und gibt an seine Aufrufer weiter nur eine PSCredential zurueck' {
         $i = $script:MainText.IndexOf('function Request-HMRemoteCred')
         $i | Should -BeGreaterThan 0
         $j = $script:MainText.IndexOf("`n}", $i)
         $body = $script:MainText.Substring($i, $j - $i)
-        $body | Should -Match 'return \(Show-HMCredentialBox '
-        $body | Should -Not -Match 'SaveText|SaveChecked'
+        $body | Should -Match '-SaveText \$saveText -SaveChecked \$had'
+        $body | Should -Match ([regex]::Escape('$cred = $r.Credential; $sv = [bool]$r.Save'))
+        $body | Should -Match ([regex]::Escape('return $cred'))
+        $body | Should -Not -Match 'return \$r\b'
     }
-    It 'alle Aufrufer von Show-HMCredentialBox im Programm (ausser der Funktion selbst) setzen SaveText nicht' {
+    It 'nur Request-HMRemoteCred setzt SaveText, alle anderen Aufrufer bekommen weiter eine PSCredential' {
         $n = 0
-        foreach ($m in [regex]::Matches($script:MainText, '(?m)^.*Show-HMCredentialBox.*$')) { $n++; $m.Value | Should -Not -Match 'SaveText' }
+        foreach ($m in [regex]::Matches($script:MainText, '(?m)^.*Show-HMCredentialBox.*$')) { $n++; if ($m.Value -match 'SaveText') { $m.Value | Should -Match '\$r = Show-HMCredentialBox .*-SaveText \$saveText' } }
         $n | Should -BeGreaterThan 0
+        @([regex]::Matches($script:MainText, 'Show-HMCredentialBox [^\r\n]*-SaveText')).Count | Should -Be 1
     }
 }
