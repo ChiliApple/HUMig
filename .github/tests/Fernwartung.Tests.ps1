@@ -28,6 +28,8 @@ BeforeAll {
     $src = @()
     foreach ($n in @('Get-HMTokenFilterQuestion', 'Get-HMEnableClientText', 'Start-HMEnableRemote')) { $src += Get-FwFunction $script:SysAst $n }
     foreach ($n in @('Test-HMIsLocal', 'Get-HMNameError')) { $src += Get-FwFunction $script:EngAst $n }
+    $script:MultiAst0 = Get-FwAst 'Functions\Tools-Multi.ps1'
+    foreach ($n in @('Get-HMCredFor', 'Get-HMCredForAll')) { $src += Get-FwFunction $script:MultiAst0 $n }
     foreach ($n in @('ConvertTo-WKey', 'Get-WScopeInfo', 'Get-WScope')) { $src += Get-FwFunction $script:WrkAst $n }
     . ([scriptblock]::Create(($src -join "`n")))
     $script:HMEnableAllClientScript = $script:ClientText
@@ -545,7 +547,7 @@ Describe 'Profil der eigenen Verbindung: nicht vorwaehlen, nicht als aktiv zeige
     }
     It 'Verbinden kennzeichnet direkt nach dem Laden, Knopf und Abmelden beachten das Merkmal' {
         $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
-        $m | Should -Match ([regex]::Escape('$script:Profiles = @($r.Profiles)') + '\s+#[^\n]*\n\s+Set-HMConnectionProfile \$script:Profiles \$comp \$script:RemoteCred')
+        $m | Should -Match ([regex]::Escape('$script:Profiles = @($r.Profiles)') + '\s+#[^\n]*\n\s+Set-HMConnectionProfile \$script:Profiles \$comp \(Get-HMCredFor \$comp\)')
         $m | Should -Match ([regex]::Escape('($p.Interactive -or ($p.Loaded -and -not $p.ByConnection))'))
         (Get-FwFunction $script:SysAst 'Start-HMUserLogoff') | Should -Match ([regex]::Escape('($Prof.Loaded -and -not $Prof.ByConnection)'))
     }
@@ -577,7 +579,7 @@ Describe 'Gehaltene Verbindung und Uebergabe der Anmeldedaten an eigene Fenster'
         $script:HMHeldShare | Should -BeNullOrEmpty
     }
     It 'Verbinden haelt nach Erfolg, Wechsel des PCs und Beenden trennen' {
-        $script:MainText2 | Should -Match ([regex]::Escape('$hs = Open-HMHeldShare $comp $script:RemoteCred'))
+        $script:MainText2 | Should -Match ([regex]::Escape('$hs = Open-HMHeldShare $comp (Get-HMCredFor $comp)'))
         $script:MainText2 | Should -Match ([regex]::Escape('if (-not $same) { Close-HMHeldShare }'))
         $script:MainText2 | Should -Match ([regex]::Escape('$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { }'))
     }
@@ -650,7 +652,7 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
     BeforeAll {
         $tm = Get-FwAst 'Functions\Tools-Multi.ps1'
         $ma = Get-FwAst 'HUMig.ps1'
-        . ([scriptblock]::Create(((@('Open-HMDrivePath', 'Request-HMExplorerAccess', 'Start-HMUserExplorer', 'Get-HMExplorerSavedFile', 'Get-HMExplorerKey', 'Get-HMExplorerKind', 'Test-HMExplorerSaved', 'Add-HMExplorerSaved', 'Get-HMExplorerContext', 'Test-HMAskExplorerAtConnect', 'Remove-HMUserExplorerFiles') | ForEach-Object { Get-FwFunction $tm $_ }) + (Get-FwFunction $ma 'Write-JsonFile')) -join "`n"))
+        . ([scriptblock]::Create(((@('Open-HMDrivePath', 'Request-HMExplorerAccess', 'Start-HMUserExplorer', 'Get-HMExplorerSavedFile', 'Get-HMExplorerKey', 'Get-HMExplorerKind', 'Test-HMExplorerSaved', 'Add-HMExplorerSaved', 'Get-HMExplorerContext', 'Test-HMAskExplorerAtConnect', 'Remove-HMUserExplorerFiles', 'Get-HMCredFor', 'Get-HMCredForAll', 'Test-HMExplorerAnsweredThisSession') | ForEach-Object { Get-FwFunction $tm $_ }) + (Get-FwFunction $ma 'Write-JsonFile')) -join "`n"))
         function Out-Console { param($t, $l) $script:Lines.Add("$t") }
         function Test-HMElevated { $script:Elev }
         function Get-HMDesktopUserSid { $script:DSid }
@@ -671,7 +673,7 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
     BeforeEach {
         $script:Lines = New-Object System.Collections.Generic.List[string]; $script:Asked = New-Object System.Collections.Generic.List[string]; $script:Started = New-Object System.Collections.Generic.List[string]
         $script:Direct = New-Object System.Collections.Generic.List[string]; $script:DirectErr = ''
-        $script:HMUserExplorerDone = @{}; $script:Elev = $true; $script:Answer = 'No'; $script:DSid = 'S-1-5-21-9-9-9-1001'; $script:OwnAcct = $false
+        $script:HMExplorerContext = $null; $script:HMCredFromStore = ''; $script:HMUserExplorerDone = @{}; $script:Elev = $true; $script:Answer = 'No'; $script:DSid = 'S-1-5-21-9-9-9-1001'; $script:OwnAcct = $false
         Remove-Item (Join-Path $TestDrive 'Start'), $script:ConfigDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     It 'Nur bis Abmeldung: net use auf IPC$ mit Benutzer in Anfuehrungszeichen, danach Explorer, kein Kennwort, Konto im Dialog' {
@@ -1086,5 +1088,230 @@ Describe 'Gespeicherte Anmeldedaten anzeigen und loeschen: Eintraege von HUMig' 
         $blk | Should -Match 'davon \$nh von HUMig'
         $blk | Should -Match 'Remove-HMCredEntry "\$\(\$r\.Ziel\)"'
         $blk | Should -Not -Match 'cmdkey\.exe'
+    }
+}
+Describe 'Anmeldedaten gelten nur fuer den PC, fuer den sie gespeichert sind (K1, S1, S2, S3, S7)' {
+    BeforeAll {
+        $script:K1Multi = Get-FwAst 'Functions\Tools-Multi.ps1'
+        $script:K1Main = Get-FwAst 'HUMig.ps1'
+        $script:K1MainText = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+        $k1 = @()
+        foreach ($n in @('Get-HMCredFor', 'Get-HMCredForAll', 'Request-HMExplorerAccess', 'Get-HMExplorerContext', 'Test-HMExplorerAnsweredThisSession', 'Test-HMAskExplorerAtConnect')) { $k1 += Get-FwFunction $script:K1Multi $n }
+        foreach ($n in @('Use-HMSavedCredForConnect', 'Complete-HMCredSave', 'Get-HMCredCancelText')) { $k1 += Get-FwFunction $script:K1Main $n }
+        . ([scriptblock]::Create($k1 -join "`n"))
+        function Read-HMSavedCred([string]$Comp) { $script:Store[$Comp.ToUpper()] }
+        function Save-HMSavedCred([string]$Comp, $Cred) { $script:SaveCalls.Add("$Comp|$($Cred.UserName)"); '' }
+        function Remove-HMSavedCred([string]$Comp) { $true }
+        function Out-Console { param($t, $l) $script:K1Lines.Add("$t") }
+        function Test-HMElevated { $true }
+        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $Labels, $CloseResult) $script:K1Dialogs++; 'No' }
+        function Save-HMExplorerCredDirect { param($Server, $Cred) $script:K1Direct.Add("$Server|$($Cred.UserName)"); '' }
+        function Start-HMUserExplorer { param($Server, $Path, [switch]$NoExplorer, $DesktopName) $script:K1UserExplorer.Add("$Server"); $false }
+        function Get-HMExplorerKey([string]$Server, [string]$User, [string]$DesktopName) { ("$env:COMPUTERNAME|$DesktopName|$Server|$User").ToUpper() }
+        function Get-HMExplorerKind([string]$Key) { '' }
+        function Add-HMExplorerSaved { param($Key, $Kind) }
+        function Get-HMDesktopUserSid { $script:CimCalls++; $script:DSid }
+        function Get-HMDesktopUserName { 'PC-TEST\Benutzer' }
+        function Test-HMDesktopIsOwnAccount { $script:CimCalls++; $script:OwnAcct }
+        function New-K1Cred([string]$User) { $ss = New-Object System.Security.SecureString; foreach ($ch in 'pw-1'.ToCharArray()) { $ss.AppendChar($ch) }; New-Object System.Management.Automation.PSCredential($User, $ss) }
+    }
+    BeforeEach {
+        $script:Store = @{}; $script:SaveCalls = New-Object System.Collections.Generic.List[string]; $script:K1Lines = New-Object System.Collections.Generic.List[string]
+        $script:K1Direct = New-Object System.Collections.Generic.List[string]; $script:K1UserExplorer = New-Object System.Collections.Generic.List[string]
+        $script:K1Dialogs = 0; $script:CimCalls = 0; $script:DSid = ''; $script:OwnAcct = $false; $script:HMExplorerContext = $null
+        $script:RemoteCred = $null; $script:HMCredFromStore = ''; $script:HMCredFor = ''; $script:HMCredSavePending = $null; $script:UserMode = $false
+        $script:HMUserExplorerDone = @{}
+    }
+    Context 'Get-HMCredFor und Get-HMCredForAll' {
+        It 'gespeicherte Anmeldedaten von PC-A: fuer PC-A (auch klein und mit Leerzeichen) ja, fuer PC-B nicht' {
+            $c = New-K1Cred 'PC-A\Admin'; $script:RemoteCred = $c; $script:HMCredFromStore = 'PC-A'
+            [object]::ReferenceEquals((Get-HMCredFor 'PC-A'), $c) | Should -BeTrue
+            [object]::ReferenceEquals((Get-HMCredFor ' pc-a '), $c) | Should -BeTrue
+            Get-HMCredFor 'PC-B' | Should -BeNullOrEmpty
+            Get-HMCredFor '' | Should -BeNullOrEmpty
+        }
+        It 'eingetippte Anmeldedaten gelten wie bisher fuer jeden PC, ohne Anmeldedaten kommt $null' {
+            $c = New-K1Cred 'DOM\Admin'; $script:RemoteCred = $c
+            [object]::ReferenceEquals((Get-HMCredFor 'PC-B'), $c) | Should -BeTrue
+            $script:RemoteCred = $null
+            Get-HMCredFor 'PC-B' | Should -BeNullOrEmpty
+        }
+        It 'mehrere PCs: gespeicherte Anmeldedaten nur, wenn sie fuer jeden entfernten PC gelten (der lokale PC zaehlt nicht)' {
+            $c = New-K1Cred 'PC-A\Admin'; $script:RemoteCred = $c; $script:HMCredFromStore = 'PC-A'
+            [object]::ReferenceEquals((Get-HMCredForAll @('PC-A')), $c) | Should -BeTrue
+            [object]::ReferenceEquals((Get-HMCredForAll @('pc-a', $env:COMPUTERNAME)), $c) | Should -BeTrue
+            Get-HMCredForAll @('PC-A', 'PC-B') | Should -BeNullOrEmpty
+            Get-HMCredForAll @('PC-B') | Should -BeNullOrEmpty
+            $script:HMCredFromStore = ''
+            [object]::ReferenceEquals((Get-HMCredForAll @('PC-A', 'PC-B')), $c) | Should -BeTrue
+        }
+    }
+    Context 'Quelltext: kein Fernaufruf mit $script:RemoteCred direkt' {
+        It 'jede Zeile mit $script:RemoteCred ist eine Zuweisung, Pruefung, Anzeige des Kontos oder steht in der ausdruecklichen Ausnahmeliste' {
+            # erlaubt: Zuweisung, "ist etwas gesetzt", Kontoname anzeigen, der Rueckgabewert der Helfer, Vergleich per ReferenceEquals,
+            # Speichern der beim Abfragen eingegebenen Anmeldedaten (Complete-HMCredSave, geschuetzt durch ReferenceEquals)
+            $allowed = @(
+                '\$script:RemoteCred\s*=[^=]',
+                '(-not|!)\s*\$script:RemoteCred\b',
+                '\bif\s*\(\s*\$script:RemoteCred\b',
+                '\$script:RemoteCred\s+-(and|or)\b',
+                '\$script:RemoteCred\.UserName',
+                'return\s+\$script:RemoteCred\b',
+                'ReferenceEquals\(',
+                'Save-HMSavedCred \$k \$script:RemoteCred'
+            )
+            # Ausnahmen mit Begruendung: (Datei, Teiltext). Derzeit keine.
+            $exceptions = @()
+            $bad = New-Object System.Collections.Generic.List[string]
+            $files = @(Get-Item (Join-Path $script:Root 'HUMig.ps1')) + @(Get-ChildItem (Join-Path $script:Root 'Functions') -Filter '*.ps1')
+            foreach ($file in $files) {
+                $rel = $file.FullName.Substring($script:Root.TrimEnd('\').Length + 1)
+                $n = 0
+                foreach ($line in (Get-Content -LiteralPath $file.FullName -Encoding UTF8)) {
+                    $n++
+                    if ($line -notmatch '\$script:RemoteCred') { continue }
+                    $ok = $false
+                    foreach ($a in $allowed) { if ($line -match $a) { $ok = $true; break } }
+                    if (-not $ok) { foreach ($x in $exceptions) { if ($rel -eq $x[0] -and $line.Contains($x[1])) { $ok = $true; break } } }
+                    if (-not $ok) { $bad.Add("${rel}:$n  $($line.Trim())") }
+                }
+            }
+            ($bad -join "`n") | Should -Be ''
+        }
+        It 'die Mehr-PC-Aufrufe (App-Updates, Software, Treiber, Inventar, Fernwartung) nehmen Get-HMCredForAll' {
+            foreach ($rel in 'Functions\UI-AppUpdates.ps1', 'Functions\Tools-Software.ps1', 'Functions\Tools-Drivers.ps1', 'Functions\Tools-School.ps1', 'Functions\Tools-Multi.ps1') {
+                (Get-Content (Join-Path $script:Root $rel) -Raw) | Should -Match 'Get-HMCredForAll'
+            }
+        }
+    }
+    Context 'Select-HMFieldTarget und Verbinden' {
+        It 'Select-HMFieldTarget ruft Use-HMSavedCredForConnect fuer den neuen PC auf, vor dem Wechsel des Ziels' {
+            $f = Get-FwFunction $script:K1Main 'Select-HMFieldTarget'
+            $f | Should -Match ([regex]::Escape('Use-HMSavedCredForConnect $f'))
+            $f.IndexOf('Use-HMSavedCredForConnect $f') | Should -BeLessThan $f.IndexOf('$script:Target = @{')
+        }
+        It 'gespeicherter Eintrag von PC-B hat Vorrang vor den fuer PC-A eingetippten Anmeldedaten' {
+            $typed = New-K1Cred 'PC-A\Typed'; $script:RemoteCred = $typed; $script:HMCredFor = 'PC-A'
+            $script:Store['PC-B'] = New-K1Cred 'PC-B\Stored'
+            Use-HMSavedCredForConnect 'pc-b'
+            $script:RemoteCred.UserName | Should -Be 'PC-B\Stored'
+            $script:HMCredFromStore | Should -Be 'PC-B'
+            ($script:K1Lines -join ' ') | Should -Match 'Vorrang'
+        }
+        It 'ohne gespeicherten Eintrag fuer PC-B bleiben die eingetippten Anmeldedaten (wie bisher)' {
+            $typed = New-K1Cred 'PC-A\Typed'; $script:RemoteCred = $typed; $script:HMCredFor = 'PC-A'
+            Use-HMSavedCredForConnect 'PC-B'
+            [object]::ReferenceEquals($script:RemoteCred, $typed) | Should -BeTrue
+            $script:HMCredFromStore | Should -Be ''
+        }
+        It 'eingetippte Anmeldedaten desselben PCs oder ohne bekannten PC (AD-Anmeldung) werden nicht ersetzt' {
+            $typed = New-K1Cred 'PC-A\Typed'; $script:RemoteCred = $typed; $script:HMCredFor = 'PC-A'
+            $script:Store['PC-A'] = New-K1Cred 'PC-A\Stored'
+            Use-HMSavedCredForConnect 'PC-A'
+            [object]::ReferenceEquals($script:RemoteCred, $typed) | Should -BeTrue
+            $script:HMCredFor = ''; $script:Store['PC-B'] = New-K1Cred 'PC-B\Stored'
+            Use-HMSavedCredForConnect 'PC-B'
+            [object]::ReferenceEquals($script:RemoteCred, $typed) | Should -BeTrue
+        }
+        It 'der PC der eingetippten Anmeldedaten wird beim Abfragen gemerkt (Fenster nach Fehlschlag und Rechtsklick)' {
+            $script:K1MainText | Should -Match ([regex]::Escape('$script:RemoteCred = $c; $script:HMCredFromStore = ''''; $script:HMCredFor = "$comp".Trim().ToUpper()'))
+            $script:K1MainText | Should -Match ([regex]::Escape('$script:HMCredFor = $(if ($c) { "$(Get-HMFieldComputer)".Trim().ToUpper() }'))
+        }
+    }
+    Context 'Speicher-Entscheidung (S1)' {
+        It 'Request-HMRemoteCred bindet die Entscheidung an das Anmeldedaten-Objekt' {
+            (Get-FwFunction $script:K1Main 'Request-HMRemoteCred') | Should -Match ([regex]::Escape('@{ Comp = $k; Save = $sv; Cred = $cred }'))
+        }
+        It 'wurden die Anmeldedaten ersetzt (z.B. AD-Anmeldung), wird nichts gespeichert und die Entscheidung verfaellt' {
+            $c1 = New-K1Cred 'PC-A\Admin'; $c2 = New-K1Cred 'DOM\DomAdmin'
+            $script:HMCredSavePending = @{ Comp = 'PC-A'; Save = $true; Cred = $c1 }
+            $script:RemoteCred = $c2
+            Complete-HMCredSave 'PC-A'
+            $script:SaveCalls.Count | Should -Be 0
+            $script:HMCredSavePending | Should -BeNullOrEmpty
+        }
+        It 'sind es dieselben Anmeldedaten, wird gespeichert' {
+            $c1 = New-K1Cred 'PC-A\Admin'
+            $script:HMCredSavePending = @{ Comp = 'PC-A'; Save = $true; Cred = $c1 }
+            $script:RemoteCred = $c1
+            Complete-HMCredSave 'PC-A'
+            @($script:SaveCalls) | Should -Be @('PC-A|PC-A\Admin')
+        }
+        It 'Use-HMSavedCredForConnect verwirft die Entscheidung, wenn die Anmeldedaten gewechselt wurden' {
+            $c1 = New-K1Cred 'PC-A\Admin'
+            $script:RemoteCred = $c1; $script:HMCredFor = 'PC-A'
+            $script:HMCredSavePending = @{ Comp = 'PC-A'; Save = $true; Cred = $c1 }
+            $script:Store['PC-B'] = New-K1Cred 'PC-B\Stored'
+            Use-HMSavedCredForConnect 'PC-B'
+            $script:HMCredSavePending | Should -BeNullOrEmpty
+        }
+        It 'verworfene Anmeldedaten (Antwort veraltet, Vorgang laeuft) loeschen die Entscheidung' {
+            $i = $script:K1MainText.IndexOf('$c = Request-HMRemoteCred $comp (Get-HMCredPromptText')
+            $i | Should -BeGreaterThan 0
+            $blk = $script:K1MainText.Substring($i, 1200)
+            $blk | Should -Match ([regex]::Escape('} else { $script:HMCredSavePending = $null }'))
+        }
+        It 'Start-HMADLoad nimmt Get-HMCredFor und setzt HMCredFor leer, wenn es Anmeldedaten ersetzt' {
+            $f = Get-FwFunction $script:K1Multi 'Start-HMADLoad'
+            $f | Should -Match ([regex]::Escape('$cred = Get-HMCredFor $srv'))
+            $f | Should -Match ([regex]::Escape('$script:HMCredFor = '''''))
+        }
+    }
+    Context 'Abbrechen im Anmeldefenster (S3)' {
+        It 'mit gespeichertem Eintrag nennt der Text, dass er beim naechsten Verbinden gilt' {
+            $script:Store['PC-A'] = New-K1Cred 'PC-A\Stored'
+            $t = Get-HMCredCancelText 'pc-a'
+            $t | Should -Match 'naechsten Verbinden'
+            $t | Should -Match 'gespeicherten Anmeldedaten'
+            $t | Should -Not -Match 'eigene Anmeldung wird verwendet'
+        }
+        It 'ohne gespeicherten Eintrag bleibt der Text' {
+            Get-HMCredCancelText 'PC-A' | Should -Be 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet'
+        }
+        It 'der Rechtsklick benutzt diesen Text' {
+            $script:K1MainText | Should -Match ([regex]::Escape('(Get-HMCredCancelText (Get-HMFieldComputer))'))
+        }
+    }
+    Context 'Explorer: nur Anmeldedaten dieses PCs, Zwischenspeicher (S7)' {
+        It 'gespeicherte Anmeldedaten von PC-A: fuer PC-B kein Eintrag, keine Frage, kein CIM-Zugriff' {
+            $script:RemoteCred = New-K1Cred 'PC-A\Admin'; $script:HMCredFromStore = 'PC-A'; $script:DSid = 'S-1-5-21-9-9-9-1001'
+            Request-HMExplorerAccess 'PC-B.lan' | Should -BeFalse
+            Request-HMExplorerAccess 'PC-B.lan' '\\PC-B.lan\C$' | Should -BeFalse
+            $script:K1Direct.Count | Should -Be 0
+            $script:K1UserExplorer.Count | Should -Be 0
+            $script:K1Dialogs | Should -Be 0
+            $script:CimCalls | Should -Be 0
+            Test-HMAskExplorerAtConnect $true 'PC-B.lan' | Should -BeFalse
+        }
+        It 'Start-HMUserExplorer und Open-HMDrivePath nehmen Get-HMCredFor (Quelltext)' {
+            (Get-FwFunction $script:K1Multi 'Start-HMUserExplorer') | Should -Match ([regex]::Escape('$cred = Get-HMCredFor $Server'))
+            (Get-FwFunction $script:K1Multi 'Open-HMDrivePath') | Should -Match ([regex]::Escape('(Get-HMCredFor $Matches[1])'))
+        }
+        It 'Desktop-Konto wird je Sitzung nur einmal ermittelt, die zweite Anfrage ruft CIM nicht noch einmal' {
+            $script:DSid = 'S-1-5-21-9-9-9-1001'
+            (Get-HMExplorerContext).Relation | Should -Be 'Other'
+            $first = $script:CimCalls
+            $first | Should -BeGreaterThan 0
+            (Get-HMExplorerContext).Relation | Should -Be 'Other'
+            $script:CimCalls | Should -Be $first
+        }
+        It 'Unknown wird nicht gemerkt, eine spaetere Abfrage fragt neu' {
+            $script:DSid = ''; $script:OwnAcct = $false
+            (Get-HMExplorerContext).Relation | Should -Be 'Unknown'
+            $script:HMExplorerContext | Should -BeNullOrEmpty
+            $script:OwnAcct = $true
+            (Get-HMExplorerContext).Relation | Should -Be 'Same'
+            $script:HMExplorerContext | Should -Not -BeNullOrEmpty
+        }
+        It 'schon beantwortete Frage fuer PC und Benutzer: Request-HMExplorerAccess fragt weder CIM noch den Benutzer' {
+            $script:RemoteCred = New-K1Cred 'PC-TEST\Admin'; $script:DSid = 'S-1-5-21-9-9-9-1001'
+            $script:HMUserExplorerDone = @{ ("$env:COMPUTERNAME|PC-TEST\Benutzer|PC-TEST.lan|PC-TEST\Admin").ToUpper() = 'skip' }
+            Request-HMExplorerAccess 'pc-test.lan' | Should -BeFalse
+            $script:CimCalls | Should -Be 0
+            $script:K1UserExplorer.Count | Should -Be 0
+            # ein anderer PC ist nicht beantwortet: jetzt wird der Desktop-Benutzer ermittelt
+            Request-HMExplorerAccess 'PC-ANDERS.lan' | Out-Null
+            $script:CimCalls | Should -BeGreaterThan 0
+        }
     }
 }

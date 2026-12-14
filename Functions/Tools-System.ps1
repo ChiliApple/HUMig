@@ -34,7 +34,7 @@ function Invoke-HMTool {
                 Invoke-Command @p
             }
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($Computer, $script:RemoteCred, $text, @($ArgumentList)) -TimeoutSec $TimeoutSec -State @{ Title = $Title; Computer = $Computer; On = $OnResult; State = $State } -OnComplete {
+    } -ArgumentList @($Computer, (Get-HMCredFor $Computer), $text, @($ArgumentList)) -TimeoutSec $TimeoutSec -State @{ Title = $Title; Computer = $Computer; On = $OnResult; State = $State } -OnComplete {
         param($r, $st)
         if ("$r" -match '^FEHLER: ' -and -not ($r -is [System.Array])) { Out-Console (Format-RemoteError "$r") 'Error'; return }
         if ($st.On) { & $st.On $r $st.Computer $st.State; return }
@@ -261,7 +261,7 @@ function Start-HMNetworkConfig {
 # Ergebnis der Netzwerk-Aufgabe im Hintergrund abholen und melden
 function Start-HMNetResultPoll([string]$Computer, [string]$ResultPath, [string]$NewIp, [int]$WaitSec) {
     Out-Console "   Aenderung laeuft am PC (SYSTEM-Aufgabe) - Ergebnis wird abgeholt (bis $WaitSec s) ..." 'Info'
-    Invoke-AsyncCommand -ScriptBlock $script:RS_NetPoll -ArgumentList @($Computer, $script:RemoteCred, $ResultPath, $WaitSec, $NewIp, [bool](Test-HMIsLocal $Computer)) -TimeoutSec ($WaitSec + 60) -State @{ Computer = $Computer } -OnComplete {
+    Invoke-AsyncCommand -ScriptBlock $script:RS_NetPoll -ArgumentList @($Computer, (Get-HMCredFor $Computer), $ResultPath, $WaitSec, $NewIp, [bool](Test-HMIsLocal $Computer)) -TimeoutSec ($WaitSec + 60) -State @{ Computer = $Computer } -OnComplete {
         param($r, $st)
         if ("$r" -match '^FEHLER: ' -and -not ($r -is [System.Array])) { Out-Console "   Netzwerk ($($st.Computer)): Ergebnis nicht abholbar ($r) - am PC in %ProgramData%\HUMig\Netzwerk nachsehen" 'Warning'; return }
         Write-HMToolResult $r
@@ -2001,7 +2001,7 @@ function Start-HMEnableRemote {
         if (-not $dom) { $tf = [bool](Confirm-Action (Get-HMTokenFilterQuestion $c) 'Lokale Admin-Konten freigeben') }
     }
     Out-Console "Fernwartung aktivieren - $c $(if (Test-HMIsLocal $c) { '(lokal)' } else { '(ueber WMI)' })$(if ($tf) { ', mit Freigabe lokaler Admin-Konten' }) ..." 'Info'
-    Invoke-AsyncCommand -ScriptBlock $script:RS_EnableAllJob -ArgumentList @($c, (Get-HMEnableClientText $tf), $script:RemoteCred) -TimeoutSec 240 -State $c -OnComplete {
+    Invoke-AsyncCommand -ScriptBlock $script:RS_EnableAllJob -ArgumentList @($c, (Get-HMEnableClientText $tf), (Get-HMCredFor $c)) -TimeoutSec 240 -State $c -OnComplete {
         param($r, $comp)
         if ("$r" -match '^FEHLER' -and -not ($r -is [System.Array])) { Out-Console (Format-RemoteError "$r" -Remote:(-not (Test-HMIsLocal $comp))) 'Error'; return }
         Write-HMToolResult $r

@@ -213,7 +213,7 @@ function Start-HMAuSearch {
     $sid = ''
     if ($p -and $p.SID -and -not $p.NoProfile) { $sid = "$($p.SID)" }
     $ui.lblAuListTitle.Text = "VERFUEGBARE UPDATES - wird gesucht ($($pcs.Count) PC(s)) ..."
-    $ctx = @{ Computers = $pcs; Sources = @($c.Sources); IncludeUnknown = [bool]$ui.chkAuUnknown.IsChecked; UserSid = $sid; SidPc = $top; Credential = $script:RemoteCred }
+    $ctx = @{ Computers = $pcs; Sources = @($c.Sources); IncludeUnknown = [bool]$ui.chkAuUnknown.IsChecked; UserSid = $sid; SidPc = $top; Credential = (Get-HMCredForAll $pcs) }
     Start-EngineJob -Command 'Start-HMAuSearchJob -Ctx $Ctx -Job $Job' -Ctx $ctx -Title 'Updates suchen' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished { param($j) Show-HMAuSearchResult $j.Result }
 }
 function Show-HMAuSearchResult($Res) {
@@ -309,7 +309,7 @@ function Start-HMAuUpdate([switch]$All) {
     $localItems = @(); if ($byPc.ContainsKey($lk)) { $localItems = @($byPc[$lk].Items) }
     $go = {
         param($byPc, $running, $dec)
-        $ctx = @{ Op = 'Update'; ByPc = $byPc; Running = $running; ProcDecisions = $dec; Credential = $script:RemoteCred }
+        $ctx = @{ Op = 'Update'; ByPc = $byPc; Running = $running; ProcDecisions = $dec; Credential = (Get-HMCredForAll @($byPc.Keys)) }
         Start-EngineJob -Command 'Start-HMAppUpdate -Ctx $Ctx -Job $Job' -Ctx $ctx -Title 'App-Updates' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished {
             param($j)
             if ($j.Result -and $j.Result.Items) { Add-HMAuHistory @($j.Result.Items); Update-HMAuAfterRun @($j.Result.Items) }
@@ -328,7 +328,7 @@ function Start-HMAuUpdate([switch]$All) {
             param($eng, $au, $keys, $rp, $cred)
             . $eng; . $au
             Invoke-HMAuTarget $keys 'Running' @{ ByPc = $rp } $cred
-        } -ArgumentList @($script:Engine, $script:AuEngine, $rk, $rp, $script:RemoteCred) -TimeoutSec 180 -BusyTag 'Au' -BusyText 'Laufende Programme an den PCs pruefen ...' -State @{ ByPc = $byPc; Running = $running; Dec = $dec; Go = $script:AuGoBlock } -OnComplete {
+        } -ArgumentList @($script:Engine, $script:AuEngine, $rk, $rp, (Get-HMCredForAll $rk)) -TimeoutSec 180 -BusyTag 'Au' -BusyText 'Laufende Programme an den PCs pruefen ...' -State @{ ByPc = $byPc; Running = $running; Dec = $dec; Go = $script:AuGoBlock } -OnComplete {
             param($r, $st)
             $script:AuPreCheck = [Math]::Max(0, [int]$script:AuPreCheck - 1)
             $d2 = @{}; foreach ($kk in @($st.Dec.Keys)) { $d2[$kk] = $st.Dec[$kk] }
@@ -450,12 +450,12 @@ function Start-HMAuSchedule {
     $c = Get-HMAuConfig
     if ($d.Action -eq 'Remove') {
         if (-not (Confirm-Action "Zeitplan 'HUMig App-Updates' an $where entfernen?`nDer Verlauf am PC bleibt erhalten." 'App-Updates')) { return }
-        $ctx = @{ Op = 'ScheduleRemove'; Computers = $pcs; Payload = @{}; Credential = $script:RemoteCred }
+        $ctx = @{ Op = 'ScheduleRemove'; Computers = $pcs; Payload = @{}; Credential = (Get-HMCredForAll $pcs) }
     } else {
         $txt = if ($d.Mode -eq 'Weekly') { "woechentlich ($(@($script:AuDays | Where-Object { $d.Days -contains $_[0] } | ForEach-Object { $_[1] }) -join ', ')) um $($d.Time)" } else { "taeglich um $($d.Time)" }
         if (-not (Confirm-Action "Zeitplan an $where anlegen: $txt$(if ($d.Wake) { ', PC wecken' })?`n`nAktualisiert als SYSTEM alle Programme fuer alle Benutzer aus $($c.Sources -join ', '), ausser den $(@($c.Exclude).Count) Ausnahme(n) des Standorts $($c.Location).`nEin bestehender Zeitplan wird ersetzt." 'App-Updates')) { return }
         $pl = @{ Mode = $d.Mode; Days = @($d.Days); Time = $d.Time; Wake = [bool]$d.Wake; Sources = @($c.Sources); Exclude = @($c.Exclude | ForEach-Object { @{ Pattern = "$($_.Pattern)"; Reason = "$($_.Reason)" } }); Location = "$($c.Location)"; By = "$env:USERDOMAIN\$env:USERNAME"; InstallPwsh = $true }
-        $ctx = @{ Op = 'ScheduleSet'; Computers = $pcs; Payload = $pl; Credential = $script:RemoteCred }
+        $ctx = @{ Op = 'ScheduleSet'; Computers = $pcs; Payload = $pl; Credential = (Get-HMCredForAll $pcs) }
     }
     Start-EngineJob -Command 'Start-HMAuScheduleJob -Ctx $Ctx -Job $Job' -Ctx $ctx -Title 'App-Updates Zeitplan' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished { param($j) }
 }
@@ -472,7 +472,7 @@ function Get-HMAuScheduleResultText([bool]$Running, [string]$LastResult, [string
 function Start-HMAuScheduleView {
     if ($script:JobRunning) { Out-Console 'Es laeuft bereits ein Vorgang.' 'Warning'; return }
     Update-HMAuTargetLabel
-    $ctx = @{ Op = 'ScheduleGet'; Computers = @(Get-HMAuComputers); Payload = @{}; Credential = $script:RemoteCred }
+    $ctx = @{ Op = 'ScheduleGet'; Computers = @(Get-HMAuComputers); Payload = @{}; Credential = (Get-HMCredForAll @(Get-HMAuComputers)) }
     Start-EngineJob -Command 'Start-HMAuScheduleJob -Ctx $Ctx -Job $Job' -Ctx $ctx -Title 'App-Updates Zeitplaene' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished {
         param($j)
         if (-not $j.Result -or -not $j.Result.ByPc) { return }
@@ -495,7 +495,7 @@ function Start-HMAuScheduleView {
                     $pcs = @($rows | ForEach-Object { "$($_.PC)" })
                     if (-not (Confirm-Action "Zeitplan an $($pcs -join ', ') entfernen? Der Verlauf am PC bleibt erhalten." 'App-Updates')) { return }
                     $win.Close()
-                    Start-EngineJob -Command 'Start-HMAuScheduleJob -Ctx $Ctx -Job $Job' -Ctx @{ Op = 'ScheduleRemove'; Computers = $pcs; Payload = @{}; Credential = $script:RemoteCred } -Title 'App-Updates Zeitplan' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished { param($j) }
+                    Start-EngineJob -Command 'Start-HMAuScheduleJob -Ctx $Ctx -Job $Job' -Ctx @{ Op = 'ScheduleRemove'; Computers = $pcs; Payload = @{}; Credential = (Get-HMCredForAll $pcs) } -Title 'App-Updates Zeitplan' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished { param($j) }
                 } }
         )
     }
@@ -539,7 +539,7 @@ function Start-HMAuInstall([string]$Computer, $Items) {
     if (-not $its.Count) { if (Get-Command Complete-HMInstallQueue -ErrorAction SilentlyContinue) { Complete-HMInstallQueue $false }; return }
     $k = if (Test-HMIsLocal $Computer) { "$env:COMPUTERNAME".ToUpper() } else { "$Computer".Trim().ToUpper() }
     $byPc = @{ $k = @{ UserSid = ''; UserAccount = ''; Items = @($its | ForEach-Object { [pscustomobject]@{ Id = "$($_.Id)"; Name = "$($_.Name)"; Source = 'winget'; Installed = ''; Available = 'neu'; Unknown = $false; Scope = 'Machine' } }) } }
-    $ctx = @{ Op = 'Install'; ByPc = $byPc; Running = @(); ProcDecisions = @{}; Credential = $script:RemoteCred }
+    $ctx = @{ Op = 'Install'; ByPc = $byPc; Running = @(); ProcDecisions = @{}; Credential = (Get-HMCredFor $Computer) }
     Start-EngineJob -Command 'Start-HMAppUpdate -Ctx $Ctx -Job $Job' -Ctx $ctx -Title 'WinGet installieren' -ScriptFiles @($script:Engine, $script:AuEngine) -OnFinished {
         param($j)
         if ($j.Result -and $j.Result.Items) { Add-HMAuHistory @($j.Result.Items) }

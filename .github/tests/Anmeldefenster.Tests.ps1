@@ -19,7 +19,7 @@ BeforeAll {
     . ([scriptblock]::Create($script:XamlSrc))
     $script:MainText = [IO.File]::ReadAllText((Join-Path $script:Root 'HUMig.ps1'))
     $script:Sta = ([Threading.Thread]::CurrentThread.ApartmentState -eq 'STA')
-    $script:LongText = 'In der Anmeldeinformationsverwaltung von PC001\HUAdmin fuer DM-MINI01.lan speichern - HUMig fragt dann nicht mehr'
+    $script:LongText = 'In der Anmeldeinformationsverwaltung von PC-A\Admin fuer PC-TEST.lan speichern - HUMig fragt dann nicht mehr'
     if ($script:Sta) { Add-Type -AssemblyName PresentationFramework }
 }
 
@@ -78,7 +78,7 @@ Describe 'Anmeldefenster: Rueckgabe von Show-HMCredentialBox' {
     It 'ohne SaveText bleibt der Rueckgabeweg: nackte PSCredential, Rueckfall Get-Credential unveraendert' {
         $script:BoxSrc | Should -Match '(?s)if \(-not \$withSave\) \{ return \$cred \}'
         $script:BoxSrc | Should -Match "if \(\`$PSVersionTable\.PSEdition -ne 'Desktop'\) \{ return \`$null \}"
-        $script:BoxSrc | Should -Match 'if \(\$withSave -and \$gc\) \{ return \[pscustomobject\]@\{ Credential = \$gc; Save = \$false \} \}'
+        $script:BoxSrc | Should -Match 'if \(\$withSave -and \$gc\) \{ return \[pscustomobject\]@\{ Credential = \$gc; Save = \[bool\]\$SaveChecked \} \}'
         $script:BoxSrc | Should -Match 'return \[pscustomobject\]@\{ Credential = \$cred; Save = \(\$w\.FindName\(''chkSave''\)\.IsChecked -eq \$true\) \}'
         # Rueckfall auf Get-Credential nur beim Laden der XAML, nicht nach dem Anzeigen
         $script:BoxSrc.IndexOf('Get-Credential -Message') | Should -BeLessThan $script:BoxSrc.IndexOf('ShowDialog')

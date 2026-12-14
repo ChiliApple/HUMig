@@ -1470,10 +1470,17 @@ function Get-HMSavedCredList {
     return $res
 }
 # Typ-2-Eintrag wie 'cmdkey /add:<Server> /user:<Benutzer> /pass:<Kennwort>' (nur wenn HUMig unter dem Desktop-Benutzer laeuft).
-# '' = ok, sonst Text. Ein vorhandener Typ-2-Eintrag gleichen Namens wird wie bei cmdkey ersetzt.
+# '' = ok, sonst Text. Ein vorhandener Typ-2-Eintrag gleichen Namens wird nur ersetzt, wenn er von HUMig stammt (Kennzeichnung)
+# oder denselben Benutzernamen hat (gleiche Anmeldung, wie bei cmdkey /add). Ein Eintrag mit anderem Benutzer (z.B. eigene
+# Netzlaufwerk-Anmeldung des Benutzers) bleibt unangetastet.
 function Save-HMExplorerCredDirect([string]$Server, [System.Management.Automation.PSCredential]$Cred) {
     $s = "$Server".Trim()
     if (-not $s) { return 'Kein Servername angegeben' }
+    if (-not $Cred -or -not "$($Cred.UserName)".Trim()) { return 'Kein Benutzername angegeben' }
+    try { $old = Get-HMCredInfo $s 2 } catch { return 'Anmeldeinformationsverwaltung nicht lesbar' }
+    if ($old -and $old.Comment -cne $script:HMSavedCredMark -and "$($old.UserName)".Trim() -ine "$($Cred.UserName)".Trim()) {
+        return "Fuer $s ist schon ein anderer Eintrag gespeichert (Benutzer $($old.UserName)) - nicht ueberschrieben; entfernen unter Werkzeuge > Gespeicherte Anmeldedaten"
+    }
     return (Write-HMCredEntry $s 2 $Cred)
 }
 
@@ -1659,6 +1666,8 @@ function Get-HMTargetEnv {
             # ohne Profil (Restore nur der Computer-Module): keine Profilpfade
             PROFILE = $pp; APPDATA = $(if ($pp) { Join-Path $pp 'AppData\Roaming' } else { '' }); LOCALAPPDATA = $(if ($pp) { Join-Path $pp 'AppData\Local' } else { '' })
             APPDATA_REDIRECTED = $false
+            # $true nur, wenn "User Shell Folders" des Benutzers wirklich gelesen wurden (sonst sind APPDATA/LOCALAPPDATA nur der Standardpfad)
+            USF_READ = $false
         }
         if ($s) {
             $usf = "Registry::HKEY_USERS\$s\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
@@ -1673,12 +1682,14 @@ function Get-HMTargetEnv {
                         if ($v -notmatch '%') { $e[$pair[1]] = $v; if ($v.StartsWith('\\')) { $e.APPDATA_REDIRECTED = $true } }
                     }
                 }
+                $e.USF_READ = $true
             } catch { }
         }
         $e
     } @($Sid, $ProfilePath)
     $h = @{}
     foreach ($k in @('SYSTEMDRIVE','WINDIR','PROGRAMDATA','PROGRAMFILES','PROGRAMFILESX86','PUBLIC','PROFILE','APPDATA','LOCALAPPDATA','APPDATA_REDIRECTED')) { $h[$k] = $r.$k }
+    $h.USF_READ = [bool]$r.USF_READ
     if (-not $h.PROGRAMFILESX86) { $h.PROGRAMFILESX86 = $h.PROGRAMFILES }
     return $h
 }
@@ -1709,10 +1720,11 @@ function Resolve-HMRegKey {
 function Invoke-HMPathProbe([string]$Path, [string]$StopAt) {
     try { Initialize-HMFsMove; return [int][HMFs.Mover]::Probe($Path, $StopAt) } catch { return -1 }
 }
-# $HiveKnown = $false: Benutzer-Registry nicht geladen. Eine Umleitung von AppData (User Shell Folders) ist dann nicht lesbar, ein
-# Fehlen unter {APPDATA}/{LOCALAPPDATA} ist deshalb nicht sicher (-1 statt 0).
+# Ein Fehlen unter {APPDATA}/{LOCALAPPDATA} ist nur sicher (0), wenn $TEnv.USF_READ = $true ist (Get-HMTargetEnv hat "User Shell Folders"
+# beim Pruefen wirklich gelesen). Sonst ist der Pfad nur der Standardpfad, eine Umleitung waere unbemerkt: -1 statt 0.
+# Der Zustand des Profils beim Verbinden zaehlt nicht, nur das Ergebnis des Lesens im Pruef-Lauf.
 function Get-HMItemPresence {
-    param([hashtable]$Ctx, [hashtable]$TEnv, $Item, [bool]$HiveKnown = $true)
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Item)
     try {
         if ("$($Item.Type)" -notin @('Folder', 'Files')) { return -1 }
         $raw = "$($Item.Path)"
@@ -1729,7 +1741,7 @@ function Get-HMItemPresence {
         }
         $r = [int](Invoke-HMPathProbe (Convert-HMPath $Ctx $local) (Convert-HMPath $Ctx $base))
         if ($r -ne 1 -and $r -ne 0) { return -1 }
-        if ($r -eq 0 -and -not $HiveKnown -and $raw -match '^\{(APPDATA|LOCALAPPDATA)\}') { return -1 }
+        if ($r -eq 0 -and $TEnv['USF_READ'] -ne $true -and $raw -match '\{(APPDATA|LOCALAPPDATA)\}') { return -1 }
         return $r
     } catch { return -1 }
 }
@@ -1742,9 +1754,9 @@ function Resolve-HMPresenceState([int[]]$Results) {
     return 'Absent'
 }
 function Get-HMModulePresence {
-    param([hashtable]$Ctx, [hashtable]$TEnv, $Module, [bool]$HiveKnown = $true)
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Module)
     try {
-        $res = @(foreach ($it in @($Module.Items | Where-Object { $_ })) { [int](Get-HMItemPresence -Ctx $Ctx -TEnv $TEnv -Item $it -HiveKnown $HiveKnown) })
+        $res = @(foreach ($it in @($Module.Items | Where-Object { $_ })) { [int](Get-HMItemPresence -Ctx $Ctx -TEnv $TEnv -Item $it) })
         return (Resolve-HMPresenceState $res)
     } catch { return 'Unknown' }
 }

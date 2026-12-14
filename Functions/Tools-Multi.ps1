@@ -37,19 +37,42 @@ $script:RS_ADComputers = {
         $all.Dispose()
     } catch { "FEHLER: $($_.Exception.Message)" }
 }
+# Anmeldedaten fuer einen Remote-Aufruf an einen bestimmten PC. Stammen die gesetzten Anmeldedaten aus der Anmeldeinformationsverwaltung
+# (HMCredFromStore = PC, fuer den sie gespeichert sind), gelten sie NUR fuer diesen PC: fuer jeden anderen PC kommt $null (eigene
+# Anmeldung), sonst ginge das Kennwort von PC A an PC B. Eingetippte Anmeldedaten (HMCredFromStore leer) gelten wie bisher fuer jeden PC.
+# Gleiche Normalisierung wie Use-HMSavedCredForConnect (Trim, gross).
+function Get-HMCredFor([string]$Comp) {
+    if (-not $script:RemoteCred) { return $null }
+    $st = "$($script:HMCredFromStore)"
+    if ($st -and $st -ne "$Comp".Trim().ToUpper()) { return $null }
+    return $script:RemoteCred
+}
+# Wie Get-HMCredFor fuer mehrere PCs (ein Auftrag mit einer Anmeldung fuer alle): nur wenn die Anmeldedaten fuer JEDEN der entfernten PCs
+# gelten. Der lokale PC und leere Namen zaehlen nicht (dafuer braucht der Auftrag keine Anmeldedaten).
+function Get-HMCredForAll($Comps) {
+    if (-not $script:RemoteCred) { return $null }
+    if (-not "$($script:HMCredFromStore)") { return $script:RemoteCred }
+    foreach ($c in @($Comps)) {
+        if (-not "$c".Trim()) { continue }
+        $loc = $false; try { $loc = [bool](Test-HMIsLocal "$c") } catch { }
+        if ($loc) { continue }
+        if (-not (Get-HMCredFor "$c")) { return $null }
+    }
+    return $script:RemoteCred
+}
 $script:ADLoaded = $false
 $script:ADError = ''
 function Start-HMADLoad([scriptblock]$Then, [switch]$Force) {
     if ($script:ADLoaded -and -not $Force) { & $Then; return }
     $srv = "$($script:Settings.ADServer)".Trim()
-    $cred = $script:RemoteCred
+    $cred = Get-HMCredFor $srv
     if ($srv -and -not $cred) {
         $inDomain = $true
         try { $inDomain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch { }
         if (-not $inDomain) {
             $cred = Get-Credential -Message "Anmeldedaten fuer das AD ($srv), z.B. DOMAENE\Administrator - gilt auch fuer Remote-Zugriffe dieser Sitzung"
             if (-not $cred) { $script:ADComputers = @(); $script:ADLoaded = $true; $script:ADError = 'keine Anmeldedaten'; & $Then; return }
-            $script:RemoteCred = $cred; $script:HMCredFromStore = ''
+            $script:RemoteCred = $cred; $script:HMCredFromStore = ''; $script:HMCredFor = ''
         }
     }
     Out-Console "Computer aus dem Active Directory laden$(if ($srv) { " ($srv)" }) ..." 'Info'
@@ -364,7 +387,7 @@ function Invoke-HMMultiRemote {
             if ($job.State -in 'Completed', 'Failed', 'Stopped') { try { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } catch { } }
         }
         $out -join "`n"
-    } -ArgumentList @(($Hosts -join '|'), $Script.ToString(), $Arguments, ($total - 60), $script:RemoteCred) -TimeoutSec $total -State @{ Title = $Title; Hosts = $Hosts; OnRows = $OnRows } -OnComplete {
+    } -ArgumentList @(($Hosts -join '|'), $Script.ToString(), $Arguments, ($total - 60), (Get-HMCredForAll $Hosts)) -TimeoutSec $total -State @{ Title = $Title; Hosts = $Hosts; OnRows = $OnRows } -OnComplete {
         param($result, $st)
         $r = "$result".Trim()
         if ($r -match '^FEHLER:') { Out-Console "$($st.Title): $r" 'Error'; return }
@@ -446,7 +469,7 @@ function Start-HMEnableRemoteMulti([string[]]$Hosts) {
         }
         $pool.Close(); $pool.Dispose()
         $out -join "`n"
-    } -ArgumentList @($Hosts, $script:RS_EnableAllJob.ToString(), $script:HMEnableAllClientScript, $script:RemoteCred) -TimeoutSec 900 -OnComplete {
+    } -ArgumentList @($Hosts, $script:RS_EnableAllJob.ToString(), $script:HMEnableAllClientScript, (Get-HMCredForAll $Hosts)) -TimeoutSec 900 -OnComplete {
         param($r)
         $rows = New-Object System.Collections.Generic.List[object]
         foreach ($l in ("$r" -split "`r?`n")) { if ($l -match '^R:([^\t]*)\t(.*)$') { $t = $Matches[2]; $rows.Add(@($Matches[1], $(if ($t -match 'FEHLER') { 'FEHLER' } elseif ($t -match 'WARN') { 'WARN' } else { 'OK' }), (Format-RemoteError $t -Remote))) } }
@@ -516,17 +539,19 @@ function Start-HMRemoteShell([bool]$Cmd) {
     if (Test-HMIsLocal $c) { Out-Console 'Lokaler PC gewaehlt - Remote-Konsole nur fuer andere PCs.' 'Warning'; return }
     if ($Cmd) {
         Out-Console "Remote-CMD (winrs) zu $c ..." 'Info'
-        $u = if ($script:RemoteCred) { " -u:$($script:RemoteCred.UserName)" } else { '' }
+        $rc = Get-HMCredFor $c
+        $u = if ($rc) { " -u:$($rc.UserName)" } else { '' }
         Start-Process cmd.exe -ArgumentList '/k', "title winrs $c & winrs -r:$c$u cmd"
     } else {
         Out-Console "Remote-PowerShell zu $c ..." 'Info'
         $cq = "$c".Replace("'", "''")
         $cmdText = "Enter-PSSession -ComputerName '$cq'"
-        if ($script:RemoteCred) {
+        $rc = Get-HMCredFor $c
+        if ($rc) {
             # Anmeldedaten verschluesselt (nur fuer dieses Windows-Konto lesbar) uebergeben; das neue Fenster liest und loescht die Datei
-            $f = New-HMCredHandoff $script:RemoteCred
+            $f = New-HMCredHandoff $rc
             if ($f) { $fq = $f.Replace("'", "''"); $cmdText = "`$hmc = Import-Clixml -LiteralPath '$fq'; Remove-Item -LiteralPath '$fq' -Force -ErrorAction SilentlyContinue; Enter-PSSession -ComputerName '$cq' -Credential `$hmc" }
-            else { $cmdText = "Enter-PSSession -ComputerName '$cq' -Credential (Get-Credential -UserName '$("$($script:RemoteCred.UserName)".Replace("'", "''"))' -Message 'Kennwort fuer $cq')" }
+            else { $cmdText = "Enter-PSSession -ComputerName '$cq' -Credential (Get-Credential -UserName '$("$($rc.UserName)".Replace("'", "''"))' -Message 'Kennwort fuer $cq')" }
         }
         Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', $cmdText
     }
@@ -698,7 +723,7 @@ function Open-HMDrivePath([string]$Path) {
     # Anmeldedaten von HUMig nicht. Laeuft HUMig angehoben mit eigenen Anmeldedaten fuer einen anderen PC, wird beim Verbinden
     # gefragt (Request-HMExplorerAccess). Wurde dort nichts gefragt (Sitzung ohne eigenen Klick auf Verbinden), kommt die Frage hier.
     # Ist sie fuer diesen PC schon beantwortet (Speichern, Nur bis Abmeldung, Nicht noetig), oeffnet sich direkt der Explorer.
-    if ("$Path" -match '^\\\\([^\\]+)\\' -and $script:RemoteCred -and (Test-HMElevated) -and -not (Test-HMIsLocal $Matches[1])) {
+    if ("$Path" -match '^\\\\([^\\]+)\\' -and (Get-HMCredFor $Matches[1]) -and (Test-HMElevated) -and -not (Test-HMIsLocal $Matches[1])) {
         if (Request-HMExplorerAccess $Matches[1] $Path) { return }
     }
     try { Start-Process -FilePath explorer.exe -ArgumentList "`"$Path`"" } catch { Out-Console "Oeffnen nicht moeglich: $($_.Exception.Message)" 'Error' }
@@ -782,16 +807,31 @@ function Test-HMDesktopIsOwnAccount {
 }
 # Desktop-Konto im Vergleich zu HUMig: Relation Other (anderes Konto), Same (dasselbe Konto), Unknown (nicht lesbar); Name des Desktop-Kontos
 function Get-HMExplorerContext {
+    # Zwischenspeicher je Sitzung: Der Desktop-Benutzer aendert sich, solange HUMig laeuft, nicht. Die CIM-Abfragen (GetOwnerSid je
+    # explorer.exe, rund 1 s) laufen im UI-Thread, deshalb nur einmal. Nur erfolgreiche Ergebnisse (Other, Same) werden gemerkt.
+    if ($script:HMExplorerContext) { return $script:HMExplorerContext }
     $sid = ''
     try { $sid = "$(Get-HMDesktopUserSid)" } catch { }
-    if ($sid) { $n = "$(Get-HMDesktopUserName)"; if (-not $n) { $n = $sid }; return @{ Relation = 'Other'; Name = $n } }
-    if (Test-HMDesktopIsOwnAccount) { $own = ''; try { $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }; return @{ Relation = 'Same'; Name = $own } }
+    if ($sid) { $n = "$(Get-HMDesktopUserName)"; if (-not $n) { $n = $sid }; $script:HMExplorerContext = @{ Relation = 'Other'; Name = $n }; return $script:HMExplorerContext }
+    if (Test-HMDesktopIsOwnAccount) { $own = ''; try { $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }; $script:HMExplorerContext = @{ Relation = 'Same'; Name = $own }; return $script:HMExplorerContext }
     return @{ Relation = 'Unknown'; Name = '' }
+}
+# Wurde die Explorer-Frage fuer diesen PC und Benutzer in dieser Sitzung schon beantwortet? Die Schluessel der Sitzung enthalten
+# PC von HUMig | Desktop-Konto | Server | Benutzer; das Desktop-Konto bleibt waehrend der Sitzung gleich, deshalb zaehlt jeder Treffer
+# auf Server und Benutzer - ohne den Desktop-Benutzer zu ermitteln (CIM).
+function Test-HMExplorerAnsweredThisSession([string]$Server, [string]$User) {
+    if (-not $script:HMUserExplorerDone -or -not $script:HMUserExplorerDone.Count) { return $false }
+    $sv = "$Server".ToUpper(); $us = "$User".ToUpper(); $pc = "$env:COMPUTERNAME".ToUpper()
+    foreach ($k in @($script:HMUserExplorerDone.Keys)) {
+        $p = "$k".Split('|')
+        if ($p.Count -eq 4 -and $p[0] -eq $pc -and $p[2] -eq $sv -and $p[3] -eq $us) { return $true }
+    }
+    return $false
 }
 # Soll HUMig nach dem Verbinden wegen des Explorers fragen? Nur nach eigenem Klick (nicht bei automatischem Neuladen), mit
 # Anmeldedaten fuer einen anderen PC und angehoben
 function Test-HMAskExplorerAtConnect([bool]$UserStarted, [string]$Comp) {
-    return [bool]($UserStarted -and $script:RemoteCred -and "$Comp".Trim() -and -not (Test-HMIsLocal $Comp) -and (Test-HMElevated))
+    return [bool]($UserStarted -and (Get-HMCredFor $Comp) -and "$Comp".Trim() -and -not (Test-HMIsLocal $Comp) -and (Test-HMElevated))
 }
 # Ordner fuer die Befehlsdatei: anlegen mit festen Rechten bzw. vorhandenen pruefen (keine Verknuepfung, vertrauenswuerdiger
 # Besitzer, fuer Benutzer nicht beschreibbar). '' = nicht sicher moeglich
@@ -808,8 +848,12 @@ function Get-HMUserExplorerDir {
 # Ohne -Path (beim Verbinden): nichts wird geoeffnet. Mit -Path (Klick auf ein Laufwerk): $true = Konsole mit Explorer ist gestartet,
 # $false = der Aufrufer oeffnet den Explorer direkt.
 function Request-HMExplorerAccess([string]$Comp, [string]$Path = '') {
-    if (-not $script:RemoteCred -or -not "$Comp".Trim()) { return $false }
-    $user = "$($script:RemoteCred.UserName)"
+    # nur mit Anmeldedaten, die fuer DIESEN PC gelten (gespeicherte Anmeldedaten eines anderen PCs nie als Eintrag fuer diesen schreiben)
+    $cred = Get-HMCredFor $Comp
+    if (-not $cred -or -not "$Comp".Trim()) { return $false }
+    $user = "$($cred.UserName)"
+    # in dieser Sitzung fuer diesen PC und diesen Benutzer schon beantwortet: nichts abfragen (kein CIM-Zugriff im UI-Thread)
+    if (Test-HMExplorerAnsweredThisSession $Comp $user) { return $false }
     $cx = Get-HMExplorerContext
     # Desktop-Konto nicht lesbar: beim Verbinden nichts tun, der Klick auf ein Laufwerk bleibt der Rueckfall
     if ($cx.Relation -eq 'Unknown' -and -not $Path) { return $false }
@@ -825,7 +869,7 @@ function Request-HMExplorerAccess([string]$Comp, [string]$Path = '') {
         Out-Console "Explorer: fuer $Comp wird nicht mehr gefragt (Nicht noetig) - der Explorer fragt selbst nach dem Kennwort" 'Info'
         return $false
     }
-    $err = "$(Save-HMExplorerCredDirect $Comp $script:RemoteCred)"
+    $err = "$(Save-HMExplorerCredDirect $Comp $cred)"
     if ($err) {
         $script:HMUserExplorerDone[$key] = 'failed'
         Out-Console "Explorer: Speichern der Anmeldedaten fuer $Comp nicht moeglich: $err - der Explorer fragt selbst nach dem Kennwort" 'Warning'
@@ -838,7 +882,9 @@ function Request-HMExplorerAccess([string]$Comp, [string]$Path = '') {
 # Anderes Konto: Anmeldekonsole unter dem Desktop-Benutzer. -NoExplorer: kein Explorer-Fenster am Ende (Frage beim Verbinden).
 # $true = erledigt (Konsole gestartet, oder Nicht noetig ohne Pfad), $false = der Aufrufer oeffnet direkt den Explorer.
 function Start-HMUserExplorer([string]$Server, [string]$Path, [switch]$NoExplorer, [string]$DesktopName = '') {
-    $user = "$($script:RemoteCred.UserName)"
+    $cred = Get-HMCredFor $Server
+    if (-not $cred) { return $false }
+    $user = "$($cred.UserName)"
     $key = Get-HMExplorerKey $Server $user $DesktopName
     if ($script:HMUserExplorerDone.ContainsKey($key) -or (Get-HMExplorerKind $key)) { return $false }
     if ("$Server$user$Path" -match '["&|<>^%!]') { Out-Console "Explorer: Name, Benutzer oder Pfad enthaelt Zeichen, die in der Anmeldekonsole nicht gehen - Explorer fragt selbst" 'Warning'; return $false }
@@ -913,7 +959,7 @@ function Show-HMDriveMenu {
             [pscustomobject]@{ Disks = $disks; Usb = @($usb.Keys); Shares = $shares; Error = $null }
         } catch { [pscustomobject]@{ Disks = @(); Usb = @(); Shares = @(); Error = $_.Exception.Message } }
         finally { if ($cs) { Remove-CimSession $cs -ErrorAction SilentlyContinue } }
-    } -ArgumentList @($c, $script:RemoteCred, [bool](Test-HMIsLocal $c)) -TimeoutSec 60 -State $c -OnComplete {
+    } -ArgumentList @($c, (Get-HMCredFor $c), [bool](Test-HMIsLocal $c)) -TimeoutSec 60 -State $c -OnComplete {
         param($r, $comp)
         if ($r -is [string] -or -not $r) { Out-Console "Laufwerke von ${comp}: $r" 'Error'; return }
         if ($r.Error) { Out-Console "Laufwerke von $comp nicht lesbar: $($r.Error) - Abhilfe: Fernwartung aktivieren" 'Error'; return }

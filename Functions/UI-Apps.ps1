@@ -85,7 +85,7 @@ function Get-HMSoftwareAsync([string]$Computer, [string]$Sid, [scriptblock]$OnDo
             }
             @($r | ForEach-Object { "SW:$($_.Name)|$($_.Version)|$($_.Publisher)|$($_.Scope)" -replace "[\r\n]", ' ' })
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($Computer, $script:RemoteCred, $script:HMSoftwareScript.ToString(), $Sid, [bool]$IncludeAppx) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
+    } -ArgumentList @($Computer, (Get-HMCredFor $Computer), $script:HMSoftwareScript.ToString(), $Sid, [bool]$IncludeAppx) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
         param($r, $st)
         $lines = @($r)
         if ($lines.Count -eq 1 -and "$($lines[0])" -match '^FEHLER: ') { & $st.On $null $st; return }
@@ -219,12 +219,12 @@ function Start-HMFixedDetect([switch]$Force) {
     $data = @(foreach ($m in $mods) { [pscustomobject]@{ Id = "$($m.Id)"; Items = @(foreach ($i in @($m.Items | Where-Object { $_ })) { [pscustomobject]@{ Type = "$($i.Type)"; Path = "$($i.Path)" } }) } })
     $script:FixedDetectPending = $key
     Invoke-AsyncCommand -ScriptBlock {
-        param($eng, $comp, $cred, $sid, $pp, $hive, $mods)
+        param($eng, $comp, $cred, $sid, $pp, $mods)
         . $eng
         $c = @{ Computer = $comp; IsRemote = -not (Test-HMIsLocal $comp); Credential = $cred }
         try { $tenv = Get-HMTargetEnv $c $sid $pp } catch { return "FEHLER: $($_.Exception.Message)" }
-        foreach ($m in @($mods)) { "$($m.Id)|$(Get-HMModulePresence -Ctx $c -TEnv $tenv -Module $m -HiveKnown $hive)" }
-    } -ArgumentList @($script:Engine, $comp, $script:RemoteCred, "$($p.SID)", "$($p.LocalPath)", [bool]($p.Loaded -or $p.Interactive), $data) -TimeoutSec $script:FixedDetectSec -State @{ Key = $key; Who = "$($p.Account)" } -OnComplete {
+        foreach ($m in @($mods)) { "$($m.Id)|$(Get-HMModulePresence -Ctx $c -TEnv $tenv -Module $m)" }   # ob AppData umgeleitet ist, sagt $tenv.USF_READ (im Lauf gelesen), nicht der Profilzustand beim Verbinden
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp), "$($p.SID)", "$($p.LocalPath)", $data) -TimeoutSec $script:FixedDetectSec -State @{ Key = $key; Who = "$($p.Account)" } -OnComplete {
         param($r, $st)
         Complete-HMFixedDetect $r $st
     }

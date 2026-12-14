@@ -38,6 +38,8 @@ function Show-HMDialogBox {
         elseif ($o) { [System.Windows.MessageBox]::Show($o, $Text, $Title, $Mode, $img) }
         elseif ($def) { [System.Windows.MessageBox]::Show($Text, $Title, $Mode, $img, $def) }
         else { [System.Windows.MessageBox]::Show($Text, $Title, $Mode, $img) }
+        # Windows-Meldung unterscheidet X/Esc nicht vom Abbrechen-Knopf: mit -CloseResult gilt beides als "nicht entschieden"
+        if ($CloseResult -and "$r" -in @('Cancel', 'None')) { return $CloseResult }
         return "$r"
     }
     if (-not $o) { return (& $fallback) }
@@ -175,7 +177,7 @@ function Get-HMCredBoxXaml([string]$SaveText = '') {
 '@
     if ("$SaveText".Trim()) {
         $t = [System.Security.SecurityElement]::Escape("$SaveText".Trim())
-        $tip = 'Kennwort verschluesselt in der Windows-Anmeldeinformationsverwaltung dieses Kontos. Entfernen: Werkzeuge &gt; Gespeicherte Anmeldedaten.'
+        $tip = 'Kennwort verschluesselt in der Windows-Anmeldeinformationsverwaltung dieses Kontos. Lesen koennen es Programme, die unter demselben Windows-Konto laufen wie HUMig. Entfernen: Werkzeuge &gt; Gespeicherte Anmeldedaten.'
         $chk = '<CheckBox x:Name="chkSave" Foreground="#FFCDD6F4" FontSize="13" Margin="0,10,0,0" VerticalContentAlignment="Top" Cursor="Hand" ToolTip="' + $tip + '"><TextBlock Text="' + $t + '" TextWrapping="Wrap" MaxWidth="450" Foreground="#FFCDD6F4" FontSize="13"/></CheckBox>'
         $x = $x.Replace('<!--HMSAVE-->', $chk)
         # das Kennwort wird dann gemerkt, wenn der Haken gesetzt ist: der Hinweis "wird nicht gespeichert" waere falsch
@@ -199,7 +201,7 @@ function Show-HMCredentialBox {
         if ($PSVersionTable.PSEdition -ne 'Desktop') { return $null }
         try {
             if ($UserName) { $gc = Get-Credential -UserName $UserName -Message $Text } else { $gc = Get-Credential -Message $Text }
-            if ($withSave -and $gc) { return [pscustomobject]@{ Credential = $gc; Save = $false } }
+            if ($withSave -and $gc) { return [pscustomobject]@{ Credential = $gc; Save = [bool]$SaveChecked } }
             return $gc
         } catch { return $null }
     }

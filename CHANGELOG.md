@@ -8,7 +8,7 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
   - Gespeichert wird erst, wenn das Verbinden geklappt hat.
   - Beim nächsten Verbinden mit diesem PC nimmt HUMig die gespeicherten Daten, auch nach einem Neustart. Die Konsole sagt, dass sie aus der Anmeldeinformationsverwaltung kommen.
   - Stimmt das Kennwort nicht mehr, kommt einmal das Anmeldefenster mit gesetztem Haken. Das neue Kennwort ersetzt dann das alte. Ohne Haken wird der Eintrag nach dem Verbinden entfernt.
-  - Gespeicherte Daten eines PCs werden nie für einen anderen PC verwendet.
+  - Gespeicherte Daten eines PCs werden nie für einen anderen PC verwendet, auch nicht von Werkzeugen und App-Updates. Wechselt man zu einem PC mit eigenem gespeicherten Eintrag, nimmt HUMig diesen.
 - **Explorer-Frage beim Verbinden:** Hat HUMig eigene Anmeldedaten für einen anderen PC und läuft es mit Administratorrechten, fragt es gleich nach dem Verbinden einmal, wie sich der Explorer anmelden soll. Bisher kam die Frage erst beim ersten Öffnen eines Ordners.
   - Läuft HUMig unter demselben Konto wie der Desktop, speichert "Speichern" die Anmeldedaten direkt für den Explorer, ohne zweite Kennworteingabe.
   - Läuft HUMig unter einem anderen Konto, öffnet sich wie bisher die Anmeldekonsole unter dem Desktop-Konto, nur ohne Explorer-Fenster am Ende.
@@ -31,6 +31,8 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 ### 🚧 Grenzen
 - Läuft HUMig unter einem anderen Konto als der Desktop, gibt man das Kennwort für den Explorer einmal je PC zusätzlich in der Konsole ein. HUMig kann es aus Sicherheitsgründen nicht an das andere Konto weitergeben.
 - Die gespeicherten Anmeldedaten gelten nur für das Konto, unter dem HUMig läuft, und nur an diesem PC.
+- Gespeicherte Anmeldedaten kann jedes Programm lesen, das unter demselben Windows-Konto läuft wie HUMig. Am sichersten läuft HUMig deshalb unter einem eigenen Admin-Konto, nicht unter dem Konto, mit dem man täglich arbeitet.
+- Aufträge für mehrere PCs nutzen gespeicherte Anmeldedaten nur, wenn sie für alle PCs der Liste gelten, sonst die eigene Anmeldung.
 
 ### ✅ Qualität
 - Tests: TESTZAHL bestanden

@@ -67,7 +67,7 @@ Describe 'Anmeldespeicher: Typ 1 (HUMig-Eintrag)' {
     AfterEach { Remove-TestEntries }
 
     It 'Ziel: Vorsatz plus grosser, gekuerzter Name, leer bleibt leer' {
-        Get-HMSavedCredTarget '  dm-mini01.lan ' | Should -Be 'HUMig:DM-MINI01.LAN'
+        Get-HMSavedCredTarget '  pc-test.lan ' | Should -Be 'HUMig:PC-TEST.LAN'
         Get-HMSavedCredTarget '' | Should -Be ''
         Get-HMSavedCredTarget $null | Should -Be ''
     }
@@ -149,10 +149,10 @@ Describe 'Anmeldespeicher: Typ 2 (wie cmdkey /add) und altes Aufraeumen' {
     AfterEach { $env:LOCALAPPDATA = $script:OldLocal; Remove-TestEntries }
 
     It 'legt einen Typ-2-Eintrag an: Ziel genau wie angegeben, Benutzer stimmt, Blob beim Lesen leer, Kennzeichnung gesetzt' {
-        Save-HMExplorerCredDirect $script:H (New-TestCred 'DM-MINI01\HUAdmin' 'Kennwort1') | Should -Be ''
+        Save-HMExplorerCredDirect $script:H (New-TestCred 'PC-TEST\Admin' 'Kennwort1') | Should -Be ''
         $raw = Get-RawCred $script:H 2
         $raw | Should -Not -BeNullOrEmpty
-        $raw.User | Should -Be 'DM-MINI01\HUAdmin'
+        $raw.User | Should -Be 'PC-TEST\Admin'
         $raw.BlobSize | Should -Be 0
         $raw.Comment | Should -Be 'HUMig Anmeldedaten'
         Get-RawCred $script:H 1 | Should -BeNullOrEmpty

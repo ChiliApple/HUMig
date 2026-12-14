@@ -9,6 +9,8 @@
 $script:StaD = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA')
 
 BeforeAll {
+    # Anmeldedaten je PC (Tools-Multi.ps1, 2.1.40): hier immer die gesetzten
+    function Get-HMCredFor([string]$Comp) { return $script:RemoteCred }
     $script:Root = $(if ($env:HMFW_ROOT) { $env:HMFW_ROOT } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent })
     function Get-FwAst([string]$Rel) {
         $tk = $null; $er = $null
@@ -25,7 +27,7 @@ BeforeAll {
     $asg = $script:EngAst.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and $x.Left.Extent.Text -eq '$script:HMFsMoveCs' }, $true)
     $script:HMFsMoveCs = $asg.Right.Expression.Value
     $src = @()
-    foreach ($n in @('Initialize-HMFsMove', 'Resolve-HMToken', 'Convert-HMPath', 'Invoke-HMPathProbe', 'Get-HMItemPresence', 'Resolve-HMPresenceState', 'Get-HMModulePresence')) { $src += Get-FwFunction $script:EngAst $n }
+    foreach ($n in @('Initialize-HMFsMove', 'Resolve-HMToken', 'Convert-HMPath', 'Invoke-HMPathProbe', 'Get-HMItemPresence', 'Resolve-HMPresenceState', 'Get-HMModulePresence', 'Invoke-HMTarget', 'Get-HMTargetEnv')) { $src += Get-FwFunction $script:EngAst $n }
     foreach ($n in @('Get-HMFixedKey', 'Get-HMFixedProgramModules', 'Test-HMPresetIncludes', 'Set-HMAbsentModules', 'ConvertFrom-HMFixedResult', 'Complete-HMFixedDetect', 'Start-HMFixedDetect')) { $src += Get-FwFunction $script:AppAst $n }
     $src += Get-FwFunction $script:MainAst 'Get-HMCheckedBackupIds'
     . ([scriptblock]::Create(($src -join "`n")))
@@ -63,7 +65,7 @@ Describe 'Eintrag und Modul mit gestellter Probe' {
             if ($script:Answers.ContainsKey($Path)) { return $script:Answers[$Path] }
             return -1
         }
-        $script:Env = @{ SYSTEMDRIVE = 'C:'; PROGRAMFILESX86 = 'C:\Program Files (x86)'; PROFILE = 'C:\Users\u'; APPDATA = 'C:\Users\u\AppData\Roaming'; LOCALAPPDATA = 'C:\Users\u\AppData\Local' }
+        $script:Env = @{ SYSTEMDRIVE = 'C:'; PROGRAMFILESX86 = 'C:\Program Files (x86)'; PROFILE = 'C:\Users\u'; APPDATA = 'C:\Users\u\AppData\Roaming'; LOCALAPPDATA = 'C:\Users\u\AppData\Local'; USF_READ = $true }
         $script:Ctx = @{ Computer = 'PC1'; IsRemote = $false }
         $script:Iphone = [pscustomobject]@{ Id = 'IPhone'; Items = @(
             [pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\Apple Computer\MobileSync' }
@@ -107,12 +109,32 @@ Describe 'Eintrag und Modul mit gestellter Probe' {
         Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{GIBTESNICHT}\x' }) | Should -Be -1
         $script:Calls.Count | Should -Be 0
     }
-    It 'Benutzer-Registry nicht geladen: Fehlen unter APPDATA ist nicht sicher (-1), unter PROFILE schon (0)' {
+    It 'User Shell Folders nicht gelesen (USF_READ false oder fehlt): Fehlen unter APPDATA/LOCALAPPDATA ist nicht sicher (-1), auch wenn das Profil beim Verbinden geladen war' {
         $script:Answers['C:\Users\u\AppData\Roaming\KeePass'] = 0
+        $script:Answers['C:\Users\u\AppData\Local\KeePass'] = 0
+        $envNo = $script:Env.Clone(); $envNo.USF_READ = $false
+        $envMissing = $script:Env.Clone(); $envMissing.Remove('USF_READ')
+        foreach ($e in @($envNo, $envMissing)) {
+            Get-HMItemPresence -Ctx $script:Ctx -TEnv $e -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) | Should -Be -1
+            Get-HMItemPresence -Ctx $script:Ctx -TEnv $e -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{LOCALAPPDATA}\KeePass' }) | Should -Be -1
+        }
+        Get-HMModulePresence -Ctx $script:Ctx -TEnv $envNo -Module ([pscustomobject]@{ Id = 'K'; Items = @([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) }) | Should -Be 'Unknown'
+    }
+    It 'User Shell Folders gelesen (USF_READ true) und Ordner fehlt: sicher Absent (0)' {
+        $script:Answers['C:\Users\u\AppData\Roaming\KeePass'] = 0
+        Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) | Should -Be 0
+        Get-HMModulePresence -Ctx $script:Ctx -TEnv $script:Env -Module ([pscustomobject]@{ Id = 'K'; Items = @([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) }) | Should -Be 'Absent'
+    }
+    It 'PROFILE-Pfade sind unabhaengig von USF_READ: Fehlen bleibt sicher (0)' {
         $script:Answers['C:\Users\u\Apple\MobileSync'] = 0
-        Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) -HiveKnown $false | Should -Be -1
-        Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{PROFILE}\Apple\MobileSync' }) -HiveKnown $false | Should -Be 0
-        Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) -HiveKnown $true | Should -Be 0
+        $envNo = $script:Env.Clone(); $envNo.USF_READ = $false
+        Get-HMItemPresence -Ctx $script:Ctx -TEnv $envNo -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{PROFILE}\Apple\MobileSync' }) | Should -Be 0
+        Get-HMItemPresence -Ctx $script:Ctx -TEnv $script:Env -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{PROFILE}\Apple\MobileSync' }) | Should -Be 0
+    }
+    It 'Vorhandener Ordner bleibt Present, auch wenn USF_READ false ist' {
+        $script:Answers['C:\Users\u\AppData\Roaming\KeePass'] = 1
+        $envNo = $script:Env.Clone(); $envNo.USF_READ = $false
+        Get-HMItemPresence -Ctx $script:Ctx -TEnv $envNo -Item ([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\KeePass' }) | Should -Be 1
     }
     It 'Modul: beide Ordner sicher weg = Absent' {
         $script:Answers['C:\Users\u\AppData\Roaming\Apple Computer\MobileSync'] = 0
@@ -149,7 +171,7 @@ Describe 'Echte Probe im Dateisystem (TestDrive)' {
         New-Item -ItemType Directory -Path (Join-Path $script:Prof 'AppData\Roaming\KeePass') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:Prof 'AppData\Roaming\Autodesk\v1') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:Prof 'Apple') -Force | Out-Null
-        $script:LEnv = @{ SYSTEMDRIVE = 'C:'; PROFILE = $script:Prof; APPDATA = (Join-Path $script:Prof 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $script:Prof 'AppData\Local') }
+        $script:LEnv = @{ SYSTEMDRIVE = 'C:'; PROFILE = $script:Prof; APPDATA = (Join-Path $script:Prof 'AppData\Roaming'); LOCALAPPDATA = (Join-Path $script:Prof 'AppData\Local'); USF_READ = $true }
         $script:LCtx = @{ Computer = $env:COMPUTERNAME; IsRemote = $false }
     }
     It 'vorhandener Ordner: 1' {
@@ -172,6 +194,41 @@ Describe 'Echte Probe im Dateisystem (TestDrive)' {
         Get-HMModulePresence -Ctx $script:LCtx -TEnv $script:LEnv -Module $m | Should -Be 'Absent'
         New-Item -ItemType Directory -Path (Join-Path $script:Prof 'Apple\MobileSync') -Force | Out-Null
         Get-HMModulePresence -Ctx $script:LCtx -TEnv $script:LEnv -Module $m | Should -Be 'Present'
+    }
+}
+
+Describe 'Get-HMTargetEnv meldet, ob User Shell Folders wirklich gelesen wurden (USF_READ)' {
+    BeforeAll {
+        $script:TCtx = @{ Computer = $env:COMPUTERNAME; IsRemote = $false }
+        $script:MySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    }
+    It 'Schluessel nicht lesbar (unbekannte Kennung): USF_READ false, Rueckgabe sonst unveraendert (Standardpfade)' {
+        $e = Get-HMTargetEnv $script:TCtx 'S-1-5-21-1-2-3-999999' 'C:\Users\x'
+        $e.USF_READ | Should -BeFalse
+        $e.APPDATA | Should -Be 'C:\Users\x\AppData\Roaming'
+        $e.LOCALAPPDATA | Should -Be 'C:\Users\x\AppData\Local'
+        $e.APPDATA_REDIRECTED | Should -BeFalse
+        $e.PROFILE | Should -Be 'C:\Users\x'
+        $e.ContainsKey('WINDIR') | Should -BeTrue
+    }
+    It 'ohne Benutzerkennung: USF_READ false' {
+        (Get-HMTargetEnv $script:TCtx '' '').USF_READ | Should -BeFalse
+    }
+    It 'Schluessel lesbar (geladene Registry des eigenen Kontos): USF_READ true' {
+        (Get-HMTargetEnv $script:TCtx $script:MySid $env:USERPROFILE).USF_READ | Should -BeTrue
+    }
+    It 'Lesen scheitert: Ordner unter APPDATA fehlt = Unknown, auch wenn das Profil beim Verbinden geladen schien; lesbar und Ordner fehlt = Absent; PROFILE-Pfad unberuehrt' {
+        $pp = Join-Path $TestDrive 'profil'
+        New-Item -ItemType Directory -Path (Join-Path $pp 'AppData\Roaming') -Force | Out-Null
+        $m = [pscustomobject]@{ Id = 'X'; Items = @([pscustomobject]@{ Type = 'Folder'; Path = '{APPDATA}\GibtEsNicht' }) }
+        $mp = [pscustomobject]@{ Id = 'P'; Items = @([pscustomobject]@{ Type = 'Folder'; Path = '{PROFILE}\GibtEsNicht' }) }
+        $bad = Get-HMTargetEnv $script:TCtx 'S-1-5-21-1-2-3-999999' $pp
+        Get-HMModulePresence -Ctx $script:TCtx -TEnv $bad -Module $m | Should -Be 'Unknown'
+        Get-HMModulePresence -Ctx $script:TCtx -TEnv $bad -Module $mp | Should -Be 'Absent'
+        $good = Get-HMTargetEnv $script:TCtx $script:MySid $pp
+        $good.USF_READ | Should -BeTrue
+        $good.APPDATA = (Join-Path $pp 'AppData\Roaming')   # Umleitung des eigenen Kontos ausblenden: Standardpfad im TestDrive
+        Get-HMModulePresence -Ctx $script:TCtx -TEnv $good -Module $m | Should -Be 'Absent'
     }
 }
 
@@ -282,12 +339,12 @@ Describe 'Ausblenden, Haken, Vorlage, Antworten' {
         Start-HMFixedDetect
         $script:Runs.Count | Should -Be 3
         $script:Runs[2].Args[3] | Should -Be 'S-1-5-21-2'
-        $script:Runs[2].Args[5] | Should -BeFalse   # Benutzer-Registry nicht geladen
+        $script:Runs[2].Args.Count | Should -Be 6   # kein Profilzustand beim Verbinden mehr: ob AppData umgeleitet ist, liest der Lauf selbst (USF_READ)
         $script:Runs[2].Timeout | Should -Be 45
     }
     It 'Hintergrundlauf bekommt nur einfache Daten (Id, Typ, Pfad), kein UI-Objekt' {
         Start-HMFixedDetect
-        $mods = @($script:Runs[0].Args[6])
+        $mods = @($script:Runs[0].Args[5])
         @($mods | ForEach-Object { $_.Id }) | Should -Be @('IPhone', 'KeePass')
         $mods[1].Items[0].Type | Should -Be 'Files'
         $mods[1].Items[0].Path | Should -Be '{APPDATA}\KeePass'

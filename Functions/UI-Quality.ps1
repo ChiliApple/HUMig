@@ -336,7 +336,7 @@ function Show-HMNewLocalAccountDialog([string]$Name, [string]$Computer) {
 # nicht gibt -> anlegen (Kennwort-Abfrage). Setzt ggf. die Auswahl oben. Rueckgabe: $true = weiter, $false = Restore abbrechen
 function Invoke-HMRestoreAccountCheck($Backup, $Target, [object[]]$Modules, [string]$Computer) {
     if ($script:UserMode -or -not $Backup -or -not $Target) { return $true }
-    $tctx = @{ Computer = $Computer; IsRemote = -not (Test-HMIsLocal $Computer); Credential = $script:RemoteCred }
+    $tctx = @{ Computer = $Computer; IsRemote = -not (Test-HMIsLocal $Computer); Credential = (Get-HMCredFor $Computer) }
     $tpc = ''; try { $tpc = "$(Invoke-HMTarget $tctx { $env:COMPUTERNAME })".Trim() } catch { }
     if (-not $tpc) { $tpc = "$Computer".Split('.')[0] }
     $src = ''; try { $src = Get-HMManifestComputerName $Backup.Manifest } catch { }

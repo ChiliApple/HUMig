@@ -693,7 +693,7 @@ function Test-HMAePath {
                 "Vorhanden an ${comp}: $local - $(@($files).Count) Dateien, $(Format-HMSize $sum)"
             }
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($script:Engine, $comp, $script:RemoteCred, $sid, $pp, $i.Type, $i.Path, $i.Key, @($i.Filter)) -TimeoutSec 120 -OnComplete {
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp), $sid, $pp, $i.Type, $i.Path, $i.Key, @($i.Filter)) -TimeoutSec 120 -OnComplete {
         param($r)
         if ($script:Ae) { $script:Ae.F.lICheck.Text = "$r" }
     }
@@ -744,7 +744,7 @@ function Select-HMAeProcesses {
         . $eng
         $c = @{ Computer = $comp; IsRemote = -not (Test-HMIsLocal $comp); Credential = $cred }
         try { @(Invoke-HMTarget $c { Get-Process | Where-Object { $_.SessionId -ne 0 } | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Title = (@($_.Group | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }) | Select-Object -First 1) } } }) } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($script:Engine, $comp, $script:RemoteCred) -TimeoutSec 60 -State @{ Comp = $comp } -OnComplete {
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp)) -TimeoutSec 60 -State @{ Comp = $comp } -OnComplete {
         param($r, $st)
         if (-not $script:Ae) { return }
         $script:Ae.F.bProc.IsEnabled = $true
@@ -762,7 +762,7 @@ function Select-HMAeServices {
         . $eng
         $c = @{ Computer = $comp; IsRemote = -not (Test-HMIsLocal $comp); Credential = $cred }
         try { @(Invoke-HMTarget $c { Get-Service | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Display = $_.DisplayName; Status = "$($_.Status)" } } }) } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($script:Engine, $comp, $script:RemoteCred) -TimeoutSec 60 -State @{ Comp = $comp } -OnComplete {
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp)) -TimeoutSec 60 -State @{ Comp = $comp } -OnComplete {
         param($r, $st)
         if (-not $script:Ae) { return }
         $script:Ae.F.bSvc.IsEnabled = $true

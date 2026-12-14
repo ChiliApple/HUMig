@@ -152,6 +152,7 @@ Describe 'Ziel: Aktionen nehmen PC und Benutzer aus dem Ziel, nie den PC aus dem
         . ([scriptblock]::Create((Get-ZielFn 'Get-HMFieldComputer')))
         . ([scriptblock]::Create((Get-ZielFn 'Get-TargetComputer')))
         . ([scriptblock]::Create((Get-ZielFn 'New-BaseCtx')))
+        function Get-HMCredFor { param([string]$Comp) $script:RemoteCred }
     }
     It 'Get-TargetComputer liefert den verbundenen PC, auch wenn im Feld etwas anderes steht' {
         $ui = @{ cmbComputer = [pscustomobject]@{ Text = 'PC02' } }
@@ -202,6 +203,7 @@ Describe 'Ziel: Verbinden verwirft veraltete Antworten und behaelt die Auswahl' 
         function Save-HMCredUser { }
         # neu in 2.1.40 (gespeicherte Anmeldedaten, Explorer-Frage beim Verbinden): hier ohne Wirkung
         function Use-HMSavedCredForConnect { }
+        function Get-HMCredFor { param([string]$Comp) $script:RemoteCred }
         function Complete-HMCredSave { }
         function Test-HMAskExplorerAtConnect { $false }
         function Request-HMExplorerAccess { }
@@ -457,6 +459,7 @@ Describe 'Ziel: Werkzeuge (Busy, nur PC, Benutzer)' {
         . ([scriptblock]::Create((Get-ZielFn 'Test-HMToolStart')))
         . ([scriptblock]::Create((Get-ZielFn 'Test-HMBackupRestoreRunning')))
         . ([scriptblock]::Create((Get-ZielFn 'Select-HMFieldTarget')))
+        function Use-HMSavedCredForConnect { $script:CredConnectCalls++ }   # Anmeldedaten des neuen PCs: hier ohne Wirkung, nur gezaehlt
         . ([scriptblock]::Create((Get-ZielFn 'Use-HMPcTarget')))
         . ([scriptblock]::Create((Get-ZielFn 'Get-HMBackupRestoreTitle')))
         . ([scriptblock]::Create((Get-ZielFn 'Open-HMLink')))

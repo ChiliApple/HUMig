@@ -796,7 +796,7 @@ function Get-HMRemoteNoticeJson($S) {
     return ($nj.Substring(0, $nj.Length - 1) + ',"age":' + $age + '}')
 }
 # Bericht ueber eine kurzlebige Adresse ausliefern: nur .html bis 10 MB, eigene strenge Richtlinie (keine Skripte, sandbox).
-# Handy-Browser laden die Seite teils zweimal in derselben Sekunde (belegt im Zugriffsprotokoll, Fold8):
+# Handy-Browser laden die Seite teils zweimal in derselben Sekunde (belegt im Zugriffsprotokoll):
 # nach dem ersten Laden gilt die Adresse deshalb noch $script:HMReportReloadSec Sekunden, aber nur fuer dieselbe IP.
 $script:HMReportReloadSec = 15
 function Get-HMRemoteReportResponse($S, [string]$Ticket, [datetime]$Now, [string]$Ip = '') {
