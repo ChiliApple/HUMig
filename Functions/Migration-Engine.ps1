@@ -1247,10 +1247,9 @@ function Disconnect-HMShare([string]$UncRoot) {
 }
 
 # Gehaltene Verbindung zum verbundenen PC (\\PC\IPC$ mit den Remote-Anmeldedaten), solange HUMig mit ihm verbunden ist.
-# Damit nutzen auch Explorer, Ordnerdialoge und Pruefungen mit \\PC\X$-Pfaden, die HUMig startet, diese Anmeldedaten (sie
-# laufen in derselben Anmeldesitzung). Nichts wird gespeichert; getrennt beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal",
-# nach gescheitertem Verbinden und beim Beenden. Ob ein von HUMig gestarteter Explorer sie nutzt, haengt davon ab, ob er in
-# derselben Anmeldesitzung laeuft (HUMig angehoben unter einem anderen Konto: im Fenster pruefen).
+# Damit nutzen Ordnerdialoge und Pruefungen mit \\PC\X$-Pfaden im HUMig-Prozess diese Anmeldedaten. Getrennt beim Wechsel des PCs
+# oder der Anmeldedaten, bei "Lokal", nach gescheitertem Verbinden und beim Beenden. Fuer den Explorer zusaetzlich ein
+# voruebergehender Eintrag in der Anmeldeinformationsverwaltung (Set-HMExplorerCred).
 # Rueckgabe: '' = gehalten oder nicht noetig, sonst ein Hinweis. Getrennt wird nur, was hier selbst aufgebaut wurde (rc 0).
 $script:HMHeldShare = $null
 function Open-HMHeldShare([string]$Computer, [System.Management.Automation.PSCredential]$Credential) {
@@ -1261,15 +1260,120 @@ function Open-HMHeldShare([string]$Computer, [System.Management.Automation.PSCre
     $nr = New-Object HMNet.Mpr+NETRESOURCE
     $nr.lpRemoteName = $unc
     $rc = [HMNet.Mpr]::WNetAddConnection2($nr, $Credential.GetNetworkCredential().Password, $Credential.UserName, 0)
-    if ($rc -eq 0) { $script:HMHeldShare = @{ Unc = $unc; Computer = "$Computer".Trim() }; return '' }
+    if ($rc -eq 0) {
+        $script:HMHeldShare = @{ Unc = $unc; Computer = "$Computer".Trim() }
+        # dazu der Eintrag fuer den Explorer (der laeuft in einer anderen Anmeldesitzung, siehe Set-HMExplorerCred)
+        try { return (Set-HMExplorerCred $Computer $Credential) } catch { return "Anmeldedaten fuer den Explorer nicht abgelegt: $($_.Exception.Message)" }
+    }
     if ($rc -eq 1219) { return "zu $Computer besteht schon eine Verbindung mit anderen Anmeldedaten - Explorer und Ordner nutzen diese" }
     return "Verbindung zu $Computer fuer Explorer und Ordner nicht moeglich (Fehler $rc)"
 }
 function Close-HMHeldShare {
+    try { Remove-HMExplorerCred } catch { }
     $h = $script:HMHeldShare
     $script:HMHeldShare = $null
     # IPC$ erzwungen trennen: offene Named Pipes (Remoteregistrierung, Dienste) hielten die Verbindung sonst ohne Verwaltung offen
     if ($h -and ('HMNet.Mpr' -as [type])) { try { [void][HMNet.Mpr]::WNetCancelConnection2("$($h.Unc)", 0, $true) } catch { } }
+}
+
+# Voruebergehender Eintrag in der Windows-Anmeldeinformationsverwaltung des HUMig-Kontos fuer den verbundenen PC (Typ
+# Domaenenkennwort, dauerhaft im Konto bis zum Entfernen). Grund: Ein von HUMig gestarteter Explorer laeuft in einer anderen
+# Anmeldesitzung des Kontos und sieht die gehaltene Verbindung nicht; die Anmeldeinformationsverwaltung gilt fuer das Konto.
+# - nur wenn HUMig angehoben laeuft (sonst laeuft der Explorer in derselben Sitzung und nutzt die gehaltene Verbindung)
+# - Kennzeichnung im Kommentar ($script:HMCredMark); ein fremder Eintrag fuer denselben Namen wird nie ueberschrieben, bei einem
+#   Lesefehler ausser "nicht vorhanden" (1168) wird nicht geschrieben
+# - Liste "Name|Prozessnummer" in %LOCALAPPDATA%\HUMig\explorer-cred.txt (nie auf dem Laufwerk von HUMig): entfernt wird ein
+#   Eintrag erst, wenn keine laufende HUMig-Instanz ihn mehr fuehrt (zwei Installationen, z.B. C:\Tools und USB-Platte)
+# - entfernt zusammen mit der gehaltenen Verbindung (Wechsel, Trennen, Beenden); Reste eines Absturzes beim naechsten Start
+# - das Kennwort geht als SecureString direkt an CredWrite, nie in eine Befehlszeile
+$script:HMCredMark = 'HUMig voruebergehend'
+$script:HMExplorerCred = $null
+function Initialize-HMCredApi {
+    if ('HMNet.Cred' -as [type]) { return }
+    Add-Type -Namespace HMNet -Name Cred -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct CREDENTIAL { public int Flags; public int Type; public string TargetName; public string Comment;
+  public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob;
+  public int Persist; public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName; }
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool CredWriteW(ref CREDENTIAL cred, int flags);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool CredReadW(string target, int type, int flags, out IntPtr cred);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool CredDeleteW(string target, int type, int flags);
+[DllImport("advapi32.dll")]
+public static extern void CredFree(IntPtr cred);
+'@
+}
+# Kommentar eines vorhandenen Eintrags: $null = keiner vorhanden (1168); anderer Lesefehler: Ausnahme
+function Get-HMCredComment([string]$Target) {
+    Initialize-HMCredApi
+    $p = [IntPtr]::Zero
+    if (-not [HMNet.Cred]::CredReadW($Target, 2, 0, [ref]$p)) {
+        $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($err -eq 1168) { return $null }
+        throw "Anmeldeinformationsverwaltung nicht lesbar (Fehler $err)"
+    }
+    try { $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL]); return "$($c.Comment)" }
+    finally { [HMNet.Cred]::CredFree($p) }
+}
+function Get-HMCredListFile { return (Join-Path $env:LOCALAPPDATA 'HUMig\explorer-cred.txt') }
+# Liste lesen: @{ T = Name; P = Prozessnummer }
+function Read-HMCredList {
+    $f = Get-HMCredListFile
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    return @(foreach ($l in @(Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+        $x = "$l".Trim().Split('|'); if ($x[0]) { @{ T = $x[0]; P = $(if ($x.Count -gt 1) { [int]("0$($x[1])" -replace '\D', '') } else { 0 }) } }
+    })
+}
+function Write-HMCredList($Items) {
+    $f = Get-HMCredListFile
+    $l = @($Items | Where-Object { $_ -and $_.T } | ForEach-Object { "$($_.T)|$($_.P)" })
+    if (-not $l.Count) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; return }
+    try { New-Item -ItemType Directory -Path (Split-Path $f -Parent) -Force | Out-Null; Set-Content -LiteralPath $f -Value $l -Encoding UTF8 } catch { }
+}
+function Test-HMPidAlive([int]$Id) { return ($Id -gt 0 -and [bool](Get-Process -Id $Id -ErrorAction SilentlyContinue)) }
+function Test-HMElevated {
+    try { return ([System.Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+function Set-HMExplorerCred([string]$Computer, [System.Management.Automation.PSCredential]$Credential) {
+    Remove-HMExplorerCred
+    $t = "$Computer".Trim()
+    if (-not $t -or -not $Credential -or -not (Test-HMElevated)) { return '' }
+    $old = Get-HMCredComment $t
+    if ($null -ne $old -and $old -ne $script:HMCredMark) { return "fuer $t gibt es schon einen eigenen Eintrag in der Anmeldeinformationsverwaltung - der Explorer nutzt diesen" }
+    $blob = [System.Runtime.InteropServices.Marshal]::SecureStringToCoTaskMemUnicode($Credential.Password)
+    try {
+        $c = New-Object HMNet.Cred+CREDENTIAL
+        $c.Type = 2; $c.TargetName = $t; $c.UserName = "$($Credential.UserName)"; $c.Comment = $script:HMCredMark; $c.Persist = 2
+        $c.CredentialBlob = $blob; $c.CredentialBlobSize = 2 * $Credential.Password.Length
+        if (-not [HMNet.Cred]::CredWriteW([ref]$c, 0)) { return "Anmeldedaten fuer den Explorer nicht abgelegt (Fehler $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
+    } finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeCoTaskMemUnicode($blob) }
+    $script:HMExplorerCred = $t
+    Write-HMCredList (@(Read-HMCredList) + @(@{ T = $t; P = $PID }))
+    return ''
+}
+# Eintrag entfernen: ohne -Target der eigene; geloescht wird nur mit Kennzeichnung und nur, wenn keine andere laufende Instanz
+# denselben Namen fuehrt
+function Remove-HMExplorerCred([string]$Target = '') {
+    $t = $(if ($Target) { $Target } else { "$script:HMExplorerCred" })
+    if (-not $Target) { $script:HMExplorerCred = $null }
+    if (-not $t) { return }
+    $list = @(Read-HMCredList | Where-Object { -not ($_.T -ieq $t -and $_.P -eq $PID) })
+    Write-HMCredList $list
+    if (@($list | Where-Object { $_.T -ieq $t -and (Test-HMPidAlive $_.P) }).Count) { return }
+    try { if ((Get-HMCredComment $t) -eq $script:HMCredMark) { [void][HMNet.Cred]::CredDeleteW($t, 2, 0) } } catch { }
+}
+# beim Start: Eintraege beendeter oder abgestuerzter Instanzen entfernen (nur mit Kennzeichnung, laufende bleiben)
+function Clear-HMExplorerCredLeftovers {
+    if (-not (Test-Path -LiteralPath (Get-HMCredListFile))) { return }
+    $list = @(Read-HMCredList)
+    $alive = @($list | Where-Object { Test-HMPidAlive $_.P })
+    foreach ($t in @($list | Where-Object { -not (Test-HMPidAlive $_.P) } | ForEach-Object { $_.T } | Select-Object -Unique)) {
+        if (@($alive | Where-Object { $_.T -ieq $t }).Count) { continue }
+        try { if ((Get-HMCredComment $t) -eq $script:HMCredMark) { [void][HMNet.Cred]::CredDeleteW($t, 2, 0) } } catch { }
+    }
+    Write-HMCredList $alive
 }
 
 # Admin-Freigabe C$ des Ziel-PCs pruefen. Mit Anmeldedaten: mit diesen pruefen (ohne vorher mit dem eigenen Konto - das waere am

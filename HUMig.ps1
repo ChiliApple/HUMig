@@ -1886,7 +1886,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
             if (Test-HMAskCredential $comp "$($r.Error)") {
                 $script:HMCredAsk[$comp.ToUpper()] = 1 + [int]$script:HMCredAsk[$comp.ToUpper()]
-                $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. Sie gelten nur, bis HUMig beendet wird."
+                $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. HUMig verwendet sie, bis es beendet wird."
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
                     Close-HMHeldShare
@@ -1977,7 +1977,7 @@ function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
     return ([int]$script:HMCredAsk["$Comp".ToUpper()] -lt 3)
 }
 $ui.btnConnect.Add_MouseRightButtonUp({
-    $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). Sie gelten nur, bis HUMig beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
+    $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). HUMig verwendet sie, bis es beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
     # andere Anmeldedaten: die mit den alten gehaltene Verbindung trennen (sonst liefe SMB weiter mit dem alten Konto)
     Close-HMHeldShare
     $script:RemoteCred = $c
@@ -3794,6 +3794,8 @@ $script:Window.Add_Loaded({
 })
 # Beim Start: Uebergabedateien eines abgestuerzten Laufs entfernen (aelter als 10 Minuten, eine zweite HUMig-Instanz bleibt unberuehrt)
 try { Get-ChildItem -LiteralPath $env:TEMP -Filter 'HUMig-cred-*.xml' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
+# ... und voruebergehende Eintraege fuer den Explorer (Anmeldeinformationsverwaltung) eines abgestuerzten Laufs
+try { Clear-HMExplorerCredLeftovers } catch { }
 # Beim Beenden: gehaltene Verbindung trennen, uebergebene Anmeldedaten-Dateien (Remote-PowerShell) entfernen
 $script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { } })
 $script:Window.Add_Closing({

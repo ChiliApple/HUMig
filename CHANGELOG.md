@@ -26,9 +26,12 @@
   - Höchstens drei automatische Abfragen hintereinander für denselben PC, ein eigener Klick auf "Verbinden" setzt das zurück. "Abbrechen" beendet die Abfrage.
   - Rechtsklick auf "Verbinden" verwendet dasselbe Fenster. Bisher kam dort unter PowerShell 7 keine Abfrage.
 - **Ordner, Prüfungen und Remote-PowerShell nutzen die eingegebenen Anmeldedaten:** Solange HUMig mit einem PC verbunden ist, hält es mit deinen Anmeldedaten eine Verbindung zu ihm offen. Ordnerauswahl und Prüfungen über `\\PC\C$` gehen damit ohne eigene Anmeldung.
-  - Gespeichert wird dabei nichts. Getrennt wird beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal", nach gescheitertem Verbinden und beim Beenden.
+  - Getrennt wird beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal", nach gescheitertem Verbinden und beim Beenden.
   - "Remote-PowerShell" fragt nicht mehr nach dem Kennwort. HUMig übergibt die Anmeldedaten verschlüsselt (nur für dein Windows-Konto lesbar), das neue Fenster löscht die Datei sofort.
-  - Ob auch der Explorer ("Laufwerke (C$)", Profilordner) die Verbindung nutzt, hängt davon ab, unter welchem Konto HUMig läuft.
+  - Für den Explorer ("Laufwerke (C$)", Profilordner) legt HUMig die Anmeldedaten für den verbundenen PC vorübergehend in der Windows-Anmeldeinformationsverwaltung des Kontos ab, unter dem HUMig läuft. Der Explorer läuft in einer anderen Sitzung und sieht die offene Verbindung sonst nicht.
+  - Der Eintrag ist als "HUMig vorübergehend" gekennzeichnet und wird beim Wechsel des PCs, beim Trennen und beim Beenden entfernt. Ein eigener Eintrag für denselben PC wird nie überschrieben.
+  - Nach einem Absturz bleibt der Eintrag, bis HUMig unter demselben Konto wieder startet. Laufen zwei HUMig gleichzeitig (zum Beispiel von C: und von einer USB-Platte), entfernt keine die Einträge der anderen.
+  - Nur wenn HUMig mit Administratorrechten läuft. Ohne nutzt der Explorer die offene Verbindung direkt.
 - **Das eigene Verbindungskonto gilt nicht als angemeldet:** Das Profil des Kontos, mit dem HUMig verbunden ist, wird nicht mehr vorgewählt und nicht als "[aktiv]" mit Knopf "Abmelden" gezeigt. Seine Registry hat nur die Verbindung von HUMig geladen. Erkannt wird es über die SID, auch bei IP-Adresse, UPN oder Microsoft-Konto.
 - **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
   - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
@@ -49,7 +52,7 @@
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1342 bestanden
+- Tests: 1349 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates
