@@ -35,7 +35,7 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 - Aufträge für mehrere PCs nutzen gespeicherte Anmeldedaten nur, wenn sie für alle PCs der Liste gelten, sonst die eigene Anmeldung.
 
 ### ✅ Qualität
-- Tests: TESTZAHL bestanden
+- Tests: 1503 bestanden
 
 ## v2.1.39 - 2026-12-14
 ### 💾 Backup und Restore
