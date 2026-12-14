@@ -19,7 +19,9 @@ function Show-HMDialogBox {
     # -Labels: eigene Knopftexte je Rueckgabewert (z.B. @{ Yes = 'Starten'; No = 'Nicht starten' }) - Rueckgabe, Standardknopf,
     # Enter, Esc und Schliessen bleiben wie ohne den Parameter
     # -YesColor: optionale Farbe des Ja-/OK-Knopfs (#AARRGGBB oder #RRGGBB); ohne Angabe wie bisher (Warnung/Fehler rot, sonst blau)
-    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null, [string]$YesColor = '')
+    # -CloseResult: Rueckgabe fuer Esc und Schliessen (X), wenn sie keinem Knopf entsprechen soll (z.B. 'Later', wenn der
+    #   letzte Knopf eine dauerhafte Wahl ist). Ohne Angabe wie bisher: Esc/X = Nein bzw. Abbrechen.
+    param([object]$Owner = $null, [string]$Text = '', [string]$Title = 'HUMig', [string]$Mode = 'OK', [string]$Icon = 'Information', [string]$Default = '', [hashtable]$Labels = $null, [string]$YesColor = '', [string]$CloseResult = '')
     $Mode = switch ("$Mode") { 'YesNo' { 'YesNo' } 'YesNoCancel' { 'YesNoCancel' } 'OKCancel' { 'OKCancel' } default { 'OK' } }
     $Icon = switch ("$Icon") { 'Warning' { 'Warning' } 'Exclamation' { 'Warning' } 'Error' { 'Error' } 'Stop' { 'Error' } 'Hand' { 'Error' } 'Question' { 'Question' } default { 'Information' } }
     $o = $null
@@ -93,7 +95,7 @@ function Show-HMDialogBox {
         $keys = @($defs | ForEach-Object { $_[0] })
         $cancelKey = $(switch ($Mode) { 'YesNo' { 'No' } 'YesNoCancel' { 'Cancel' } 'OKCancel' { 'Cancel' } default { 'OK' } })
         $defaultKey = $(if ($Default -and $keys -contains "$Default") { "$Default" } elseif ($Mode -eq 'YesNo' -and $Icon -eq 'Warning') { 'No' } elseif ($Mode -in @('YesNoCancel', 'OKCancel') -and $Icon -eq 'Warning') { $cancelKey } else { $keys[0] })
-        $st = @{ R = $cancelKey; First = $null }
+        $st = @{ R = $(if ($CloseResult) { $CloseResult } else { $cancelKey }); First = $null }
         $w.Tag = $st
         foreach ($b in $defs) {
             $btn = New-Object System.Windows.Controls.Button
@@ -103,7 +105,7 @@ function Show-HMDialogBox {
             $ap::SetName($btn, $(if ($b[0] -eq $defaultKey -and $defs.Count -gt 1) { "$($b[1]) (Enter)" } else { "$($b[1])" }))
             $ap::SetHelpText($btn, $short)
             if ($b[0] -eq $defaultKey) { $btn.IsDefault = $true; $st.First = $btn }
-            if ($b[0] -eq $cancelKey) { $btn.IsCancel = $true }
+            if ($b[0] -eq $cancelKey -and -not $CloseResult) { $btn.IsCancel = $true }
             $btn.Add_Click({ param($sd, $e) $win = [System.Windows.Window]::GetWindow($sd); $win.Tag.R = "$($sd.Tag)"; $win.Close() })
             if ($b[0] -eq $defaultKey -and $defs.Count -gt 1) {
                 # vorgewaehlter Knopf (Enter) mit hellem Rahmen
@@ -116,12 +118,14 @@ function Show-HMDialogBox {
         }
         $w.Add_KeyDown({
             param($sd, $e)
+            if ($e.Key -eq 'Escape' -and $sd.Tag.Close) { $sd.Close(); $e.Handled = $true; return }
             if ($e.Key -eq 'C' -and ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control)) {
                 $t = $sd.FindName('txt'); if ($t.SelectionLength) { return }
                 try { [System.Windows.Clipboard]::SetText("$($sd.Title)`r`n`r`n$($t.Text)") } catch { }
                 $e.Handled = $true
             }
         })
+        $st.Close = [bool]$CloseResult
         $w.Add_ContentRendered({ param($sd, $e) if ($sd.Tag.First) { [void]$sd.Tag.First.Focus() } })
         Set-HMWindowScale $w
         [void]$w.ShowDialog()

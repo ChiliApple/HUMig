@@ -735,6 +735,26 @@ function Get-HMExplorerKind([string]$Key) {
     return ''
 }
 function Test-HMExplorerSaved([string]$Key) { return [bool](Get-HMExplorerKind $Key) }
+# Eintrag fuer den Explorer in der Anmeldeinformationsverwaltung geloescht: 'save' fuer diesen Server an diesem PC vergessen,
+# damit HUMig beim naechsten Mal wieder fragt ('skip' bleibt, das war eine eigene Wahl)
+function Remove-HMExplorerSavedFor([string]$Server) {
+    $sv = "$Server".Trim().ToUpper(); if (-not $sv) { return 0 }
+    $n = 0
+    try {
+        $f = Get-HMExplorerSavedFile
+        if (-not (Test-Path -LiteralPath $f)) { return 0 }
+        $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        $m = [ordered]@{}
+        foreach ($p in $j.PSObject.Properties) {
+            $parts = "$($p.Name)".Split('|')
+            if ($parts.Count -eq 4 -and $parts[0] -eq "$env:COMPUTERNAME".ToUpper() -and $parts[2] -eq $sv -and ("$($p.Value)" -split '\s')[0] -eq 'save') { $n++; continue }
+            $m[$p.Name] = "$($p.Value)"
+        }
+        if ($n) { Write-JsonFile $f ([pscustomobject]$m) }
+    } catch { }
+    if ($script:HMUserExplorerDone) { foreach ($k in @($script:HMUserExplorerDone.Keys)) { if ("$k".Split('|').Count -eq 4 -and "$k".Split('|')[2] -eq $sv) { $script:HMUserExplorerDone.Remove($k) } } }
+    return $n
+}
 function Add-HMExplorerSaved([string]$Key, [string]$Kind = 'save') {
     try {
         $m = [ordered]@{}; $f = Get-HMExplorerSavedFile
@@ -797,7 +817,9 @@ function Request-HMExplorerAccess([string]$Comp, [string]$Path = '') {
     $key = Get-HMExplorerKey $Comp $user $cx.Name
     if ($script:HMUserExplorerDone.ContainsKey($key) -or (Get-HMExplorerKind $key)) { return $false }
     $q = "HUMig laeuft unter demselben Windows-Konto wie dein Desktop ($($cx.Name) auf $env:COMPUTERNAME). Der Explorer kennt die Anmeldedaten von HUMig fuer $Comp (Benutzer $user) aber nicht.`n`nSpeichern = HUMig legt sie in der Anmeldeinformationsverwaltung von $($cx.Name) ab, der Explorer fragt fuer $Comp dann nicht mehr nach dem Kennwort`nNicht noetig = HUMig fragt fuer diesen PC nicht mehr; der Explorer fragt dann selbst nach dem Kennwort"
-    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Comp" -Mode 'YesNo' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nicht noetig' }))"
+    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Comp" -Mode 'YesNo' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nicht noetig' } -CloseResult 'Later'))"
+    # Esc/X: nichts merken, in dieser Sitzung nicht noch einmal fragen
+    if ($a -eq 'Later') { $script:HMUserExplorerDone[$key] = 'later'; return $false }
     if ($a -ne 'Yes') {
         $script:HMUserExplorerDone[$key] = 'skip'; Add-HMExplorerSaved $key 'skip'
         Out-Console "Explorer: fuer $Comp wird nicht mehr gefragt (Nicht noetig) - der Explorer fragt selbst nach dem Kennwort" 'Info'
@@ -826,7 +848,9 @@ function Start-HMUserExplorer([string]$Server, [string]$Path, [switch]$NoExplore
     $du = $DesktopName
     $who = $(if ($du) { "deinem Windows-Konto $du" } else { 'dem Windows-Konto, das am Bildschirm angemeldet ist' })
     $q = "Der Explorer laeuft auf $env:COMPUTERNAME unter $who und kennt die Anmeldedaten von HUMig nicht.`n`nHUMig oeffnet dafuer einmal ein Konsolenfenster unter diesem Konto. Der Benutzer $user ist dort schon eingetragen, du gibst nur das Kennwort ein.$(if (-not $NoExplorer -and $Path) { ' Danach oeffnet sich der Explorer.' })`n`nSpeichern = in der Anmeldeinformationsverwaltung von $(if ($du) { $du } else { 'diesem Konto' }) ablegen, HUMig fragt fuer $Server dann nicht mehr`nNur bis Abmeldung = gilt, bis sich dieses Konto abmeldet, gespeichert wird nichts`nNicht noetig = HUMig fragt fuer diesen PC nicht mehr; der Explorer fragt dann selbst nach dem Kennwort"
-    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Server" -Mode 'YesNoCancel' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nur bis Abmeldung'; Cancel = 'Nicht noetig' }))"
+    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Server" -Mode 'YesNoCancel' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nur bis Abmeldung'; Cancel = 'Nicht noetig' } -CloseResult 'Later'))"
+    # Esc/X: nichts merken, in dieser Sitzung nicht noch einmal fragen; beim Klick oeffnet der Aufrufer den Explorer direkt
+    if ($a -eq 'Later') { $script:HMUserExplorerDone[$key] = 'later'; return $false }
     if ($a -eq 'Cancel') {
         $script:HMUserExplorerDone[$key] = 'skip'; Add-HMExplorerSaved $key 'skip'
         Out-Console "Explorer: fuer $Server wird nicht mehr gefragt (Nicht noetig) - der Explorer fragt selbst nach dem Kennwort" 'Info'

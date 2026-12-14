@@ -1042,11 +1042,11 @@ $ui.btnOpenRoot.Add_Click({ $r = Get-BackupRoot; if (Test-Path -LiteralPath $r) 
 function New-Brush([string]$Hex) { return (Get-ConsoleBrush $Hex) }
 $script:ModuleSizeLbl = @{}
 function Build-ModulePanel {
-    param($Panel, [hashtable]$Store, [switch]$Restore, [string[]]$Extra = @())
+    param($Panel, [hashtable]$Store, [switch]$Restore, [string[]]$Extra = @(), [string[]]$Hide = @())
     $Panel.Children.Clear(); $Store.Clear()
     if (-not $Restore) { $script:ModuleSizeLbl = @{} }
     foreach ($g in $script:Groups) {
-        $mods = @($script:Modules | Where-Object { $_.Group -eq $g -and ($_.Show -ne $false -or $Extra -contains $_.Id) -and (-not $script:UserMode -or (Test-HMModuleUserOk $_)) })
+        $mods = @($script:Modules | Where-Object { $_.Group -eq $g -and ($_.Show -ne $false -or $Extra -contains $_.Id) -and ($Hide -notcontains "$($_.Id)") -and (-not $script:UserMode -or (Test-HMModuleUserOk $_)) })
         if (-not $mods.Count) { continue }
         $b = New-Object System.Windows.Controls.Border
         $b.Background = New-Brush '#FF181825'; $b.CornerRadius = [System.Windows.CornerRadius]::new(6)
@@ -1229,7 +1229,17 @@ function Save-HMOwnPresets([object[]]$Presets) {
     Write-JsonFile $mp ([pscustomobject]$h) 8
     return $true
 }
-function Get-HMCheckedBackupIds { return @($script:BackupChecks.Keys | Where-Object { $script:BackupChecks[$_].IsChecked -eq $true } | ForEach-Object { "$_" } | Sort-Object) }
+# Angehakte Module fuer das Speichern einer Vorlage. Ausgeblendete feste Programm-Module (ohne Daten am Quell-PC), die die gewaehlte
+# Vorlage ausdruecklich nennt, bleiben in der Vorlage erhalten (sie sind nur nicht sichtbar, nicht abgewaehlt).
+function Get-HMCheckedBackupIds {
+    $ids = @($script:BackupChecks.Keys | Where-Object { $script:BackupChecks[$_].IsChecked -eq $true } | ForEach-Object { "$_" })
+    $hid = @($script:AbsentModuleIds | Where-Object { $_ })
+    if ($hid.Count) {
+        $pre = $null; try { $pre = Get-HMPreset "$($ui.cmbPreset.SelectedItem)" } catch { }
+        if ($pre) { $ids += @(@($pre.Modules) | Where-Object { $hid -contains "$_" } | ForEach-Object { "$_" }) }
+    }
+    return @($ids | Select-Object -Unique | Sort-Object)
+}
 # Vorlage speichern/umbenennen/loeschen, danach neu laden und $Select waehlen
 function Complete-HMPresetChange([object[]]$Own, [string]$Select) {
     if (-not (Save-HMOwnPresets $Own)) { return }
@@ -1801,6 +1811,8 @@ function Update-SidLabel {
     Update-RestoreTargetLabel
     Show-ModuleSizes
     Update-IncrementalInfo
+    # feste Programm-Module: bei anderem PC/Benutzer neu pruefen (Hintergrund, nur bei geaendertem Schluessel)
+    if (Get-Command Start-HMFixedDetect -ErrorAction SilentlyContinue) { try { Start-HMFixedDetect } catch { } }
 }
 $ui.lblSid.Add_MouseLeftButtonUp({ $p = Get-SelectedProfile; if ($p -and $p.SID) { [System.Windows.Clipboard]::SetText("$($p.SID)"); Out-Console "SID kopiert: $($p.SID)" 'Success' } })
 $ui.cmbUser.Add_SelectionChanged({ $script:Window.Dispatcher.BeginInvoke([action]{ Update-SidLabel }) | Out-Null })
@@ -3169,7 +3181,7 @@ $script:EditTimer.Add_Tick({
     Import-AppConfig
     if ($script:ConfigErrors.Count) { foreach ($e in $script:ConfigErrors) { Out-Console "Konfigurationsfehler: $e" 'Error' } }
     else { foreach ($c in $closed) { Out-Console "$($c.Name) neu geladen" 'Success' } }
-    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds
+    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds -Hide $script:AbsentModuleIds
     Build-ModulePanel $ui.pnlRestoreModules $script:RestoreChecks -Restore -Extra $script:RestoreExtraIds
     Update-PresetList
     Show-ModuleSizes
@@ -3177,7 +3189,7 @@ $script:EditTimer.Add_Tick({
     Update-BackupList
 })
 function Update-UiFromConfig {
-    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds
+    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds -Hide $script:AbsentModuleIds
     Build-ModulePanel $ui.pnlRestoreModules $script:RestoreChecks -Restore -Extra $script:RestoreExtraIds
     Update-PresetList
     Set-OptionDefaults

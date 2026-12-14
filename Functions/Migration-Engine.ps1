@@ -1700,6 +1700,56 @@ function Resolve-HMRegKey {
 }
 
 # ============================================================================
+# FESTE PROGRAMM-MODULE: gibt es ihre Daten an der Quelle? (Reiter Backup, Gruppe PROGRAMME)
+# ============================================================================
+# Je Eintrag: 1 = vorhanden, 0 = SICHER nicht vorhanden, -1 = unsicher (Probe gescheitert, kein Zugriff, Platzhalter nicht aufloesbar,
+# Registry-Eintrag oder anderer Typ). Dieselbe Probe wie beim Beiseitelegen geloeschter Dateien (HMFs.Mover.Probe: "sicher nicht
+# vorhanden" nur, wenn der naechste vorhandene Ordner darueber lesbar ist) und dieselbe Aufloesung wie beim Backup (Resolve-HMToken
+# und Convert-HMPath, bei fremdem PC \\PC\C$\...) - es wird genau dort gesucht, wo das Backup liest.
+function Invoke-HMPathProbe([string]$Path, [string]$StopAt) {
+    try { Initialize-HMFsMove; return [int][HMFs.Mover]::Probe($Path, $StopAt) } catch { return -1 }
+}
+# $HiveKnown = $false: Benutzer-Registry nicht geladen. Eine Umleitung von AppData (User Shell Folders) ist dann nicht lesbar, ein
+# Fehlen unter {APPDATA}/{LOCALAPPDATA} ist deshalb nicht sicher (-1 statt 0).
+function Get-HMItemPresence {
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Item, [bool]$HiveKnown = $true)
+    try {
+        if ("$($Item.Type)" -notin @('Folder', 'Files')) { return -1 }
+        $raw = "$($Item.Path)"
+        if (-not $raw) { return -1 }
+        $local = Resolve-HMToken $TEnv $raw
+        if ($local -match '\{[A-Za-z0-9_]+\}' -or $local -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { return -1 }
+        # Obergrenze der Suche: Wert des Platzhalters am Anfang des Pfads, sonst Laufwerk bzw. Freigabe
+        $base = ''
+        if ($raw -match '^\{([A-Za-z0-9_]+)\}' -and $TEnv[$Matches[1]] -is [string]) { $base = "$($TEnv[$Matches[1]])" }
+        if (-not $base) {
+            if ($local -match '^([A-Za-z]:)') { $base = $Matches[1] }
+            elseif ($local -match '^(\\\\[^\\]+\\[^\\]+)') { $base = $Matches[1] }
+            else { return -1 }
+        }
+        $r = [int](Invoke-HMPathProbe (Convert-HMPath $Ctx $local) (Convert-HMPath $Ctx $base))
+        if ($r -ne 1 -and $r -ne 0) { return -1 }
+        if ($r -eq 0 -and -not $HiveKnown -and $raw -match '^\{(APPDATA|LOCALAPPDATA)\}') { return -1 }
+        return $r
+    } catch { return -1 }
+}
+# Present = mindestens ein Eintrag vorhanden, Absent = jeder Eintrag SICHER nicht vorhanden, sonst Unknown (auch ohne Eintraege)
+function Resolve-HMPresenceState([int[]]$Results) {
+    $r = @($Results)
+    if (-not $r.Count) { return 'Unknown' }
+    if (@($r | Where-Object { $_ -eq 1 }).Count) { return 'Present' }
+    if (@($r | Where-Object { $_ -ne 0 }).Count) { return 'Unknown' }
+    return 'Absent'
+}
+function Get-HMModulePresence {
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Module, [bool]$HiveKnown = $true)
+    try {
+        $res = @(foreach ($it in @($Module.Items | Where-Object { $_ })) { [int](Get-HMItemPresence -Ctx $Ctx -TEnv $TEnv -Item $it -HiveKnown $HiveKnown) })
+        return (Resolve-HMPresenceState $res)
+    } catch { return 'Unknown' }
+}
+
+# ============================================================================
 # PROGRAMM-KATALOG: Programm vorher schliessen (CloseProcess), Dienst stoppen (StopService), Datenbanken
 # ============================================================================
 # Laufende Prozesse (Namen ohne .exe) des Zielbenutzers am Ziel-PC. OwnSession = nur Prozesse der eigenen Sitzung (Benutzer-Modus)

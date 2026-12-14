@@ -1068,7 +1068,13 @@ function Remove-HMCredEntry([string]$Ziel) {
     }
     $t = "$Ziel" -replace '^(LegacyGeneric|Domain|WindowsLive|Generic)[^=]*=', ''
     $o = & cmdkey.exe "/delete:$t" 2>&1
-    return [pscustomobject]@{ Name = $t; Ok = ($LASTEXITCODE -eq 0); Text = ("$o" -split "`n")[-1].Trim() }
+    $ok = ($LASTEXITCODE -eq 0)
+    $txt = ("$o" -split "`n")[-1].Trim()
+    # Eintrag fuer den Explorer (Ziel = PC-Name, Typ Domaenenkennwort; die Anzeige des Typs ist sprachabhaengig): Vermerk "gespeichert" in HUMig ebenfalls entfernen, damit es wieder fragt
+    if ($ok -and (Get-Command Remove-HMExplorerSavedFor -ErrorAction SilentlyContinue)) {
+        if ((Remove-HMExplorerSavedFor $t) -gt 0) { $txt = "$txt - HUMig fragt beim naechsten Verbinden wieder" }
+    }
+    return [pscustomobject]@{ Name = $t; Ok = $ok; Text = $txt }
 }
 function Show-HMCredentials {
     $list = @(Get-HMCmdKeyList)
