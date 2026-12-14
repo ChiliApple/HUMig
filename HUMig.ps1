@@ -2058,7 +2058,11 @@ function Complete-HMCredSave([string]$Comp) {
         if ($script:HMCredFromStore -eq $k) { return }
         $err = "$(Save-HMSavedCred $k $script:RemoteCred)"
         if ($err) { Out-Console "Anmeldedaten fuer $k konnten nicht gespeichert werden: $err" 'Warning' }
-        else { Out-Console "Anmeldedaten fuer $k gespeichert (Konto $($script:RemoteCred.UserName)) - HUMig fragt dafuer nicht mehr" 'Success' }
+        else {
+            # ab jetzt gelten sie wie gespeicherte: nur fuer diesen PC (sonst ginge das Kennwort in dieser Sitzung an andere PCs)
+            $script:HMCredFromStore = $k
+            Out-Console "Anmeldedaten fuer $k gespeichert (Konto $($script:RemoteCred.UserName)) - HUMig fragt dafuer nicht mehr" 'Success'
+        }
     } else {
         $had = $null; try { $had = Read-HMSavedCred $k } catch { }
         if ($had) {

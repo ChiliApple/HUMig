@@ -29,7 +29,8 @@ function Show-HMDialogBox {
     $fallback = {
         if ($Labels -and $Labels.Count) {
             $fix = @{ Yes = 'Ja'; No = 'Nein'; Cancel = 'Abbrechen'; OK = 'OK' }
-            $leg = @(foreach ($k in 'Yes', 'No', 'OK', 'Cancel') { if ($Labels.ContainsKey($k) -and "$($Labels[$k])") { "$($fix[$k]) = $($Labels[$k])" } }) -join ', '
+            # mit -CloseResult gilt Abbrechen in der Windows-Meldung als "spaeter fragen" (X/Esc sind dort nicht unterscheidbar)
+            $leg = @(foreach ($k in 'Yes', 'No', 'OK', 'Cancel') { if ($Labels.ContainsKey($k) -and "$($Labels[$k])") { "$($fix[$k]) = $(if ($k -eq 'Cancel' -and $CloseResult) { 'spaeter fragen' } else { $Labels[$k] })" } }) -join ', '
             if ($leg) { $Text = "($leg)`n`n$Text" }
         }
         $img = $(if ($Icon -eq 'Information') { 'Information' } else { $Icon })

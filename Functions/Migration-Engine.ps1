@@ -1674,15 +1674,19 @@ function Get-HMTargetEnv {
             try {
                 # Rohwert lesen (REG_EXPAND_SZ NICHT mit den Variablen des Admin-Kontos aufloesen) und fuer den Zielbenutzer aufloesen
                 $k = Get-Item -LiteralPath $usf -ErrorAction Stop
+                $usfOk = $true
                 foreach ($pair in @(@('AppData', 'APPDATA'), @('Local AppData', 'LOCALAPPDATA'))) {
                     $v = [string]$k.GetValue($pair[0], $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                    # andere Variablen als %USERPROFILE% (z.B. %USERNAME% bei Ordnerumleitung) loest dieser Prozess mit dem eigenen Konto
+                    # auf, nicht mit dem Zielbenutzer: dann gilt der Ordner nicht als sicher gelesen
+                    if ($v -and ([regex]::Replace($v, '%USERPROFILE%', '', 'IgnoreCase') -match '%')) { $usfOk = $false }
                     if ($v) {
                         $v = [regex]::Replace($v, '%USERPROFILE%', $pp.Replace('$', '$$'), 'IgnoreCase')
                         $v = [Environment]::ExpandEnvironmentVariables($v)
-                        if ($v -notmatch '%') { $e[$pair[1]] = $v; if ($v.StartsWith('\\')) { $e.APPDATA_REDIRECTED = $true } }
+                        if ($v -notmatch '%') { $e[$pair[1]] = $v; if ($v.StartsWith('\\')) { $e.APPDATA_REDIRECTED = $true } } else { $usfOk = $false }
                     }
                 }
-                $e.USF_READ = $true
+                $e.USF_READ = $usfOk
             } catch { }
         }
         $e

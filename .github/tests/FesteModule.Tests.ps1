@@ -430,3 +430,15 @@ Describe 'Einbindung im Programm' {
         @($store.Keys) | Should -Be @('KeePass')
     }
 }
+
+Describe 'User Shell Folders: nur sicher gelesen, wenn nichts ausser %USERPROFILE% aufzuloesen war' {
+    It 'andere Variablen (z.B. %USERNAME%) und verworfene Werte setzen USF_READ auf false' {
+        $tk = $null; $er = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'Functions\Migration-Engine.ps1'), [ref]$tk, [ref]$er)
+        $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Get-HMTargetEnv' }, $true).Extent.Text
+        $fn | Should -Match ([regex]::Escape("if (`$v -and ([regex]::Replace(`$v, '%USERPROFILE%', '', 'IgnoreCase') -match '%')) { `$usfOk = `$false }"))
+        $fn | Should -Match ([regex]::Escape('} else { $usfOk = $false }'))
+        $fn | Should -Match ([regex]::Escape('$e.USF_READ = $usfOk'))
+        $fn | Should -Not -Match ([regex]::Escape('$e.USF_READ = $true'))
+    }
+}

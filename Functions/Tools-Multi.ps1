@@ -56,7 +56,10 @@ function Get-HMCredForAll($Comps) {
         if (-not "$c".Trim()) { continue }
         $loc = $false; try { $loc = [bool](Test-HMIsLocal "$c") } catch { }
         if ($loc) { continue }
-        if (-not (Get-HMCredFor "$c")) { return $null }
+        if (-not (Get-HMCredFor "$c")) {
+            try { Out-Console "Gespeicherte Anmeldedaten fuer $($script:HMCredFromStore) gelten nicht fuer $c - der Auftrag laeuft fuer alle PCs mit der eigenen Anmeldung" 'Warning' } catch { }
+            return $null
+        }
     }
     return $script:RemoteCred
 }
@@ -66,13 +69,22 @@ function Start-HMADLoad([scriptblock]$Then, [switch]$Force) {
     if ($script:ADLoaded -and -not $Force) { & $Then; return }
     $srv = "$($script:Settings.ADServer)".Trim()
     $cred = Get-HMCredFor $srv
+    if (-not $cred -and $script:HMADCred) { $cred = $script:HMADCred }
     if ($srv -and -not $cred) {
         $inDomain = $true
         try { $inDomain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch { }
         if (-not $inDomain) {
-            $cred = Get-Credential -Message "Anmeldedaten fuer das AD ($srv), z.B. DOMAENE\Administrator - gilt auch fuer Remote-Zugriffe dieser Sitzung"
+            # eigenes Fenster (Get-Credential zeigt unter PowerShell 7 keines)
+            $stored = [bool]"$($script:HMCredFromStore)"
+            $cred = Show-HMCredentialBox -Owner $script:Window -Title "Anmeldedaten fuer das AD ($srv)" -Text ("Anmeldedaten fuer das Active Directory ($srv), z.B. DOMAENE\Administrator." + $(if ($stored) { '' } else { ' HUMig verwendet sie in dieser Sitzung auch fuer Zugriffe auf andere PCs.' }))
             if (-not $cred) { $script:ADComputers = @(); $script:ADLoaded = $true; $script:ADError = 'keine Anmeldedaten'; & $Then; return }
-            $script:RemoteCred = $cred; $script:HMCredFromStore = ''; $script:HMCredFor = ''
+            $script:HMADCred = $cred
+            # gespeicherte Anmeldedaten des verbundenen PCs bleiben; sonst wie bisher fuer Remote-Zugriffe dieser Sitzung
+            if (-not $stored) {
+                try { Close-HMHeldShare } catch { }
+                $script:HMUserExplorerDone = @{}
+                $script:RemoteCred = $cred; $script:HMCredFor = ''
+            }
         }
     }
     Out-Console "Computer aus dem Active Directory laden$(if ($srv) { " ($srv)" }) ..." 'Info'
@@ -906,8 +918,12 @@ function Start-HMUserExplorer([string]$Server, [string]$Path, [switch]$NoExplore
     if (-not $dir) { Out-Console 'Explorer: Ordner fuer die Anmeldekonsole nicht sicher anlegbar - Explorer fragt selbst' 'Warning'; return $false }
     $lines = @('@echo off', "title HUMig - Anmeldung fuer den Explorer an $Server", "echo Anmeldung an $Server als $user fuer den Explorer", 'echo.')
     if ($a -eq 'Yes') {
-        $lines += @("cmdkey /add:$Server /user:`"$user`" /pass", "dir `"\\$Server\C$`" >nul 2>&1",
-            'if errorlevel 1 (', "  cmdkey /delete:$Server >nul", '  echo.', '  echo Anmeldung fehlgeschlagen, nichts gespeichert. Der Explorer fragt gleich selbst nach.', '  pause', ')')
+        # vorhandenen Eintrag dieses Kontos fuer den PC nie ueberschreiben oder loeschen (z.B. eigener fuer Netzlaufwerke)
+        $lines += @("cmdkey /list:$Server | findstr /i /c:`": $Server`" >nul",
+            'if not errorlevel 1 (', "  echo Fuer $Server ist in diesem Konto schon ein Eintrag gespeichert - nicht ueberschrieben.", '  echo Aendern oder entfernen: Systemsteuerung, Anmeldeinformationsverwaltung.', '  pause', '  goto :hmweiter', ')',
+            "cmdkey /add:$Server /user:`"$user`" /pass", "dir `"\\$Server\C$`" >nul 2>&1",
+            'if errorlevel 1 (', "  cmdkey /delete:$Server >nul", '  echo.', '  echo Anmeldung fehlgeschlagen, nichts gespeichert. Der Explorer fragt gleich selbst nach.', '  pause', ')',
+            ':hmweiter')
     } else {
         $lines += @("net use `"\\$Server\IPC$`" /user:`"$user`" *",
             'if errorlevel 1 (', '  echo.', '  echo Anmeldung fehlgeschlagen. Der Explorer fragt gleich selbst nach.', '  pause', ')')

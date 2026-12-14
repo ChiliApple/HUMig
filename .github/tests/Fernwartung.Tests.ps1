@@ -697,6 +697,11 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
         $c.T | Should -Match ([regex]::Escape('cmdkey /add:PC-TEST.lan /user:"PC-TEST\Admin" /pass'))
         $c.T | Should -Match ([regex]::Escape('dir "\\PC-TEST.lan\C$" >nul 2>&1'))
         $c.T | Should -Match ([regex]::Escape('cmdkey /delete:PC-TEST.lan'))
+        # vorhandener Eintrag des Desktop-Kontos wird weder ueberschrieben noch geloescht: Pruefung steht vor cmdkey /add
+        $c.T | Should -Match ([regex]::Escape('cmdkey /list:PC-TEST.lan | findstr /i /c:": PC-TEST.lan" >nul'))
+        $c.T.IndexOf('cmdkey /list:PC-TEST.lan') | Should -BeLessThan $c.T.IndexOf('cmdkey /add:PC-TEST.lan')
+        $c.T | Should -Match '(?m)^  goto :hmweiter\r?$'
+        $c.T | Should -Match '(?m)^:hmweiter\r?$'
         $c.T | Should -Not -Match 'geheim'
         Get-HMExplorerKind (Get-FwKey) | Should -Be 'save'
         $script:HMUserExplorerDone = @{}   # wie nach einem Neustart von HUMig
@@ -1255,6 +1260,22 @@ Describe 'Anmeldedaten gelten nur fuer den PC, fuer den sie gespeichert sind (K1
             $f = Get-FwFunction $script:K1Multi 'Start-HMADLoad'
             $f | Should -Match ([regex]::Escape('$cred = Get-HMCredFor $srv'))
             $f | Should -Match ([regex]::Escape('$script:HMCredFor = '''''))
+        }
+        It 'Start-HMADLoad: eigenes Fenster statt Get-Credential, gespeicherte Anmeldedaten des PCs bleiben, AD-Daten eigene Variable' {
+            $f = Get-FwFunction $script:K1Multi 'Start-HMADLoad'
+            $f | Should -Not -Match '=\s*Get-Credential'
+            $f | Should -Match 'Show-HMCredentialBox'
+            $f | Should -Match ([regex]::Escape('$script:HMADCred = $cred'))
+            $f | Should -Match ([regex]::Escape('if (-not $stored) {'))
+            $f.IndexOf('if (-not $stored) {') | Should -BeLessThan $f.IndexOf('$script:RemoteCred = $cred')
+        }
+        It 'nach dem Speichern gelten eingetippte Anmeldedaten nur noch fuer diesen PC' {
+            $t = Get-FwFunction (Get-FwAst 'HUMig.ps1') 'Complete-HMCredSave'
+            $t | Should -Match ([regex]::Escape('$script:HMCredFromStore = $k'))
+        }
+        It 'Auftrag fuer mehrere PCs ohne passende gespeicherte Anmeldedaten sagt es in der Konsole' {
+            $f = Get-FwFunction $script:K1Multi 'Get-HMCredForAll'
+            $f | Should -Match 'laeuft fuer alle PCs mit der eigenen Anmeldung'
         }
     }
     Context 'Abbrechen im Anmeldefenster (S3)' {
