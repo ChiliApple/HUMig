@@ -1570,6 +1570,21 @@ function Test-HMConnectCurrent([int]$Seq, [int]$Current) { return ($Seq -eq $Cur
 # Gleicher PC wie vorher (z.B. nach dem Restore oder einem Profil-Werkzeug): bisherige Auswahl behalten - zuerst ueber die SID,
 # sonst ueber das Konto (ein Konto ohne Profil hat nach dem Restore mit USMT eine SID). Sonst: lokal der eigene angemeldete
 # Benutzer, dann ein angemeldeter, dann einer mit geladener Registry, dann der zuletzt verwendete.
+# Kennzeichnet am anderen PC das Profil des Kontos, mit dem HUMig verbunden ist (Remote-Anmeldedaten bzw. eigenes Konto), wenn es
+# dort nicht angemeldet ist: seine Registry hat nur die Verbindung von HUMig geladen (WinRM). ByConnection = $true heisst: nicht
+# vorwaehlen, nicht "[aktiv]" anzeigen, kein Abmelden. Loaded bleibt fuer Backup und Restore unveraendert.
+function Set-HMConnectionProfile($Profiles, [string]$Computer, $Credential) {
+    if (Test-HMIsLocal $Computer) { return }
+    $u = $(if ($Credential) { "$($Credential.UserName)" } else { "$env:USERDOMAIN\$env:USERNAME" })
+    $short = "$Computer".Trim().Split('.')[0]
+    $names = @("$u")
+    if ($u -notmatch '\\' -and $u -notmatch '@') { $names += "$short\$u" }   # nur "Konto" = lokales Konto des Ziel-PCs
+    if ($u -match '^\.\\(.+)$') { $names += "$short\$($Matches[1])" }      # ".\Konto"
+    foreach ($p in @($Profiles | Where-Object { $_ })) {
+        $by = (-not $p.Interactive -and $p.Loaded -and ($names -icontains "$($p.Account)"))
+        $p | Add-Member -NotePropertyName ByConnection -NotePropertyValue ([bool]$by) -Force
+    }
+}
 function Select-HMProfileIndex($Profiles, $Previous, [bool]$SamePc, [bool]$IsLocal, [string]$MySid) {
     $list = @($Profiles | Where-Object { $_ })
     if (-not $list.Count) { return -1 }
@@ -1584,7 +1599,8 @@ function Select-HMProfileIndex($Profiles, $Previous, [bool]$SamePc, [bool]$IsLoc
     $sel = $null
     if ($IsLocal -and $MySid) { $sel = @($list | Where-Object { "$($_.SID)" -eq $MySid -and $_.Interactive })[0] }
     if (-not $sel) { $sel = @($list | Where-Object { $_.Interactive })[0] }
-    if (-not $sel) { $sel = @($list | Where-Object { $_.Loaded })[0] }
+    if (-not $sel) { $sel = @($list | Where-Object { $_.Loaded -and -not $_.ByConnection })[0] }
+    if (-not $sel) { $sel = @($list | Where-Object { -not $_.ByConnection } | Sort-Object { "$($_.LastUse)" } -Descending)[0] }
     if (-not $sel) { $sel = @($list | Sort-Object { "$($_.LastUse)" } -Descending)[0] }
     if (-not $sel) { return -1 }
     return [array]::IndexOf($list, $sel)
@@ -1729,7 +1745,7 @@ function Remove-HMDeleting([string[]]$Paths) { foreach ($p in @($Paths)) { if ("
 function Format-ProfileEntry($p, [switch]$NoSize) {
     $s = $p.Folder
     if ($p.Account -and ($p.Account.Split('\')[-1] -ne $p.Folder)) { $s += "  ($($p.Account))" } elseif ($p.Account) { $s += "  ($($p.Account.Split('\')[0]))" }
-    if ($p.Interactive) { $s += '  [angemeldet]' } elseif ($p.Loaded) { $s += '  [aktiv]' }
+    if ($p.Interactive) { $s += '  [angemeldet]' } elseif ($p.Loaded -and -not $p.ByConnection) { $s += '  [aktiv]' }
     if (-not $NoSize) { $h = Get-HMProfileSizeHint $p; if ($h) { $s += "  $([char]0x00B7) ~$(Format-HMSize $h.Bytes)" } }
     return $s
 }
@@ -1769,12 +1785,12 @@ function Get-SelectedProfile {
 function Update-SidLabel {
     $p = Get-SelectedProfile
     # Abmelden nur, wenn der gewaehlte Benutzer angemeldet ist (Desktop-Sitzung oder Registry geladen, z.B. getrennte Sitzung)
-    if ($ui.btnUserLogoff) { $ui.btnUserLogoff.Visibility = $(if (-not $script:UserMode -and $p -and -not $p.NoProfile -and ($p.Interactive -or $p.Loaded)) { 'Visible' } else { 'Collapsed' }) }
+    if ($ui.btnUserLogoff) { $ui.btnUserLogoff.Visibility = $(if (-not $script:UserMode -and $p -and -not $p.NoProfile -and ($p.Interactive -or ($p.Loaded -and -not $p.ByConnection))) { 'Visible' } else { 'Collapsed' }) }
     if (Get-Command Update-HMToolHeads -ErrorAction SilentlyContinue) { Update-HMToolHeads }   # Ueberschriften im Reiter Werkzeuge
     if (-not $p) { $ui.lblSid.Text = ''; return }
     if ($p.NoProfile) { $ui.lblSid.Text = 'kein Profil an diesem PC (nur Restore mit USMT)'; $ui.lblSid.Foreground = Get-ConsoleBrush '#FFF9E2AF' }
     else {
-        $ui.lblSid.Text = "$($p.LocalPath)$(if ($p.LastUse) { "   zuletzt $($p.LastUse)" })$(if ($p.Interactive) { '   (angemeldet)' } elseif ($p.Loaded) { '   (aktiv - Registry geladen, z.B. getrennte Sitzung)' })"
+        $ui.lblSid.Text = "$($p.LocalPath)$(if ($p.LastUse) { "   zuletzt $($p.LastUse)" })$(if ($p.Interactive) { '   (angemeldet)' } elseif ($p.Loaded -and $p.ByConnection) { '   (Registry geladen durch die Verbindung von HUMig)' } elseif ($p.Loaded) { '   (aktiv - Registry geladen, z.B. getrennte Sitzung)' })"
         $ui.lblSid.Foreground = Get-ConsoleBrush $(if ($p.Loaded) { '#FFF9E2AF' } else { '#FFA6ADC8' })
         $amp = $null; try { $amp = Get-HMProfileSizeAmpel $p } catch { }
         if ($amp) { $ui.lblSid.Text += "   |   $($amp.Text)"; if ($amp.Color) { $ui.lblSid.Foreground = Get-ConsoleBrush $amp.Color } }
@@ -1876,6 +1892,8 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
         # Benutzername (nie das Kennwort) fuer diesen PC merken, damit die naechste Abfrage ihn vorschlaegt
         if ($script:RemoteCred -and -not (Test-HMIsLocal $comp)) { Save-HMCredUser $comp "$($script:RemoteCred.UserName)" }
         $script:Profiles = @($r.Profiles)
+        # Profil des Kontos, mit dem HUMig selbst verbunden ist: dessen Registry ist nur durch diese Verbindung geladen
+        Set-HMConnectionProfile $script:Profiles $comp $script:RemoteCred
         $script:Target.Connected = $true
         foreach ($p in $script:Profiles) { [void]$ui.cmbUser.Items.Add((Format-ProfileEntry $p)) }
         # Vorauswahl: fuer diesen PC gemerkter Benutzer (Gedaechtnis PC -> Benutzer); sonst lokal der Benutzer, der das Tool startet

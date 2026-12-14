@@ -283,14 +283,14 @@ Describe 'Benutzer abmelden: Knopf neben der Benutzerauswahl' {
     }
     It 'sichtbar nur bei angemeldetem bzw. aktivem Benutzer' {
         $f = Get-FwFunction (Get-FwAst 'HUMig.ps1') 'Update-SidLabel'
-        $f | Should -Match '\$p\.Interactive -or \$p\.Loaded'
+        $f | Should -Match ([regex]::Escape('$p.Interactive -or ($p.Loaded -and -not $p.ByConnection)'))
         $f | Should -Match '-not \$script:UserMode'
     }
     It 'Abmelden: Rueckfrage, gleiche Bedingung wie der Knopf, neu laden nur nach OK' {
         $f = Get-FwFunction $script:SysAst 'Start-HMUserLogoff'
         $f | Should -Match 'Confirm-Action'
         $f | Should -Match '\$Prof\.NoProfile'
-        $f | Should -Match '\$Prof\.Interactive -or \$Prof\.Loaded'
+        $f | Should -Match ([regex]::Escape('$Prof.Interactive -or ($Prof.Loaded -and -not $Prof.ByConnection)'))
         $f | Should -Match ([regex]::Escape('Where-Object { "$_" -match ''^OK '' }'))
         $f | Should -Match 'Connect-Target'
     }
@@ -493,5 +493,50 @@ Describe 'Fernbedienung: Push-Versand steht in der Konsole' {
         $u = Get-Content (Join-Path $script:Root 'Functions\UI-Remote.ps1') -Raw
         $u | Should -Match ([regex]::Escape("Push-Meldung an '`$(`$x.Name)' abgegeben (HTTP `$c"))
         $u | Should -Match 'keine Push-Meldung gesendet - kein Handy mit eingeschalteten Benachrichtigungen'
+    }
+}
+
+Describe 'Profil der eigenen Verbindung: nicht vorwaehlen, nicht als aktiv zeigen' {
+    BeforeAll {
+        $ma = Get-FwAst 'HUMig.ps1'
+        . ([scriptblock]::Create(((@('Set-HMConnectionProfile', 'Select-HMProfileIndex', 'Format-ProfileEntry') | ForEach-Object { Get-FwFunction $ma $_ }) + (Get-FwFunction $script:EngAst 'Test-HMIsLocal')) -join "`n"))
+        function New-FwProf($Folder, $Account, $Loaded, $Inter) { [pscustomobject]@{ SID = "S-1-5-21-$Folder"; Folder = $Folder; Account = $Account; Loaded = $Loaded; Interactive = $Inter; LastUse = '2026-12-14 10:00'; LocalPath = "C:\Users\$Folder" } }
+    }
+    It 'Konto der Remote-Anmeldedaten mit geladener Registry ohne Anmeldung wird gekennzeichnet' {
+        $l = @((New-FwProf 'Admin' 'PC-TEST\Admin' $true $false), (New-FwProf 'Benutzer1' 'PC-TEST\Benutzer1' $false $false))
+        $cred = [pscustomobject]@{ UserName = 'PC-TEST\Admin' }
+        Set-HMConnectionProfile $l 'PC-TEST.lan' $cred
+        $l[0].ByConnection | Should -BeTrue
+        $l[1].ByConnection | Should -BeFalse
+    }
+    It 'nur "Konto" ohne PC wird als lokales Konto des Ziel-PCs erkannt, angemeldete bleiben unberuehrt' {
+        $l = @((New-FwProf 'Admin' 'PC-TEST\Admin' $true $false), (New-FwProf 'Admin2' 'PC-TEST\Admin2' $true $true))
+        Set-HMConnectionProfile $l 'PC-TEST.lan' ([pscustomobject]@{ UserName = 'Admin' })
+        $l[0].ByConnection | Should -BeTrue
+        Set-HMConnectionProfile $l 'PC-TEST.lan' ([pscustomobject]@{ UserName = 'PC-TEST\Admin2' })
+        $l[1].ByConnection | Should -BeFalse -Because 'angemeldet ist angemeldet'
+    }
+    It 'am eigenen PC wird nichts gekennzeichnet' {
+        $l = @((New-FwProf 'Admin' "$env:COMPUTERNAME\Admin" $true $false))
+        Set-HMConnectionProfile $l $env:COMPUTERNAME ([pscustomobject]@{ UserName = "$env:COMPUTERNAME\Admin" })
+        $l[0].PSObject.Properties['ByConnection'] | Should -BeNullOrEmpty
+    }
+    It 'Vorauswahl nimmt nicht das Profil der eigenen Verbindung' {
+        $l = @((New-FwProf 'Admin' 'PC-TEST\Admin' $true $false), (New-FwProf 'Benutzer1' 'PC-TEST\Benutzer1' $false $false))
+        $l[0] | Add-Member -NotePropertyName ByConnection -NotePropertyValue $true -Force
+        $l[0].LastUse = '2026-12-14 11:00'
+        Select-HMProfileIndex $l $null $false $false '' | Should -Be 1
+    }
+    It 'kein "[aktiv]" fuer das Profil der eigenen Verbindung' {
+        $p = New-FwProf 'Admin' 'PC-TEST\Admin' $true $false
+        Format-ProfileEntry $p -NoSize | Should -Match '\[aktiv\]'
+        $p | Add-Member -NotePropertyName ByConnection -NotePropertyValue $true -Force
+        Format-ProfileEntry $p -NoSize | Should -Not -Match '\[aktiv\]'
+    }
+    It 'Verbinden kennzeichnet direkt nach dem Laden, Knopf und Abmelden beachten das Merkmal' {
+        $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+        $m | Should -Match ([regex]::Escape('$script:Profiles = @($r.Profiles)') + '\s+#[^\n]*\n\s+Set-HMConnectionProfile \$script:Profiles \$comp \$script:RemoteCred')
+        $m | Should -Match ([regex]::Escape('($p.Interactive -or ($p.Loaded -and -not $p.ByConnection))'))
+        (Get-FwFunction $script:SysAst 'Start-HMUserLogoff') | Should -Match ([regex]::Escape('($Prof.Loaded -and -not $Prof.ByConnection)'))
     }
 }

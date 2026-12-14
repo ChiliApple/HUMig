@@ -1390,7 +1390,7 @@ $script:HMUserLogoffScript = {
 }
 function Start-HMUserLogoff($Prof) {
     # gleiche Bedingung wie die Sichtbarkeit des Knopfs (Update-SidLabel): echtes Profil, angemeldet oder aktiv
-    if (-not $Prof -or $Prof.NoProfile -or -not "$($Prof.SID)" -or -not ($Prof.Interactive -or $Prof.Loaded)) { Out-Console 'Abmelden: der gewaehlte Benutzer ist nicht angemeldet (oben "Verbinden" laedt die Liste neu)' 'Warning'; return }
+    if (-not $Prof -or $Prof.NoProfile -or -not "$($Prof.SID)" -or -not ($Prof.Interactive -or ($Prof.Loaded -and -not $Prof.ByConnection))) { Out-Console 'Abmelden: der gewaehlte Benutzer ist nicht angemeldet (oben "Verbinden" laedt die Liste neu)' 'Warning'; return }
     $c = Get-TargetComputer
     $acc = $(if ("$($Prof.Account)") { "$($Prof.Account)" } else { "$($Prof.Folder)" })
     if (-not (Confirm-Action "$acc an $c abmelden?`n`nNicht gespeicherte Daten des Benutzers gehen verloren." 'Abmelden')) { return }
