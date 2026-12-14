@@ -132,6 +132,7 @@ function Add-HMAuHistory($Entries) {
 function New-HMAuTable {
     $dt = New-Object System.Data.DataTable
     foreach ($c in @(@('Sel', [bool]), @('PC', [string]), @('Programm', [string]), @('Installiert', [string]), @('Verfuegbar', [string]), @('Quelle', [string]), @('Paket', [string]), @('Hinweis', [string]), @('Excl', [bool]), @('Bereich', [string]), @('Scope', [string]), @('Unknown', [bool]), @('ScopeKnown', [bool]))) { [void]$dt.Columns.Add($c[0], $c[1]) }
+    $dt.Columns['ScopeKnown'].DefaultValue = $false
     return , $dt
 }
 

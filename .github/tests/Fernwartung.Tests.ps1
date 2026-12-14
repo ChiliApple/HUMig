@@ -4,7 +4,8 @@
 #     Skript setzt LocalAccountTokenFilterPolicy nur nach dieser Rueckfrage und prueft die Domaene am PC selbst
 #  2. Fehlerhinweise: RPC-Server nicht verfuegbar, Zugriff verweigert (auch ohne WinRM-Stichwoerter), Name nicht aufloesbar
 #  3. Admin-Freigabe C$ beim Verbinden mit den Remote-Anmeldedaten pruefen
-#  4. App-Updates: Programm mit Eintrag fuer alle Benutzer, das winget als SYSTEM nicht findet, wandert nicht ins Benutzerkonto
+#  4. App-Updates: Hinweis, wenn ein Programm fuer alle Benutzer im Benutzerkonto scheitert (Versuch dort bleibt)
+#  5. Reiter Backup: Knopf Benutzer abmelden
 # Die ECHTEN Funktionen kommen per AST aus den Programmdateien. Ohne Adminrechte, ohne Netz, ohne Aenderung am PC.
 
 BeforeAll {
@@ -108,12 +109,13 @@ Describe 'Fernwartung aktivieren: lokale Admin-Konten freigeben' {
 
 Describe 'Fehlerhinweise bei der Fernwartung' {
     It 'RPC-Server nicht verfuegbar fuehrt auf die WMI-Firewall und den Weg ueber Lokal' {
-        $r = Format-RemoteError 'Der RPC-Server ist nicht verfügbar.'
+        $r = Format-RemoteError 'Der RPC-Server ist nicht verfügbar.' -Remote
         $r | Should -Match 'WMI nicht erreichbar'
         $r | Should -Match 'Lokal waehlen'
     }
     It 'RPC als HRESULT' { Format-RemoteError 'Fehler 0x800706BA' | Should -Match 'WMI nicht erreichbar' }
-    It 'RPC-Hinweis nennt auch einen ausgeschalteten PC' { Format-RemoteError 'Der RPC-Server ist nicht verfügbar.' | Should -Match 'PC aus bzw\. nicht im Netz' }
+    It 'RPC-Hinweis nennt auch einen ausgeschalteten PC' { Format-RemoteError 'Der RPC-Server ist nicht verfügbar.' -Remote | Should -Match 'PC aus bzw\. nicht im Netz' }
+    It 'lokaler RPC-Fehler ohne -Remote bleibt unveraendert' { Format-RemoteError 'Der RPC-Server ist nicht verfügbar.' | Should -Be 'Der RPC-Server ist nicht verfügbar.' }
     It 'Werkzeuge und lokale Ziele deuten Zugriffsfehler nicht als Fernzugriff' {
         $t = Get-Content (Join-Path $script:Root 'Functions\Tools-System.ps1') -Raw
         $t | Should -Match "Out-Console \(Format-RemoteError `"\`$r`"\) 'Error'; return \}"
@@ -165,8 +167,9 @@ Describe 'Admin-Freigabe C$ mit Anmeldedaten pruefen' {
         $a = $script:ShareFn.IndexOf('if (-not $Credential)'); $w = $script:ShareFn.IndexOf('WNetAddConnection2')
         ($script:ShareFn.Substring($a, $w - $a) -split "`n" | Select-Object -Skip 1 | Where-Object { $_ -match 'Test-Path' }).Count | Should -Be 0
     }
-    It 'trennt nur eine selbst aufgebaute Verbindung (nicht bei 1219)' {
+    It 'trennt nur eine selbst aufgebaute Verbindung (nicht bei 1219), nicht erzwungen' {
         $script:ShareFn | Should -Match 'finally \{ if \(\$rc -eq 0\) \{'
+        $script:ShareFn | Should -Match 'WNetCancelConnection2\(\$unc, 0, \$false\)'
         $script:ShareFn | Should -Match '\$rc -ne 0 -and \$rc -ne 1219'
     }
     It 'Verbinden verwendet die neue Pruefung mit den Anmeldedaten' {
@@ -217,37 +220,47 @@ Describe 'App-Updates: Bereich aus der Registry mit Herkunft' {
         $ui | Should -Match 'ScopeKnown = \[bool\]\$r\.ScopeKnown'
         (Get-Content (Join-Path $script:Root 'Functions\AppUpdates-Engine.ps1') -Raw) | Should -Match 'ScopeKnown = \[bool\]\$_\.ScopeKnown'
     }
-    It 'Ziel-PC: bekannte Programme fuer alle Benutzer werden vor dem Wechsel ins Benutzerkonto herausgenommen' {
-        $t = Get-Content (Join-Path $script:Root 'Functions\AppUpdates-Target.ps1') -Raw
-        $k = $t.IndexOf('$known = @($all | Where-Object { "$($_.Scope)" -ne ''User'' -and [bool]$_.ScopeKnown }')
-        $m = $t.IndexOf('neuer Versuch im Benutzerkonto')
-        ($k -ge 0 -and $m -gt $k) | Should -BeTrue
-        $t | Should -Match 'nicht im Benutzerkonto versucht'
-    }
 }
 
-Describe 'App-Updates: Auswahl der Programme fuer das Benutzerkonto (nachgebaut aus AppUpdates-Target.ps1)' {
-    It 'GIMP (bekannt) bleibt mit Hinweis, Outlook (unbekannt) wandert ins Benutzerkonto' {
-        # Block aus dem Ziel-Skript ausfuehren: von "$nf = @($res" bis vor "if ($nf.Count) {"
-        $t = Get-Content (Join-Path $script:Root 'Functions\AppUpdates-Target.ps1') -Raw
-        $a = $t.IndexOf('$nf = @($res | Where-Object')
-        $b = $t.IndexOf('if ($nf.Count) {', $a)
-        $block = $t.Substring($a, $b - $a)
-        $all = @(
-            [pscustomobject]@{ Id = 'GIMP.GIMP'; Scope = 'Machine'; ScopeKnown = $true },
-            [pscustomobject]@{ Id = 'Microsoft.Outlook'; Scope = 'Machine'; ScopeKnown = $false },
-            [pscustomobject]@{ Id = 'Alt.Paket'; Scope = 'Machine' }
-        )
-        $res = @(
-            [pscustomobject]@{ Id = 'GIMP.GIMP'; Status = 'Cli'; Code = -1978335212; Text = '' },
-            [pscustomobject]@{ Id = 'Microsoft.Outlook'; Status = 'Cli'; Code = -1978335212; Text = '' },
-            [pscustomobject]@{ Id = 'Alt.Paket'; Status = 'Cli'; Code = -1978335212; Text = '' }
-        )
-        . ([scriptblock]::Create($block))
-        @($nf | ForEach-Object { $_.Id }) | Should -Be @('Microsoft.Outlook', 'Alt.Paket')
-        $g = @($res | Where-Object { $_.Id -eq 'GIMP.GIMP' })[0]
-        $g.Status | Should -Be 'Exception'
-        $g.Text | Should -Match 'nicht im Benutzerkonto versucht'
+Describe 'App-Updates: Hinweis, wenn ein Programm fuer alle Benutzer im Benutzerkonto scheitert' {
+    BeforeAll {
+        $ast = Get-FwAst 'Functions\AppUpdates-Engine.ps1'
+        . ([scriptblock]::Create((Get-FwFunction $ast 'Get-HMAuAdminHint')))
+        $script:Gimp = [pscustomobject]@{ Id = 'X.Gimp'; Scope = 'Machine'; ScopeKnown = $true }
+    }
+    It 'Fehler im Benutzerkonto (Ergebnis von Update-WinGetPackage) bei bekanntem Programm fuer alle Benutzer: Hinweis' {
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError'; InstallerErrorCode = 1 }) $script:Gimp | Should -Match 'vermutlich Adminrechte'
+    }
+    It 'kein Hinweis bei anderen Fehlern als dem Installer und bei 1618/1638' {
+        foreach ($st in @('DownloadError', 'CatalogError', 'NoApplicableUpgrade', 'NoApplicableInstallers', 'BlockedByPolicy')) {
+            Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = $st }) $script:Gimp | Should -Be '' -Because $st
+        }
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError'; InstallerErrorCode = 1618 }) $script:Gimp | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError'; InstallerErrorCode = 1638 }) $script:Gimp | Should -Be ''
+    }
+    It 'kein Hinweis: Erfolg, Ergebnis als SYSTEM (Cli), Exception, Benutzer-Programm, unbekanntes Programm, fehlendes Merkmal' {
+        Get-HMAuAdminHint 'OK' ([pscustomobject]@{ Status = 'Ok' }) $script:Gimp | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'Cli' }) $script:Gimp | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'Exception' }) $script:Gimp | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError' }) ([pscustomobject]@{ Scope = 'User'; ScopeKnown = $true }) | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError' }) ([pscustomobject]@{ Scope = 'Machine'; ScopeKnown = $false }) | Should -Be ''
+        Get-HMAuAdminHint 'Error' ([pscustomobject]@{ Status = 'InstallError' }) ([pscustomobject]@{ Scope = 'Machine' }) | Should -Be ''
+        Get-HMAuAdminHint 'Error' $null $script:Gimp | Should -Be ''
+    }
+    It 'Ziel-PC bleibt unveraendert: Versuch im Benutzerkonto wie bisher' {
+        (Get-Content (Join-Path $script:Root 'Functions\AppUpdates-Target.ps1') -Raw) | Should -Not -Match 'ScopeKnown'
+    }
+    It 'Auswertung haengt den Hinweis an und meldet die Zeile neu' {
+        $t = Get-Content (Join-Path $script:Root 'Functions\AppUpdates-Engine.ps1') -Raw
+        $t | Should -Match '\$amHint = \[bool\]\(Get-HMAuAdminHint \$e\.Status \$x \$it\)'
+        $t | Should -Match '\$refined = \$amHint -or '
+    }
+    It 'Spalte ScopeKnown hat den Standardwert false (keine leere Zelle)' {
+        $ast = Get-FwAst 'Functions\UI-AppUpdates.ps1'
+        . ([scriptblock]::Create((Get-FwFunction $ast 'New-HMAuTable')))
+        $dt = New-HMAuTable; $row = $dt.NewRow(); $dt.Rows.Add($row)
+        $dt.Rows[0].ScopeKnown | Should -BeFalse
+        $dt.Rows[0].ScopeKnown | Should -BeOfType ([bool])
     }
 }
 
@@ -263,7 +276,7 @@ Describe 'Reiter Backup: Benutzer abmelden' {
     }
     It 'Knopf wird geladen, oeffnet das Fenster aus Werkzeuge und ist im Benutzer-Modus ausgeblendet' {
         $script:Main | Should -Match "'btnBackup', 'btnBackupLogoff',"
-        $script:Main | Should -Match '\$ui\.btnBackupLogoff\.Add_Click\(\{ Show-HMSessions \}\)'
+        $script:Main | Should -Match "\`$ui\.btnBackupLogoff\.Add_Click\(\{ if \(Test-HMToolStart @\{ Kind = 'Pc'; Busy = \`$true; Name = 'Benutzer abmelden' \}\) \{ Show-HMSessions \} \}\)"
         $script:Main | Should -Match '\$ui\.btnPostScript, \$ui\.btnBackupLogoff\)\) \{ & \$hide \$c \}'
     }
 }

@@ -3,6 +3,7 @@
 ## v2.1.39 - 2026-12-14
 ### 💾 Backup und Restore
 - **Knopf "Benutzer abmelden ..." im Reiter Backup:** Öffnet dasselbe Fenster wie Werkzeuge > Angemeldete Benutzer. Dort lassen sich die Sitzungen am Ziel-PC vor dem Backup abmelden, damit offene Dateien des Benutzers mitgesichert werden.
+  - Läuft gerade ein Backup oder Restore, fragt HUMig vorher nach.
   - Im Benutzer-Modus ist der Knopf ausgeblendet.
 
 ### 🛠️ Werkzeuge
@@ -13,17 +14,16 @@
 
 ### 🔌 Verbinden
 - **Verständliche Hinweise, wenn ein PC nicht erreichbar ist:** HUMig sagt jetzt, was zu tun ist.
-  - "RPC-Server nicht verfügbar": Die Firewall am PC lässt WMI nicht durch, HUMig nennt den Weg über "Lokal" und "Fernwartung aktivieren".
+  - "RPC-Server nicht verfügbar": Der PC ist aus bzw. nicht im Netz, oder die Firewall am PC lässt WMI nicht durch. HUMig nennt den Weg über "Lokal" und "Fernwartung aktivieren".
   - "Zugriff verweigert": nennt auch den Fall eines lokalen Kontos an einem PC ohne Domäne.
   - Ist der Name des PCs nicht auflösbar, meldet HUMig das als DNS-Problem. Bisher kam dafür ebenfalls "RPC-Server nicht verfügbar".
 - **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
   - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
 
 ### 🔄 App-Updates
-- **Programme für alle Benutzer bleiben bei SYSTEM:** Findet winget ein Programm, das für alle Benutzer installiert ist, als SYSTEM nicht (0x8A150014), versucht HUMig es nicht mehr im Benutzerkonto.
-  - Beispiel: GIMP 2 auf GIMP 3. Im Benutzerkonto fehlten die Adminrechte, der Installer brach mit Code 1 ab.
-  - Die Meldung sagt jetzt, dass das Programm am PC als Administrator zu aktualisieren oder neu zu installieren ist.
-  - Programme ohne Eintrag in der Programmliste (zum Beispiel Outlook als App) werden wie bisher im Benutzerkonto versucht.
+- **Hinweis, wenn ein Programm für alle Benutzer im Benutzerkonto scheitert:** Findet winget ein Programm, das für alle Benutzer installiert ist, als SYSTEM nicht (0x8A150014), versucht HUMig es wie bisher im Benutzerkonto. Scheitert es dort, sagt die Meldung jetzt, woran es meist liegt.
+  - Beispiel: GIMP 2 auf GIMP 3, im Benutzerkonto "Installer meldet Fehler (Code 1)".
+  - Neu dazu: Der Installer brauchte im Benutzerkonto vermutlich Adminrechte. Abhilfe: am PC die Abfrage bestätigen oder als Administrator aktualisieren.
   - Gilt nach dem nächsten "Updates suchen".
 
 ### 🚧 Grenzen
@@ -32,7 +32,7 @@
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1298 bestanden
+- Tests: 1303 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates

@@ -443,7 +443,7 @@ $script:RemoteErrorMap = @(
 function Format-RemoteError([string]$Text, [switch]$Remote) {
     if (-not $Text) { return $Text }
     foreach ($m in $script:RemoteErrorMap) { if ($Text.Contains($m.T)) { return $Text } }
-    if (-not $Remote -and $Text -notmatch '(?i)Remoteserver|remote server|WinRM|WS-Management|WS-Verwaltung|Kerberos|RPC-Server|RPC server|0x8[0-9a-f]{7}') { return $Text }
+    if (-not $Remote -and $Text -notmatch '(?i)Remoteserver|remote server|WinRM|WS-Management|WS-Verwaltung|Kerberos|0x8[0-9a-f]{7}') { return $Text }
     $pre = ''
     if ($Text -match '^(\s*(?:(?:FEHLER|ERR|WARN|OK)\b[:| ]*)?(?:[^:"]{1,40}:\s+)?)') { $pre = $Matches[1] }
     if ($pre -and $pre -notmatch '(?i)^\s*(FEHLER|ERR|WARN|OK)' -and $pre -match '(?i)Beim Verbinden|Connecting') { $pre = '' }

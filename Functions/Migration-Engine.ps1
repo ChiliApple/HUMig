@@ -1259,7 +1259,7 @@ function Test-HMAdminShare([string]$Computer, [System.Management.Automation.PSCr
     try {
         if ($rc -ne 0 -and $rc -ne 1219) { return $false }
         return [bool](Test-Path -LiteralPath "$unc\Windows")
-    } finally { if ($rc -eq 0) { try { [void][HMNet.Mpr]::WNetCancelConnection2($unc, 0, $true) } catch { } } }
+    } finally { if ($rc -eq 0) { try { [void][HMNet.Mpr]::WNetCancelConnection2($unc, 0, $false) } catch { } } }   # nicht erzwungen: offene Dateien einer anderen Nutzung bleiben
 }
 
 # Ist der Name des Ziel-PCs aufloesbar? '' = ja (oder eine IP-Adresse), sonst ein Text fuer die Konsole. DCOM meldet bei einem
