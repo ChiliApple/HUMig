@@ -1889,7 +1889,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
                 $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. HUMig verwendet sie, bis es beendet wird."
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
-                    Close-HMHeldShare
+                    Close-HMHeldShare; $script:HMUserExplorerDone = @{}
                     $script:RemoteCred = $c
                     Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target -NoMemory
                 }
@@ -1979,7 +1979,7 @@ function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
 $ui.btnConnect.Add_MouseRightButtonUp({
     $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). HUMig verwendet sie, bis es beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
     # andere Anmeldedaten: die mit den alten gehaltene Verbindung trennen (sonst liefe SMB weiter mit dem alten Konto)
-    Close-HMHeldShare
+    Close-HMHeldShare; $script:HMUserExplorerDone = @{}
     $script:RemoteCred = $c
     Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung)" } else { 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet' }) 'Info'
 })
@@ -2767,9 +2767,9 @@ function Get-SelectedProfilePath([string]$Sub) {
     $ctx = @{ Computer = (Get-TargetComputer); IsRemote = -not (Test-HMIsLocal (Get-TargetComputer)) }
     return (Convert-HMPath $ctx $path)
 }
-$ui.btnToolUserAppData.Add_Click({ $x = Get-SelectedProfilePath 'AppData'; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
-$ui.btnToolUserStartup.Add_Click({ $x = Get-SelectedProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
-$ui.btnToolProfileFolder.Add_Click({ $x = Get-SelectedProfilePath ''; if ($x) { Start-Process explorer.exe -ArgumentList "`"$x`"" } })
+$ui.btnToolUserAppData.Add_Click({ $x = Get-SelectedProfilePath 'AppData'; if ($x) { Open-HMDrivePath $x } })
+$ui.btnToolUserStartup.Add_Click({ $x = Get-SelectedProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; if ($x) { Open-HMDrivePath $x } })
+$ui.btnToolProfileFolder.Add_Click({ $x = Get-SelectedProfilePath ''; if ($x) { Open-HMDrivePath $x } })
 $ui.btnToolCredWiz.Add_Click({
     Out-Console 'Assistent fuer Anmeldeinformationen (credwiz) - sichert/stellt die Anmeldedaten des ANGEMELDETEN Windows-Benutzers her. Sicherungsdatei am besten in den Backup-Ordner legen.' 'Info'
     Start-Process credwiz.exe
@@ -2825,7 +2825,7 @@ Add-ToolButton $tc 'Ordnerfreigaben' 'BtnDefault' 'Freigaben mit Freigabe- und N
 Add-ToolButton $tc 'BitLocker-Schluessel' 'BtnDefault' 'Status und Schluesselschutz aller Laufwerke, Wiederherstellungskennwort in AD oder Entra ID sichern' { Show-HMBitLockerKeys }
 Add-ToolButton $tc 'Autopilot-Hash' 'BtnDefault' 'Hardware-Hash fuer Intune/Autopilot als CSV (Backup-Ordner\Autopilot) - ist HUPilot eingetragen, auf Wunsch auch an HUPilot uebergeben' { Start-HMAutopilotHash }
 Add-ToolButton $tc 'Wake-on-LAN' 'BtnDefault' 'PC aufwecken (MAC aus Inventar/Backup) - optional ueber einen PC im Zielnetz senden' { Start-HMWakeOnLan }
-Add-ToolButton $tc 'Laufwerke (C$)' 'BtnDefault' 'Links: Laufwerk C: des gewaehlten PCs im Explorer oeffnen (remote \\PC\C$) | Rechts: Laufwerk oder Freigabe waehlen - auch USB-Sticks am Remote-PC. Der angemeldete Windows-Benutzer braucht Adminrechte am Ziel-PC.' { Open-HMAdminShare } { Show-HMDriveMenu }
+Add-ToolButton $tc 'Laufwerke (C$)' 'BtnDefault' 'Links: Laufwerk C: des gewaehlten PCs im Explorer oeffnen (remote \\PC\C$) | Rechts: Laufwerk oder Freigabe waehlen - auch USB-Sticks am Remote-PC. Der Explorer laeuft unter dem angemeldeten Windows-Benutzer. Hat HUMig eigene Anmeldedaten fuer den PC, fragt es einmal, wie sich der Explorer anmelden soll.' { Open-HMAdminShare } { Show-HMDriveMenu }
 Add-ToolButton $tc 'Profil zurueckholen' 'BtnChange' 'Erneuerte Profile anzeigen und das alte Profil wiederherstellen (Test-Profil wird beiseitegelegt)' { Show-HMProfileRestore } -Busy
 Add-ToolButton $tc 'Aufgaben aus Backup importieren' 'BtnChange' 'Geplante Aufgaben aus dem im Reiter Restore markierten Backup einzeln importieren' { Show-HMTaskImport }
 Add-ToolButton $tc 'Alte Profile loeschen' 'BtnDanger' 'Alle Profile mit letzter Anmeldung anzeigen, markierte sauber loeschen (Ordner + Registry)' { Show-HMOldProfiles } -Busy
@@ -3794,10 +3794,12 @@ $script:Window.Add_Loaded({
 })
 # Beim Start: Uebergabedateien eines abgestuerzten Laufs entfernen (aelter als 10 Minuten, eine zweite HUMig-Instanz bleibt unberuehrt)
 try { Get-ChildItem -LiteralPath $env:TEMP -Filter 'HUMig-cred-*.xml' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
-# ... und voruebergehende Eintraege fuer den Explorer (Anmeldeinformationsverwaltung) eines abgestuerzten Laufs
+# ... voruebergehende Eintraege fuer den Explorer aus 2.1.39-Teststaenden (Anmeldeinformationsverwaltung von HUMig) und
+# uebrig gebliebene Anmeldekonsolen (enthalten kein Kennwort)
 try { Clear-HMExplorerCredLeftovers } catch { }
+try { Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'HUMig\Start') -Filter 'hm-*.cmd' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force -ErrorAction SilentlyContinue } catch { }
 # Beim Beenden: gehaltene Verbindung trennen, uebergebene Anmeldedaten-Dateien (Remote-PowerShell) entfernen
-$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { } })
+$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { }; try { Remove-HMUserExplorerFiles } catch { } })
 $script:Window.Add_Closing({
     param($s, $e)
     if ($script:JobRunning -and "$($script:JobTitle)" -like 'Server-Backup*') {

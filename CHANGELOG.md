@@ -28,10 +28,11 @@
 - **Ordner, Prüfungen und Remote-PowerShell nutzen die eingegebenen Anmeldedaten:** Solange HUMig mit einem PC verbunden ist, hält es mit deinen Anmeldedaten eine Verbindung zu ihm offen. Ordnerauswahl und Prüfungen über `\\PC\C$` gehen damit ohne eigene Anmeldung.
   - Getrennt wird beim Wechsel des PCs oder der Anmeldedaten, bei "Lokal", nach gescheitertem Verbinden und beim Beenden.
   - "Remote-PowerShell" fragt nicht mehr nach dem Kennwort. HUMig übergibt die Anmeldedaten verschlüsselt (nur für dein Windows-Konto lesbar), das neue Fenster löscht die Datei sofort.
-  - Für den Explorer ("Laufwerke (C$)", Profilordner) legt HUMig die Anmeldedaten für den verbundenen PC vorübergehend in der Windows-Anmeldeinformationsverwaltung des Kontos ab, unter dem HUMig läuft. Der Explorer läuft in einer anderen Sitzung und sieht die offene Verbindung sonst nicht.
-  - Der Eintrag ist als "HUMig vorübergehend" gekennzeichnet und wird beim Wechsel des PCs, beim Trennen und beim Beenden entfernt. Ein eigener Eintrag für denselben PC wird nie überschrieben.
-  - Nach einem Absturz bleibt der Eintrag, bis HUMig unter demselben Konto wieder startet. Laufen zwei HUMig gleichzeitig (zum Beispiel von C: und von einer USB-Platte), entfernt keine die Einträge der anderen.
-  - Nur wenn HUMig mit Administratorrechten läuft. Ohne nutzt der Explorer die offene Verbindung direkt.
+- **Explorer für einen anderen PC ohne Kennwortabfrage von Windows:** Der Explorer läuft immer unter dem Windows-Konto, das am Bildschirm angemeldet ist, und kennt die Anmeldedaten von HUMig nicht. Läuft HUMig mit Administratorrechten und mit eigenen Anmeldedaten, fragt es beim ersten Öffnen ("Laufwerke (C$)", Laufwerksmenü, Profilordner) einmal je PC, ob gespeichert werden soll. Der Dialog nennt das Windows-Konto, um das es geht.
+  - Danach öffnet sich ein Konsolenfenster unter diesem Konto. Der Benutzer ist schon eingetragen, du gibst nur das Kennwort ein. Danach geht der Explorer auf.
+  - "Speichern" legt die Anmeldedaten in der Windows-Anmeldeinformationsverwaltung dieses Kontos ab und prüft sie gleich mit einem Zugriff auf C$. Stimmt das Kennwort nicht, wird nichts gespeichert. Für einen gespeicherten PC fragt HUMig danach nicht mehr, auch nach einem Neustart.
+  - "Nur bis Abmeldung" speichert nichts. Schlägt die Anmeldung fehl, öffnet sich der Explorer trotzdem und fragt selbst.
+  - Das Kennwort geht dabei nie durch HUMig. Ohne Administratorrechte oder ohne eigene Anmeldedaten (zum Beispiel mit einem Domänen-Admin-Konto) öffnet sich der Explorer direkt wie bisher.
 - **Das eigene Verbindungskonto gilt nicht als angemeldet:** Das Profil des Kontos, mit dem HUMig verbunden ist, wird nicht mehr vorgewählt und nicht als "[aktiv]" mit Knopf "Abmelden" gezeigt. Seine Registry hat nur die Verbindung von HUMig geladen. Erkannt wird es über die SID, auch bei IP-Adresse, UPN oder Microsoft-Konto.
 - **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
   - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
@@ -52,7 +53,7 @@
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1349 bestanden
+- Tests: 1355 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates

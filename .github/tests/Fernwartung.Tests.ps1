@@ -575,7 +575,7 @@ Describe 'Gehaltene Verbindung und Uebergabe der Anmeldedaten an eigene Fenster'
     It 'Verbinden haelt nach Erfolg, Wechsel des PCs und Beenden trennen' {
         $script:MainText2 | Should -Match ([regex]::Escape('$hs = Open-HMHeldShare $comp $script:RemoteCred'))
         $script:MainText2 | Should -Match ([regex]::Escape('if (-not $same) { Close-HMHeldShare }'))
-        $script:MainText2 | Should -Match ([regex]::Escape('$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { } })'))
+        $script:MainText2 | Should -Match ([regex]::Escape('$script:Window.Add_Closed({ try { Close-HMHeldShare } catch { }; try { Remove-HMCredHandoff } catch { }'))
     }
     It 'Uebergabedatei: verschluesselt lesbar fuer dieses Konto, wird entfernt' {
         $c = New-Object System.Management.Automation.PSCredential('PC-TEST\Admin', (New-FwSecure 'geheim-123'))
@@ -594,72 +594,143 @@ Describe 'Gehaltene Verbindung und Uebergabe der Anmeldedaten an eigene Fenster'
     }
 }
 
-Describe 'Explorer: voruebergehender Eintrag in der Anmeldeinformationsverwaltung' {
+Describe 'Explorer: Aufraeumen alter Eintraege aus 2.1.39-Teststaenden' {
     BeforeAll {
         $asg = $script:EngAst.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and $x.Left.Extent.Text -eq '$script:HMCredMark' }, $true)
-        $src = @($asg.Extent.Text) + @(foreach ($n in 'Initialize-HMCredApi', 'Get-HMCredComment', 'Get-HMCredListFile', 'Read-HMCredList', 'Write-HMCredList', 'Test-HMPidAlive', 'Set-HMExplorerCred', 'Remove-HMExplorerCred', 'Clear-HMExplorerCredLeftovers') { Get-FwFunction $script:EngAst $n })
+        $src = @($asg.Extent.Text) + @(foreach ($n in 'Initialize-HMCredApi', 'Get-HMCredComment', 'Get-HMCredListFile', 'Read-HMCredList', 'Write-HMCredList', 'Test-HMPidAlive', 'Remove-HMExplorerCred', 'Clear-HMExplorerCredLeftovers') { Get-FwFunction $script:EngAst $n })
         . ([scriptblock]::Create(($src -join "`n")))
-        function Test-HMElevated { $script:Elev }
         $script:HMExplorerCred = $null
         $script:OldLa = $env:LOCALAPPDATA
         $env:LOCALAPPDATA = Join-Path $TestDrive 'LA'
         $script:T = 'hmtest-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.invalid'
-        $ss = New-Object System.Security.SecureString; foreach ($ch in 'test-wert'.ToCharArray()) { $ss.AppendChar($ch) }
-        $script:C = New-Object System.Management.Automation.PSCredential('PC-TEST\Admin', $ss)
+        # Eintrag wie ein alter Teststand anlegen (mit Kennzeichnung), ohne Kennwort im Klartext
+        function New-FwMarkedCred([string]$t) {
+            Initialize-HMCredApi
+            $c = New-Object HMNet.Cred+CREDENTIAL
+            $c.Type = 2; $c.TargetName = $t; $c.UserName = 'PC-TEST\Admin'; $c.Comment = $script:HMCredMark; $c.Persist = 2; $c.CredentialBlobSize = 0
+            [HMNet.Cred]::CredWriteW([ref]$c, 0) | Should -BeTrue
+        }
     }
-    BeforeEach { $script:Elev = $true; $script:HMExplorerCred = $null; Remove-Item (Get-HMCredListFile) -ErrorAction SilentlyContinue }
-    AfterAll {
-        try { [void][HMNet.Cred]::CredDeleteW($script:T, 2, 0) } catch { }
-        $env:LOCALAPPDATA = $script:OldLa
-    }
-    It 'setzt den Eintrag mit Kennzeichnung und entfernt ihn wieder, Liste ist danach leer' {
-        Set-HMExplorerCred $script:T $script:C | Should -Be ''
-        Get-HMCredComment $script:T | Should -Be $script:HMCredMark
-        @(Read-HMCredList).Count | Should -Be 1
-        Remove-HMExplorerCred
+    BeforeEach { Remove-Item (Get-HMCredListFile) -ErrorAction SilentlyContinue }
+    AfterAll { try { [void][HMNet.Cred]::CredDeleteW($script:T, 2, 0) } catch { }; $env:LOCALAPPDATA = $script:OldLa }
+    It 'Eintrag einer beendeten Instanz wird beim Start entfernt, Liste geloescht' {
+        New-FwMarkedCred $script:T
+        Write-HMCredList @(@{ T = $script:T; P = 999999 })
+        Clear-HMExplorerCredLeftovers
         Get-HMCredComment $script:T | Should -BeNullOrEmpty
         Test-Path (Get-HMCredListFile) | Should -BeFalse
     }
-    It 'ohne Adminrechte wird nichts abgelegt' {
-        $script:Elev = $false
-        Set-HMExplorerCred $script:T $script:C | Should -Be ''
-        Get-HMCredComment $script:T | Should -BeNullOrEmpty
-    }
-    It 'ein fremder Eintrag fuer denselben Namen bleibt unberuehrt' {
-        & cmdkey.exe "/add:$($script:T)" /user:fremd /pass:x | Out-Null
-        Set-HMExplorerCred $script:T $script:C | Should -Match 'eigenen Eintrag'
-        Remove-HMExplorerCred $script:T
-        Get-HMCredComment $script:T | Should -Be ''
-        & cmdkey.exe "/delete:$($script:T)" | Out-Null
-    }
-    It 'Eintrag einer anderen laufenden Instanz bleibt beim Entfernen und beim Aufraeumen' {
-        [void](Set-HMExplorerCred $script:T $script:C)
-        $other = (Get-Process -Id $PID).Parent.Id; if (-not $other) { $other = @(Get-Process | Where-Object { $_.Id -ne $PID })[0].Id }
-        Write-HMCredList (@(Read-HMCredList) + @(@{ T = $script:T; P = $other }))
-        Remove-HMExplorerCred
-        Get-HMCredComment $script:T | Should -Be $script:HMCredMark -Because 'die andere Instanz braucht ihn noch'
+    It 'Eintrag einer laufenden Instanz bleibt' {
+        New-FwMarkedCred $script:T
+        Write-HMCredList @(@{ T = $script:T; P = $PID })
         Clear-HMExplorerCredLeftovers
         Get-HMCredComment $script:T | Should -Be $script:HMCredMark
         Write-HMCredList @(); Remove-HMExplorerCred $script:T
         Get-HMCredComment $script:T | Should -BeNullOrEmpty
     }
-    It 'Reste einer beendeten Instanz werden beim Start entfernt (Liste im LocalAppData, nicht auf dem Laufwerk von HUMig)' {
-        [void](Set-HMExplorerCred $script:T $script:C); $script:HMExplorerCred = $null
+    It 'ein fremder Eintrag ohne Kennzeichnung bleibt' {
+        & cmdkey.exe "/add:$($script:T)" /user:fremd /pass:x | Out-Null
         Write-HMCredList @(@{ T = $script:T; P = 999999 })
-        Get-HMCredListFile | Should -BeLike "$env:LOCALAPPDATA*"
         Clear-HMExplorerCredLeftovers
-        Get-HMCredComment $script:T | Should -BeNullOrEmpty
-        Test-Path (Get-HMCredListFile) | Should -BeFalse
+        Get-HMCredComment $script:T | Should -Be ''
+        & cmdkey.exe "/delete:$($script:T)" | Out-Null
     }
-    It 'gehalten und entfernt zusammen mit der gehaltenen Verbindung, Aufraeumen beim Start' {
-        (Get-FwFunction $script:EngAst 'Open-HMHeldShare') | Should -Match 'Set-HMExplorerCred \$Computer \$Credential'
-        (Get-FwFunction $script:EngAst 'Close-HMHeldShare') | Should -Match 'Remove-HMExplorerCred'
+    It 'nichts mehr wird angelegt (kein CredWrite im Produktcode ausser der Schnittstelle, keine Set-Funktion)' {
+        $e = Get-Content (Join-Path $script:Root 'Functions\Migration-Engine.ps1') -Raw
+        $e | Should -Not -Match 'function Set-HMExplorerCred'
+        $e | Should -Not -Match 'CredWriteW\(\[ref\]'
+        $e | Should -Not -Match 'cmdkey'
         (Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw) | Should -Match 'Clear-HMExplorerCredLeftovers'
     }
-    It 'Kennwort nie in einer Befehlszeile (kein cmdkey im Produktcode), Lesefehler ausser 1168 werfen' {
-        $e = Get-Content (Join-Path $script:Root 'Functions\Migration-Engine.ps1') -Raw
-        $e | Should -Not -Match 'cmdkey'
-        $e | Should -Match 'SecureStringToCoTaskMemUnicode'
-        (Get-FwFunction $script:EngAst 'Get-HMCredComment') | Should -Match 'if \(\$err -eq 1168\) \{ return \$null \}'
+}
+
+Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
+    BeforeAll {
+        $tm = Get-FwAst 'Functions\Tools-Multi.ps1'
+        $ma = Get-FwAst 'HUMig.ps1'
+        . ([scriptblock]::Create(((@('Open-HMDrivePath', 'Start-HMUserExplorer', 'Get-HMExplorerSavedFile', 'Test-HMExplorerSaved', 'Add-HMExplorerSaved', 'Remove-HMUserExplorerFiles') | ForEach-Object { Get-FwFunction $tm $_ }) + (Get-FwFunction $ma 'Write-JsonFile')) -join "`n"))
+        function Out-Console { param($t, $l) $script:Lines.Add("$t") }
+        function Test-HMElevated { $script:Elev }
+        function Get-HMDesktopUserName { 'PC-TEST\Benutzer' }
+        function Get-HMUserExplorerDir { $d = Join-Path $TestDrive 'Start'; New-Item -ItemType Directory -Path $d -Force | Out-Null; $d }
+        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $Labels) $script:Asked.Add("$Text"); $script:AskLabels = $Labels; $script:Answer }
+        function Start-Process { param($FilePath, $ArgumentList) $script:Started.Add("$FilePath|$ArgumentList") }
+        $script:ConfigDir = Join-Path $TestDrive 'Config'
+        $script:HMUserExplorerFiles = New-Object System.Collections.Generic.List[string]
+        $ss = New-Object System.Security.SecureString; foreach ($ch in 'geheim-777'.ToCharArray()) { $ss.AppendChar($ch) }
+        $script:RemoteCred = New-Object System.Management.Automation.PSCredential('PC-TEST\Admin', $ss)
+        $script:Enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+        function Get-FwCmd { $f = @(Get-ChildItem (Join-Path $TestDrive 'Start') -Filter 'hm-*.cmd' | Sort-Object LastWriteTime)[-1].FullName; @{ F = $f; T = [System.IO.File]::ReadAllText($f, $script:Enc) } }
+    }
+    BeforeEach {
+        $script:Lines = New-Object System.Collections.Generic.List[string]; $script:Asked = New-Object System.Collections.Generic.List[string]; $script:Started = New-Object System.Collections.Generic.List[string]
+        $script:HMUserExplorerDone = @{}; $script:Elev = $true; $script:Answer = 'No'
+        Remove-Item (Join-Path $TestDrive 'Start'), $script:ConfigDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    It 'Nur bis Abmeldung: net use auf IPC$ mit Benutzer in Anfuehrungszeichen, danach Explorer, kein Kennwort, Konto im Dialog' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Asked.Count | Should -Be 1
+        $script:Asked[0] | Should -Match ([regex]::Escape('deinem Windows-Konto PC-TEST\Benutzer'))
+        $script:AskLabels.Yes | Should -Be 'Speichern'
+        $c = Get-FwCmd
+        $c.T | Should -Match ([regex]::Escape('net use "\\PC-TEST.lan\IPC$" /user:"PC-TEST\Admin" *'))
+        $c.T | Should -Match ([regex]::Escape('start "" explorer.exe "\\PC-TEST.lan\C$"'))
+        $c.T | Should -Not -Match 'geheim'
+        @($script:Started) | Should -Be @("explorer.exe|`"$($c.F)`"")
+        Test-HMExplorerSaved 'PC-TEST.LAN|PC-TEST\ADMIN' | Should -BeFalse
+    }
+    It 'Speichern: cmdkey, sofort mit C$ geprueft, bei Fehler geloescht, danach nicht mehr gefragt (auch nach Neustart)' {
+        $script:Answer = 'Yes'
+        Open-HMDrivePath '\\PC-TEST.lan\C$\Users\Benutzer1'
+        $c = Get-FwCmd
+        $c.T | Should -Match ([regex]::Escape('cmdkey /add:PC-TEST.lan /user:"PC-TEST\Admin" /pass'))
+        $c.T | Should -Match ([regex]::Escape('dir "\\PC-TEST.lan\C$" >nul 2>&1'))
+        $c.T | Should -Match ([regex]::Escape('cmdkey /delete:PC-TEST.lan'))
+        $c.T | Should -Not -Match 'geheim'
+        $script:HMUserExplorerDone = @{}   # wie nach einem Neustart von HUMig
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Asked.Count | Should -Be 1
+        $script:Started[-1] | Should -Be 'explorer.exe|"\\PC-TEST.lan\C$"'
+    }
+    It 'Umlaute stehen in der Zeichentabelle der Konsole richtig in der Datei' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$\Users\Jürgen'
+        (Get-FwCmd).T | Should -Match ([regex]::Escape('"\\PC-TEST.lan\C$\Users\Jürgen"'))
+    }
+    It 'einmal je PC und Sitzung, danach direkt der Explorer; neue Anmeldedaten fragen neu' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        Open-HMDrivePath '\\PC-TEST.lan\D$'
+        $script:Asked.Count | Should -Be 1
+        $script:Started[1] | Should -Be 'explorer.exe|"\\PC-TEST.lan\D$"'
+        $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+        @([regex]::Matches($m, [regex]::Escape('Close-HMHeldShare; $script:HMUserExplorerDone = @{}'))).Count | Should -Be 2
+    }
+    It 'Abbrechen oeffnet nichts' {
+        $script:Answer = 'Cancel'
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Started.Count | Should -Be 0
+    }
+    It 'ohne Adminrechte, ohne Anmeldedaten oder lokal: direkt der Explorer, keine Frage' {
+        $script:Elev = $false; Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Elev = $true; $rc = $script:RemoteCred; $script:RemoteCred = $null; Open-HMDrivePath '\\PC-TEST.lan\C$'; $script:RemoteCred = $rc
+        Open-HMDrivePath 'C:\Users'
+        $script:Asked.Count | Should -Be 0
+        $script:Started.Count | Should -Be 3
+    }
+    It 'Sonderzeichen, die in der Konsole stoeren, fuehren zum normalen Explorer' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$\A&B'
+        $script:Asked.Count | Should -Be 0
+        $script:Started.Count | Should -Be 1
+    }
+    It 'Dateien werden beim Beenden entfernt, die Liste gemerkter PCs ist nicht im Repo' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $f = (Get-FwCmd).F
+        Remove-HMUserExplorerFiles
+        Test-Path -LiteralPath $f | Should -BeFalse
+        (Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw) | Should -Match ([regex]::Escape('try { Remove-HMUserExplorerFiles } catch { }'))
+        (Get-Content (Join-Path $script:Root '.gitignore') -Raw) | Should -Match 'Config/explorer_saved\.json'
+    }
+    It 'Profilordner-Knoepfe gehen ueber denselben Weg' {
+        $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+        @([regex]::Matches($m, "Get-SelectedProfilePath [^\n]*Open-HMDrivePath \`$x")).Count | Should -Be 3
     }
 }
