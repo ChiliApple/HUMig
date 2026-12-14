@@ -280,3 +280,94 @@ Describe 'Reiter Backup: Benutzer abmelden' {
         $script:Main | Should -Match '\$ui\.btnPostScript, \$ui\.btnBackupLogoff\)\) \{ & \$hide \$c \}'
     }
 }
+
+Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
+    BeforeAll {
+        $script:MainAst = Get-FwAst 'HUMig.ps1'
+        $fs = foreach ($n in 'Test-HMAskCredential', 'Get-HMCredUserHint', 'Read-HMCredUsers', 'Save-HMCredUser', 'Write-JsonFile') { Get-FwFunction $script:MainAst $n }
+        . ([scriptblock]::Create(($fs -join "`n")))
+        $script:ConfigDir = Join-Path $TestDrive 'Config'
+        $script:MainText = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+    }
+    BeforeEach { $script:HMCredAsk = @{}; $script:UserMode = $false; $script:RemoteCred = $null; Remove-Item (Join-Path $script:ConfigDir 'remote_users.json') -ErrorAction SilentlyContinue }
+    It 'fragt nur bei Zugriff verweigert an einem anderen PC' {
+        Test-HMAskCredential 'PC-X' 'Zugriff verweigert ' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'HRESULT 0x80070005' | Should -BeTrue
+        Test-HMAskCredential 'PC-X' 'Der RPC-Server ist nicht verfügbar.' | Should -BeFalse
+        Test-HMAskCredential $env:COMPUTERNAME 'Zugriff verweigert' | Should -BeFalse
+        Test-HMAskCredential '' 'Zugriff verweigert' | Should -BeFalse
+    }
+    It 'hoechstens 3 Mal hintereinander je PC, nie im Benutzer-Modus' {
+        $script:HMCredAsk['PC-X'] = 3
+        Test-HMAskCredential 'pc-x' 'Zugriff verweigert' | Should -BeFalse
+        Test-HMAskCredential 'PC-Y' 'Zugriff verweigert' | Should -BeTrue
+        $script:UserMode = $true
+        Test-HMAskCredential 'PC-Y' 'Zugriff verweigert' | Should -BeFalse
+    }
+    It 'Vorschlag fuer den Benutzer: PC-Name ohne Domaene, bei IP leer, nie die Anmeldedaten eines anderen PCs' {
+        Get-HMCredUserHint 'MINI-PC.lan' | Should -Be 'MINI-PC\'
+        Get-HMCredUserHint '10.1.2.3' | Should -Be ''
+        $script:RemoteCred = [pscustomobject]@{ UserName = 'ANDERER\Konto' }
+        Get-HMCredUserHint 'MINI-PC.lan' | Should -Be 'MINI-PC\'
+    }
+    It 'gemerkter Benutzer je PC wird vorgeschlagen, ohne Kennwort gespeichert, Gross/Klein egal' {
+        Save-HMCredUser 'mini-pc.lan' 'MINI-PC\Admin'
+        Save-HMCredUser '10.1.2.3' 'MINI-PC\Admin'
+        Get-HMCredUserHint 'MINI-PC.LAN' | Should -Be 'MINI-PC\Admin'
+        Get-HMCredUserHint '10.1.2.3' | Should -Be 'MINI-PC\Admin'
+        Get-HMCredUserHint 'ANDERER-PC' | Should -Be 'ANDERER-PC\'
+        $j = Get-Content (Join-Path $script:ConfigDir 'remote_users.json') -Raw
+        $j | Should -Not -Match '(?i)password|kennwort'
+    }
+    It 'Liste der gemerkten Benutzer ist nicht im Repo' {
+        (Get-Content (Join-Path $script:Root '.gitignore') -Raw) | Should -Match 'Config/remote_users\.json'
+    }
+    It 'eigener Klick auf Verbinden setzt den Zaehler zurueck, neu verbunden wird nur ohne laufenden Vorgang und beim selben Ziel' {
+        $script:MainText | Should -Match 'if \(\$FromField -and \$script:HMCredAsk\) \{ \$script:HMCredAsk\.Remove\('
+        $script:MainText | Should -Match 'if \(\$c -and \(Test-HMConnectCurrent \$st\.Seq \$script:ConnectSeq\) -and -not \(Test-HMBackupRestoreRunning\)\)'
+        $script:MainText | Should -Match 'Save-HMCredUser \$comp'
+    }
+    It 'Verbinden fragt nach dem Fehler, zaehlt mit, verbindet neu und setzt den Zaehler bei Erfolg zurueck' {
+        $a = $script:MainText.IndexOf('if (Test-HMAskCredential $comp "$($r.Error)")')
+        $a | Should -BeGreaterThan 0
+        $blk = $script:MainText.Substring($a, 900)
+        $blk | Should -Match 'Request-HMRemoteCred \$comp'
+        $blk | Should -Match 'Connect-Target'
+        $script:MainText | Should -Match 'if \(\$script:HMCredAsk\) \{ \$script:HMCredAsk\.Remove\(\$comp\.ToUpper\(\)\) \}'
+    }
+    It 'Rechtsklick auf Verbinden verwendet dasselbe Fenster statt Get-Credential' {
+        $i = $script:MainText.IndexOf('$ui.btnConnect.Add_MouseRightButtonUp(')
+        $script:MainText.Substring($i, 300) | Should -Match 'Request-HMRemoteCred'
+    }
+    It 'Anmeldefenster: XAML laesst sich laden, Kennwort als SecureString, Rueckfall auf Get-Credential' {
+        $fn = Get-FwFunction (Get-FwAst 'Functions\UI-Common.ps1') 'Show-HMCredentialBox'
+        $x0 = $fn.IndexOf("@'") + 2; $x1 = $fn.IndexOf("'@", $x0)
+        Add-Type -AssemblyName PresentationFramework
+        $w = [System.Windows.Markup.XamlReader]::Parse($fn.Substring($x0, $x1 - $x0).Trim())
+        foreach ($n in 'txt', 'txtUser', 'pwd', 'btnOk', 'btnCancel') { $w.FindName($n) | Should -Not -BeNullOrEmpty -Because $n }
+        $fn | Should -Match 'SecurePassword'
+        $fn | Should -Match "if \(\`$PSVersionTable\.PSEdition -ne 'Desktop'\) \{ return \`$null \}"
+        # Rueckfall auf Get-Credential nur beim Laden der XAML, nicht nach dem Anzeigen
+        $fn.IndexOf('Get-Credential -Message') | Should -BeLessThan $fn.IndexOf('ShowDialog')
+    }
+}
+
+Describe 'Backup: Spiele und Apps aus dem Store immer auslassen' {
+    BeforeAll {
+        $src = (Get-FwFunction $script:EngAst 'Get-HMExceptionLists')
+        $asg = $script:EngAst.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and $x.Left.Extent.Text -eq '$script:HMAlwaysSystemFolders' }, $true)
+        . ([scriptblock]::Create($asg.Extent.Text + "`n" + $src))
+    }
+    It 'auch mit eigener Liste ohne den Eintrag und mit minimalen Ausnahmen' {
+        $ctx = @{ Exceptions = [pscustomobject]@{ SystemFolders = @('Windows'); MinimalSystemFolders = @('Windows'); SystemFiles = @() }; Options = @{ MinimalSystemExceptions = $false } }
+        (Get-HMExceptionLists $ctx 'System').XD | Should -Contain 'XboxGames'
+        $ctx.Options.MinimalSystemExceptions = $true
+        (Get-HMExceptionLists $ctx 'System').XD | Should -Contain 'XboxGames'
+        (Get-HMExceptionLists $ctx 'System').XD | Should -Contain 'WpSystem'
+    }
+    It 'kein doppelter Eintrag, Profil-Ausnahmen unveraendert' {
+        $ctx = @{ Exceptions = [pscustomobject]@{ SystemFolders = @('XboxGames'); ProfileFolders = @('AppData'); ProfileFiles = @() }; Options = @{} }
+        @((Get-HMExceptionLists $ctx 'System').XD | Where-Object { $_ -eq 'XboxGames' }).Count | Should -Be 1
+        (Get-HMExceptionLists $ctx 'Profile').XD | Should -Not -Contain 'XboxGames'
+    }
+}

@@ -1810,6 +1810,8 @@ function Connect-Target([switch]$FromField) {
     }
     $old = $script:Target
     $comp = $(if ($FromField -or -not $old -or -not "$($old.Computer)") { Get-HMFieldComputer } else { "$($old.Computer)" })
+    # eigener Klick auf Verbinden (Feld, Enter, Lokal): die automatische Abfrage der Anmeldedaten darf wieder kommen
+    if ($FromField -and $script:HMCredAsk) { $script:HMCredAsk.Remove("$comp".ToUpper()) }
     # HUMig laedt von sich aus neu (nach Restore, Profil-Werkzeugen, beim Start): wirksamen Benutzer vorher merken.
     # Verbinden aus dem Feld (Enter, Verbinden, Lokal) merkt nichts - dort gilt, was zuletzt gestartet wurde.
     if (-not $FromField) { Save-HMUserMemory }
@@ -1849,7 +1851,24 @@ function Connect-Target([switch]$FromField) {
         if (-not (Test-HMConnectCurrent $st.Seq $script:ConnectSeq)) { Out-Console "Antwort von $comp verworfen - inzwischen ist $(Get-TargetComputer) das Ziel" 'Info'; return }
         $script:Target.Connecting = $false
         if ($r -is [string]) { Out-Console "Verbindung zu ${comp}: $r" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel; return }
-        if ($r.Error -and -not @($r.Profiles).Count) { Out-Console "Profile von $comp nicht lesbar: $(Format-RemoteError "$($r.Error)" -Remote:(-not (Test-HMIsLocal $comp)))" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel; return }
+        if ($r.Error -and -not @($r.Profiles).Count) {
+            Out-Console "Profile von $comp nicht lesbar: $(Format-RemoteError "$($r.Error)" -Remote:(-not (Test-HMIsLocal $comp)))" 'Error'; Set-ConnectStatus 'Fehler' '#FFF38BA8'; $script:ConnectKeepStatus = $null; Update-HMTargetLabel
+            # Zugriff verweigert an einem anderen PC: wie der Explorer bei C$ nach Anmeldedaten fragen und gleich neu verbinden
+            # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
+            if (Test-HMAskCredential $comp "$($r.Error)") {
+                $script:HMCredAsk[$comp.ToUpper()] = 1 + [int]$script:HMCredAsk[$comp.ToUpper()]
+                $c = Request-HMRemoteCred $comp "Zugriff auf $comp verweigert$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. Sie gelten nur, bis HUMig beendet wird."
+                # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
+                if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
+                    $script:RemoteCred = $c
+                    Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target
+                }
+            }
+            return
+        }
+        if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }
+        # Benutzername (nie das Kennwort) fuer diesen PC merken, damit die naechste Abfrage ihn vorschlaegt
+        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp)) { Save-HMCredUser $comp "$($script:RemoteCred.UserName)" }
         $script:Profiles = @($r.Profiles)
         $script:Target.Connected = $true
         foreach ($p in $script:Profiles) { [void]$ui.cmbUser.Items.Add((Format-ProfileEntry $p)) }
@@ -1885,8 +1904,44 @@ function Connect-Target([switch]$FromField) {
     }
 }
 $ui.btnConnect.Add_Click({ Connect-Target -FromField })
+# Anmeldedaten fuer einen anderen PC abfragen (eigenes Fenster, auch unter PowerShell 7). Vorschlag: bisheriges Konto, sonst "PC\"
+# Vorschlag: zuletzt an diesem PC verwendeter Benutzer (Config\remote_users.json, nur Namen), sonst "PC\", bei einer IP leer
+function Get-HMCredUserHint([string]$Comp) {
+    $k = "$Comp".Trim().ToUpper()
+    if (-not $k) { return '' }
+    $m = Read-HMCredUsers
+    if ($m -and $m.PSObject.Properties[$k] -and "$($m.$k)") { return "$($m.$k)" }
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($k, [ref]$ip)) { return '' }
+    return ("$Comp".Trim().Split('.')[0] + '\')
+}
+function Read-HMCredUsers {
+    $p = Join-Path $script:ConfigDir 'remote_users.json'
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    try { return (Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+function Save-HMCredUser([string]$Comp, [string]$User) {
+    $k = "$Comp".Trim().ToUpper()
+    if (-not $k -or -not "$User".Trim()) { return }
+    $m = [ordered]@{}
+    $old = Read-HMCredUsers
+    if ($old) { foreach ($p in $old.PSObject.Properties) { $m[$p.Name] = "$($p.Value)" } }
+    if ("$($m[$k])" -eq "$User") { return }
+    $m[$k] = "$User"
+    try { Write-JsonFile (Join-Path $script:ConfigDir 'remote_users.json') ([pscustomobject]$m) } catch { }
+}
+function Request-HMRemoteCred([string]$Comp, [string]$Text) {
+    return (Show-HMCredentialBox -Owner $script:Window -Title "Anmeldedaten fuer $Comp" -Text $Text -UserName (Get-HMCredUserHint $Comp))
+}
+# Nach Anmeldedaten fragen? Nur an einem anderen PC, nur bei "Zugriff verweigert", hoechstens 3 Mal hintereinander je PC
+$script:HMCredAsk = @{}
+function Test-HMAskCredential([string]$Comp, [string]$ErrorText) {
+    if (-not "$Comp" -or (Test-HMIsLocal $Comp) -or $script:UserMode) { return $false }
+    if ("$ErrorText" -notmatch '(?i)Zugriff verweigert|Access is denied|0x80070005') { return $false }
+    return ([int]$script:HMCredAsk["$Comp".ToUpper()] -lt 3)
+}
 $ui.btnConnect.Add_MouseRightButtonUp({
-    $c = Get-Credential -Message "Anmeldedaten fuer $(Get-HMFieldComputer) (nur fuer diese Sitzung, leer/Abbrechen = eigene Anmeldung)"
+    $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). Sie gelten nur, bis HUMig beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
     $script:RemoteCred = $c
     Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung)" } else { 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet' }) 'Info'
 })

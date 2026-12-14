@@ -2898,6 +2898,7 @@ function Get-HMItemTargetPath([string]$BackupPath, $Module, $Item) {
     return (Join-Path (Join-Path $BackupPath $Module.Id) $Item.Name)
 }
 
+$script:HMAlwaysSystemFolders = @('XboxGames', 'WpSystem')
 function Get-HMExceptionLists([hashtable]$Ctx, [string]$Which) {
     $ex = $Ctx.Exceptions
     if ($Which -eq 'Profile') {
@@ -2906,6 +2907,10 @@ function Get-HMExceptionLists([hashtable]$Ctx, [string]$Which) {
     } else {
         $xd = if ($Ctx.Options.MinimalSystemExceptions) { @($ex.MinimalSystemFolders) } else { @($ex.SystemFolders) }
         $xf = if ($Ctx.Options.NoSystemFileExceptions) { @() } else { @($ex.SystemFiles) }
+        # immer auslassen, auch mit eigener exceptions.json und minimalen Ausnahmen: Spiele und Apps aus dem Microsoft Store
+        # (XboxGames, WpSystem). Die Ordner sind fuer normale Konten gesperrt, das Backup endete sonst mit Fehler, und
+        # zurueckspielen laesst sich der Inhalt ohnehin nicht (Neuinstallation ueber die Xbox-App bzw. den Store)
+        foreach ($a in $script:HMAlwaysSystemFolders) { if (@($xd) -notcontains $a) { $xd = @($xd) + $a } }
     }
     return @{ XD = @($xd | Where-Object { $_ }); XF = @($xf | Where-Object { $_ }) }
 }

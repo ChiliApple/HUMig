@@ -5,6 +5,8 @@
 - **Knopf "Benutzer abmelden ..." im Reiter Backup:** Öffnet dasselbe Fenster wie Werkzeuge > Angemeldete Benutzer. Dort lassen sich die Sitzungen am Ziel-PC vor dem Backup abmelden, damit offene Dateien des Benutzers mitgesichert werden.
   - Läuft gerade ein Backup oder Restore, fragt HUMig vorher nach.
   - Im Benutzer-Modus ist der Knopf ausgeblendet.
+- **Spiele und Apps aus dem Microsoft Store werden ausgelassen:** Die Ordner `XboxGames` und `WpSystem` kommen bei "Daten auf Systemlaufwerk" nicht mehr ins Backup, auch mit eigenen Ausnahmen.
+  - Diese Ordner sind für normale Konten gesperrt, das Backup endete deshalb mit Fehler. Zurückspielen lässt sich ihr Inhalt ohnehin nicht, die Spiele werden über die Xbox-App neu installiert.
 
 ### 🛠️ Werkzeuge
 - **Fernwartung für PCs ohne AD-Domäne:** "Fernwartung aktivieren" fragt am PC selbst ("Lokal") zusätzlich, ob lokale Admin-Konten für den Fernzugriff freigegeben werden sollen.
@@ -17,6 +19,10 @@
   - "RPC-Server nicht verfügbar": Der PC ist aus bzw. nicht im Netz, oder die Firewall am PC lässt WMI nicht durch. HUMig nennt den Weg über "Lokal" und "Fernwartung aktivieren".
   - "Zugriff verweigert": nennt auch den Fall eines lokalen Kontos an einem PC ohne Domäne.
   - Ist der Name des PCs nicht auflösbar, meldet HUMig das als DNS-Problem. Bisher kam dafür ebenfalls "RPC-Server nicht verfügbar".
+- **Bei "Zugriff verweigert" fragt HUMig nach Anmeldedaten:** Wie der Explorer bei C$ öffnet HUMig ein Fenster für Benutzer und Kennwort und verbindet danach gleich neu. Die Anmeldedaten gelten nur, bis HUMig beendet wird.
+  - Vorgeschlagen wird der Benutzer, der zuletzt an diesem PC verwendet wurde (nur der Name, nie das Kennwort), sonst der Name des PCs.
+  - Höchstens drei automatische Abfragen hintereinander für denselben PC, ein eigener Klick auf "Verbinden" setzt das zurück. "Abbrechen" beendet die Abfrage.
+  - Rechtsklick auf "Verbinden" verwendet dasselbe Fenster. Bisher kam dort unter PowerShell 7 keine Abfrage.
 - **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
   - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
 
@@ -32,7 +38,7 @@
 - Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
 
 ### ✅ Qualität
-- Tests: 1303 bestanden
+- Tests: 1314 bestanden
 
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates
