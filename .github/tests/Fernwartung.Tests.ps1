@@ -412,16 +412,20 @@ Describe 'Verbinden: bei Zugriff verweigert nach Anmeldedaten fragen' {
         $i = $script:MainText.IndexOf('$ui.btnConnect.Add_MouseRightButtonUp(')
         $script:MainText.Substring($i, 300) | Should -Match 'Request-HMRemoteCred'
     }
-    It 'Anmeldefenster: XAML laesst sich laden, Kennwort als SecureString, Rueckfall auf Get-Credential' {
-        $fn = Get-FwFunction (Get-FwAst 'Functions\UI-Common.ps1') 'Show-HMCredentialBox'
-        $x0 = $fn.IndexOf("@'") + 2; $x1 = $fn.IndexOf("'@", $x0)
+    It 'Anmeldefenster: XAML laesst sich laden (mit und ohne Haken), Kennwort als SecureString, Rueckfall auf Get-Credential' {
+        $ui = Get-FwAst 'Functions\UI-Common.ps1'
+        . ([scriptblock]::Create((Get-FwFunction $ui 'Get-HMCredBoxXaml')))
+        $fn = Get-FwFunction $ui 'Show-HMCredentialBox'
         Add-Type -AssemblyName PresentationFramework
-        $w = [System.Windows.Markup.XamlReader]::Parse($fn.Substring($x0, $x1 - $x0).Trim())
+        $w = [System.Windows.Markup.XamlReader]::Parse((Get-HMCredBoxXaml))
         foreach ($n in 'txt', 'txtUser', 'pwd', 'btnOk', 'btnCancel', 'txtErr') { $w.FindName($n) | Should -Not -BeNullOrEmpty -Because $n }
+        $w.FindName('chkSave') | Should -BeNullOrEmpty
+        $w2 = [System.Windows.Markup.XamlReader]::Parse((Get-HMCredBoxXaml 'In der Anmeldeinformationsverwaltung speichern'))
+        $w2.FindName('chkSave') | Should -Not -BeNullOrEmpty
         $fn | Should -Match 'SecurePassword'
         $fn | Should -Match "if \(\`$PSVersionTable\.PSEdition -ne 'Desktop'\) \{ return \`$null \}"
         # Rueckfall auf Get-Credential nur beim Laden der XAML, nicht nach dem Anzeigen
-        $fn.IndexOf('Get-Credential -Message') | Should -BeLessThan $fn.IndexOf('ShowDialog')
+        $fn.IndexOf('Get-Credential -') | Should -BeLessThan $fn.IndexOf('ShowDialog')
     }
 }
 
@@ -635,11 +639,9 @@ Describe 'Explorer: Aufraeumen alter Eintraege aus 2.1.39-Teststaenden' {
         Get-HMCredComment $script:T | Should -Be ''
         & cmdkey.exe "/delete:$($script:T)" | Out-Null
     }
-    It 'nichts mehr wird angelegt (kein CredWrite im Produktcode ausser der Schnittstelle, keine Set-Funktion)' {
+    It 'nichts mehr wird fuer den Explorer im HUMig-Konto angelegt (keine Set-Funktion), der Rest wird beim Start aufgeraeumt' {
         $e = Get-Content (Join-Path $script:Root 'Functions\Migration-Engine.ps1') -Raw
         $e | Should -Not -Match 'function Set-HMExplorerCred'
-        $e | Should -Not -Match 'CredWriteW\(\[ref\]'
-        $e | Should -Not -Match 'cmdkey'
         (Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw) | Should -Match 'Clear-HMExplorerCredLeftovers'
     }
 }
@@ -648,23 +650,28 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
     BeforeAll {
         $tm = Get-FwAst 'Functions\Tools-Multi.ps1'
         $ma = Get-FwAst 'HUMig.ps1'
-        . ([scriptblock]::Create(((@('Open-HMDrivePath', 'Start-HMUserExplorer', 'Get-HMExplorerSavedFile', 'Test-HMExplorerSaved', 'Add-HMExplorerSaved', 'Remove-HMUserExplorerFiles') | ForEach-Object { Get-FwFunction $tm $_ }) + (Get-FwFunction $ma 'Write-JsonFile')) -join "`n"))
+        . ([scriptblock]::Create(((@('Open-HMDrivePath', 'Request-HMExplorerAccess', 'Start-HMUserExplorer', 'Get-HMExplorerSavedFile', 'Get-HMExplorerKey', 'Get-HMExplorerKind', 'Test-HMExplorerSaved', 'Add-HMExplorerSaved', 'Get-HMExplorerContext', 'Test-HMAskExplorerAtConnect', 'Remove-HMUserExplorerFiles') | ForEach-Object { Get-FwFunction $tm $_ }) + (Get-FwFunction $ma 'Write-JsonFile')) -join "`n"))
         function Out-Console { param($t, $l) $script:Lines.Add("$t") }
         function Test-HMElevated { $script:Elev }
+        function Get-HMDesktopUserSid { $script:DSid }
         function Get-HMDesktopUserName { 'PC-TEST\Benutzer' }
+        function Test-HMDesktopIsOwnAccount { $script:OwnAcct }
         function Get-HMUserExplorerDir { $d = Join-Path $TestDrive 'Start'; New-Item -ItemType Directory -Path $d -Force | Out-Null; $d }
-        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $Labels) $script:Asked.Add("$Text"); $script:AskLabels = $Labels; $script:Answer }
+        function Show-HMDialogBox { param($Owner, $Text, $Title, $Mode, $Icon, $Default, $Labels) $script:Asked.Add("$Text"); $script:AskLabels = $Labels; $script:AskMode = $Mode; $script:Answer }
         function Start-Process { param($FilePath, $ArgumentList) $script:Started.Add("$FilePath|$ArgumentList") }
+        function Save-HMExplorerCredDirect { param($Server, $Cred) $script:Direct.Add("$Server|$($Cred.UserName)"); $script:DirectErr }
         $script:ConfigDir = Join-Path $TestDrive 'Config'
         $script:HMUserExplorerFiles = New-Object System.Collections.Generic.List[string]
         $ss = New-Object System.Security.SecureString; foreach ($ch in 'geheim-777'.ToCharArray()) { $ss.AppendChar($ch) }
         $script:RemoteCred = New-Object System.Management.Automation.PSCredential('PC-TEST\Admin', $ss)
         $script:Enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
         function Get-FwCmd { $f = @(Get-ChildItem (Join-Path $TestDrive 'Start') -Filter 'hm-*.cmd' | Sort-Object LastWriteTime)[-1].FullName; @{ F = $f; T = [System.IO.File]::ReadAllText($f, $script:Enc) } }
+        function Get-FwKey([string]$Server = 'PC-TEST.lan', [string]$Desk = 'PC-TEST\Benutzer') { ("$env:COMPUTERNAME|$Desk|$Server|PC-TEST\Admin").ToUpper() }
     }
     BeforeEach {
         $script:Lines = New-Object System.Collections.Generic.List[string]; $script:Asked = New-Object System.Collections.Generic.List[string]; $script:Started = New-Object System.Collections.Generic.List[string]
-        $script:HMUserExplorerDone = @{}; $script:Elev = $true; $script:Answer = 'No'
+        $script:Direct = New-Object System.Collections.Generic.List[string]; $script:DirectErr = ''
+        $script:HMUserExplorerDone = @{}; $script:Elev = $true; $script:Answer = 'No'; $script:DSid = 'S-1-5-21-9-9-9-1001'; $script:OwnAcct = $false
         Remove-Item (Join-Path $TestDrive 'Start'), $script:ConfigDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     It 'Nur bis Abmeldung: net use auf IPC$ mit Benutzer in Anfuehrungszeichen, danach Explorer, kein Kennwort, Konto im Dialog' {
@@ -672,12 +679,14 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
         $script:Asked.Count | Should -Be 1
         $script:Asked[0] | Should -Match ([regex]::Escape('deinem Windows-Konto PC-TEST\Benutzer'))
         $script:AskLabels.Yes | Should -Be 'Speichern'
+        $script:AskLabels.No | Should -Be 'Nur bis Abmeldung'
+        $script:AskLabels.Cancel | Should -Be 'Nicht noetig'
         $c = Get-FwCmd
         $c.T | Should -Match ([regex]::Escape('net use "\\PC-TEST.lan\IPC$" /user:"PC-TEST\Admin" *'))
         $c.T | Should -Match ([regex]::Escape('start "" explorer.exe "\\PC-TEST.lan\C$"'))
         $c.T | Should -Not -Match 'geheim'
         @($script:Started) | Should -Be @("explorer.exe|`"$($c.F)`"")
-        Test-HMExplorerSaved 'PC-TEST.LAN|PC-TEST\ADMIN' | Should -BeFalse
+        Test-HMExplorerSaved (Get-FwKey) | Should -BeFalse
     }
     It 'Speichern: cmdkey, sofort mit C$ geprueft, bei Fehler geloescht, danach nicht mehr gefragt (auch nach Neustart)' {
         $script:Answer = 'Yes'
@@ -687,10 +696,25 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
         $c.T | Should -Match ([regex]::Escape('dir "\\PC-TEST.lan\C$" >nul 2>&1'))
         $c.T | Should -Match ([regex]::Escape('cmdkey /delete:PC-TEST.lan'))
         $c.T | Should -Not -Match 'geheim'
+        Get-HMExplorerKind (Get-FwKey) | Should -Be 'save'
         $script:HMUserExplorerDone = @{}   # wie nach einem Neustart von HUMig
         Open-HMDrivePath '\\PC-TEST.lan\C$'
         $script:Asked.Count | Should -Be 1
         $script:Started[-1] | Should -Be 'explorer.exe|"\\PC-TEST.lan\C$"'
+    }
+    It 'Schluessel enthaelt diesen PC, das Desktop-Konto, den Server und den Benutzer; alte Eintraege mit zwei Teilen gelten nicht' {
+        $k = Get-HMExplorerKey 'pc-test.lan' 'PC-TEST\Admin' 'PC-TEST\Benutzer'
+        $k | Should -Be (Get-FwKey)
+        $k.Split('|').Count | Should -Be 4
+        $k | Should -Match ([regex]::Escape($env:COMPUTERNAME.ToUpper()))
+        # alter Eintrag aus 2.1.39 (Server|Benutzer): wird ignoriert, es wird gefragt
+        New-Item -ItemType Directory -Path $script:ConfigDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Get-HMExplorerSavedFile), '{ "PC-TEST.LAN|PC-TEST\\ADMIN": "2026-12-14" }')
+        Test-HMExplorerSaved (Get-FwKey) | Should -BeFalse
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Asked.Count | Should -Be 1
+        # anderer PC (Computername) oder anderes Desktop-Konto: eigener Schluessel
+        (Get-HMExplorerKey 'PC-TEST.lan' 'PC-TEST\Admin' 'ANDERER\Benutzer') | Should -Not -Be $k
     }
     It 'Umlaute stehen in der Zeichentabelle der Konsole richtig in der Datei' {
         Open-HMDrivePath '\\PC-TEST.lan\C$\Users\Jürgen'
@@ -704,10 +728,22 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
         $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
         @([regex]::Matches($m, [regex]::Escape('Close-HMHeldShare; $script:HMUserExplorerDone = @{}'))).Count | Should -Be 2
     }
-    It 'Abbrechen oeffnet nichts' {
+    It 'Nicht noetig (Klick auf ein Laufwerk): Explorer oeffnet direkt, wird gemerkt, auch nach Neustart nicht mehr gefragt' {
         $script:Answer = 'Cancel'
         Open-HMDrivePath '\\PC-TEST.lan\C$'
-        $script:Started.Count | Should -Be 0
+        $script:Started.Count | Should -Be 1
+        $script:Started[0] | Should -Be 'explorer.exe|"\\PC-TEST.lan\C$"'
+        @(Get-ChildItem (Join-Path $TestDrive 'Start') -Filter 'hm-*.cmd' -ErrorAction SilentlyContinue).Count | Should -Be 0
+        Get-HMExplorerKind (Get-FwKey) | Should -Be 'skip'
+        $script:HMUserExplorerDone = @{}
+        Open-HMDrivePath '\\PC-TEST.lan\D$'
+        $script:Asked.Count | Should -Be 1
+        $script:Started[-1] | Should -Be 'explorer.exe|"\\PC-TEST.lan\D$"'
+    }
+    It 'Dialogtext: nennt Konto und PC und erklaert Nicht noetig als Satz' {
+        Open-HMDrivePath '\\PC-TEST.lan\C$'
+        $script:Asked[0] | Should -Match ([regex]::Escape("Der Explorer laeuft auf $env:COMPUTERNAME unter deinem Windows-Konto PC-TEST\Benutzer"))
+        $script:Asked[0] | Should -Match ([regex]::Escape('Nicht noetig = HUMig fragt fuer diesen PC nicht mehr; der Explorer fragt dann selbst nach dem Kennwort'))
     }
     It 'ohne Adminrechte, ohne Anmeldedaten oder lokal: direkt der Explorer, keine Frage' {
         $script:Elev = $false; Open-HMDrivePath '\\PC-TEST.lan\C$'
@@ -732,5 +768,323 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
     It 'Profilordner-Knoepfe gehen ueber denselben Weg' {
         $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
         @([regex]::Matches($m, "Get-SelectedProfilePath [^\n]*Open-HMDrivePath \`$x")).Count | Should -Be 3
+    }
+    Context 'Frage beim Verbinden' {
+        It 'anderes Konto: Konsole ohne Explorer-Zeile (-NoExplorer), Fehlerpause bleibt, Konsole startet' {
+            $script:Answer = 'No'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $c = Get-FwCmd
+            $c.T | Should -Match ([regex]::Escape('net use "\\PC-TEST.lan\IPC$" /user:"PC-TEST\Admin" *'))
+            $c.T | Should -Not -Match 'start ""'
+            $c.T | Should -Not -Match 'explorer\.exe'
+            $c.T | Should -Match 'pause'
+            @($script:Started) | Should -Be @("explorer.exe|`"$($c.F)`"")
+            $script:Asked[0] | Should -Not -Match 'Danach oeffnet sich der Explorer'
+        }
+        It 'anderes Konto, Speichern: cmdkey mit Pruefung, ebenfalls ohne Explorer-Zeile, wird gemerkt' {
+            $script:Answer = 'Yes'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $c = Get-FwCmd
+            $c.T | Should -Match ([regex]::Escape('cmdkey /add:PC-TEST.lan /user:"PC-TEST\Admin" /pass'))
+            $c.T | Should -Not -Match 'start ""'
+            Get-HMExplorerKind (Get-FwKey) | Should -Be 'save'
+        }
+        It 'anderes Konto, Nicht noetig: nichts gestartet, gemerkt (4-teiliger Schluessel), danach keine Frage mehr' {
+            $script:Answer = 'Cancel'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Started.Count | Should -Be 0
+            Get-HMExplorerKind (Get-FwKey) | Should -Be 'skip'
+            $j = Get-Content (Get-HMExplorerSavedFile) -Raw
+            $j | Should -Match ([regex]::Escape((Get-FwKey).Replace('\', '\\')))
+            $script:HMUserExplorerDone = @{}
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Asked.Count | Should -Be 1
+        }
+        It 'nur einmal je PC und Sitzung, Nur bis Abmeldung wird nicht ueber den Neustart gemerkt' {
+            $script:Answer = 'No'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Asked.Count | Should -Be 1
+            Test-HMExplorerSaved (Get-FwKey) | Should -BeFalse
+            $script:HMUserExplorerDone = @{}
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Asked.Count | Should -Be 2
+        }
+        It 'dasselbe Konto: Save-HMExplorerCredDirect statt Konsole, Dialog mit Speichern und Nicht noetig' {
+            $script:DSid = ''; $script:OwnAcct = $true; $script:Answer = 'Yes'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            @($script:Direct) | Should -Be @('PC-TEST.lan|PC-TEST\Admin')
+            $script:Started.Count | Should -Be 0
+            @(Get-ChildItem (Join-Path $TestDrive 'Start') -Filter 'hm-*.cmd' -ErrorAction SilentlyContinue).Count | Should -Be 0
+            $script:AskMode | Should -Be 'YesNo'
+            $script:AskLabels.Yes | Should -Be 'Speichern'
+            $script:AskLabels.No | Should -Be 'Nicht noetig'
+            $script:Asked[0] | Should -Match 'demselben Windows-Konto'
+            ($script:Lines -join "`n") | Should -Match 'gespeichert'
+            $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            Get-HMExplorerKind (("$env:COMPUTERNAME|$own|PC-TEST.lan|PC-TEST\Admin").ToUpper()) | Should -Be 'save'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Asked.Count | Should -Be 1
+            $script:Direct.Count | Should -Be 1
+        }
+        It 'dasselbe Konto, Nicht noetig: nichts geschrieben, gemerkt; Fehler beim Speichern: Warnung, nichts gemerkt' {
+            $script:DSid = ''; $script:OwnAcct = $true; $script:Answer = 'Cancel'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Direct.Count | Should -Be 0
+            $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $k = ("$env:COMPUTERNAME|$own|PC-TEST.lan|PC-TEST\Admin").ToUpper()
+            Get-HMExplorerKind $k | Should -Be 'skip'
+            Remove-Item $script:ConfigDir -Recurse -Force; $script:HMUserExplorerDone = @{}
+            $script:Answer = 'Yes'; $script:DirectErr = 'Speichern nicht moeglich (Fehler 5)'
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            Get-HMExplorerKind $k | Should -Be ''
+            ($script:Lines -join "`n") | Should -Match 'Speichern der Anmeldedaten fuer PC-TEST.lan nicht moeglich'
+        }
+        It 'Desktop-Konto nicht lesbar: beim Verbinden nichts, beim Klick auf ein Laufwerk die bisherige Frage' {
+            $script:DSid = ''; $script:OwnAcct = $false
+            Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+            $script:Asked.Count | Should -Be 0
+            $script:Started.Count | Should -Be 0
+            Open-HMDrivePath '\\PC-TEST.lan\C$'
+            $script:Asked.Count | Should -Be 1
+            $script:Asked[0] | Should -Match 'Konto, das am Bildschirm angemeldet ist'
+        }
+        It 'Klick auf ein Laufwerk fragt nach einer Antwort beim Verbinden nicht noch einmal, sondern oeffnet direkt' {
+            foreach ($a in 'Yes', 'No', 'Cancel') {
+                $script:HMUserExplorerDone = @{}; $script:Asked.Clear(); $script:Started.Clear()
+                Remove-Item $script:ConfigDir -Recurse -Force -ErrorAction SilentlyContinue
+                $script:Answer = $a
+                Request-HMExplorerAccess 'PC-TEST.lan' | Out-Null
+                $n = $script:Started.Count
+                Open-HMDrivePath '\\PC-TEST.lan\C$'
+                $script:Asked.Count | Should -Be 1 -Because $a
+                $script:Started.Count | Should -Be ($n + 1) -Because $a
+                $script:Started[-1] | Should -Be 'explorer.exe|"\\PC-TEST.lan\C$"' -Because $a
+            }
+        }
+        It 'Frage nur nach eigenem Klick, mit Anmeldedaten, angehoben und nicht am eigenen PC' {
+            Test-HMAskExplorerAtConnect $true 'PC-TEST.lan' | Should -BeTrue
+            Test-HMAskExplorerAtConnect $false 'PC-TEST.lan' | Should -BeFalse
+            $script:Elev = $false; Test-HMAskExplorerAtConnect $true 'PC-TEST.lan' | Should -BeFalse; $script:Elev = $true
+            Test-HMAskExplorerAtConnect $true $env:COMPUTERNAME | Should -BeFalse
+            Test-HMAskExplorerAtConnect $true '' | Should -BeFalse
+            $rc = $script:RemoteCred; $script:RemoteCred = $null
+            Test-HMAskExplorerAtConnect $true 'PC-TEST.lan' | Should -BeFalse
+            $script:RemoteCred = $rc
+        }
+        It 'Verbinden: Frage erst nach erfolgreichem Lesen der Profile, nur bei eigenem Klick (State User), danach kein weiterer Zweig' {
+            $m = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+            $m | Should -Match ([regex]::Escape('-State @{ Comp = $comp; Seq = $seq; User = [bool]($FromField -or $NoMemory) }'))
+            $fail = $m.IndexOf('if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }')
+            $ask = $m.IndexOf('Test-HMAskExplorerAtConnect $st.User $comp')
+            $fail | Should -BeGreaterThan 0
+            $ask | Should -BeGreaterThan $fail
+            $m | Should -Match 'Test-HMAskExplorerAtConnect \$st\.User \$comp\) \{ try \{ \[void\]\(Request-HMExplorerAccess \$comp\)'
+        }
+    }
+}
+
+Describe 'Verbinden: gespeicherte Anmeldedaten (Anmeldeinformationsverwaltung)' {
+    BeforeAll {
+        $ma = Get-FwAst 'HUMig.ps1'
+        . ([scriptblock]::Create((('Request-HMRemoteCred', 'Get-HMCredPromptText', 'Use-HMSavedCredForConnect', 'Complete-HMCredSave', 'Get-HMCredUserHint', 'Read-HMCredUsers') | ForEach-Object { Get-FwFunction $ma $_ }) -join "`n"))
+        # Ersatz fuer die Funktionen aus Migration-Engine.ps1 und UI-Common.ps1: ein Woerterbuch statt der echten Anmeldeinformationsverwaltung
+        function Read-HMSavedCred([string]$Comp) { $script:ReadCalls.Add("$Comp"); $script:Store[$Comp.ToUpper()] }
+        function Save-HMSavedCred([string]$Comp, $Cred) { $script:SaveCalls.Add("$Comp|$($Cred.UserName)"); if ($script:SaveErr) { return $script:SaveErr }; $script:Store[$Comp.ToUpper()] = $Cred; '' }
+        function Remove-HMSavedCred([string]$Comp) { $script:RemoveCalls.Add("$Comp"); $script:Store.Remove($Comp.ToUpper()); $true }
+        function Show-HMCredentialBox { param($Owner, $Title, $Text, $UserName, $SaveText, $SaveChecked) $script:Box = @{ Title = $Title; Text = $Text; SaveText = $SaveText; SaveChecked = $SaveChecked }; $script:BoxResult }
+        function Out-Console { param($t, $l) $script:Lines.Add("$l|$t") }
+        $script:ConfigDir = Join-Path $TestDrive 'Config'
+        function New-FwCred([string]$User) { $ss = New-Object System.Security.SecureString; foreach ($ch in 'pw-1'.ToCharArray()) { $ss.AppendChar($ch) }; New-Object System.Management.Automation.PSCredential($User, $ss) }
+        $script:MainText = Get-Content (Join-Path $script:Root 'HUMig.ps1') -Raw
+    }
+    BeforeEach {
+        $script:Store = @{}; $script:ReadCalls = New-Object System.Collections.Generic.List[string]; $script:SaveCalls = New-Object System.Collections.Generic.List[string]
+        $script:RemoveCalls = New-Object System.Collections.Generic.List[string]; $script:Lines = New-Object System.Collections.Generic.List[string]
+        $script:SaveErr = ''; $script:Box = $null; $script:BoxResult = $null
+        $script:RemoteCred = $null; $script:HMCredFromStore = ''; $script:HMCredSavePending = $null; $script:UserMode = $false; $script:Window = $null
+    }
+    It 'gespeicherte Anmeldedaten werden beim Verbinden verwendet, mit einer Konsolenzeile' {
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Admin'
+        Use-HMSavedCredForConnect 'pc-a'
+        $script:RemoteCred.UserName | Should -Be 'PC-A\Admin'
+        $script:HMCredFromStore | Should -Be 'PC-A'
+        ($script:Lines -join "`n") | Should -Match ([regex]::Escape('Anmeldedaten fuer PC-A aus der Anmeldeinformationsverwaltung (Konto PC-A\Admin)'))
+    }
+    It 'nie am eigenen PC, nie im Benutzer-Modus, eingetippte Anmeldedaten bleiben, ohne Eintrag bleibt alles leer' {
+        $script:Store[$env:COMPUTERNAME.ToUpper()] = New-FwCred 'X\Y'; $script:Store['PC-A'] = New-FwCred 'PC-A\Admin'
+        Use-HMSavedCredForConnect $env:COMPUTERNAME
+        $script:RemoteCred | Should -BeNullOrEmpty
+        $script:UserMode = $true; Use-HMSavedCredForConnect 'PC-A'
+        $script:RemoteCred | Should -BeNullOrEmpty
+        $script:UserMode = $false; Use-HMSavedCredForConnect 'PC-OHNE'
+        $script:RemoteCred | Should -BeNullOrEmpty
+        $typed = New-FwCred 'PC-A\Eingetippt'; $script:RemoteCred = $typed
+        Use-HMSavedCredForConnect 'PC-A'
+        $script:RemoteCred.UserName | Should -Be 'PC-A\Eingetippt'
+        $script:ReadCalls.Count | Should -Be 1   # nur der Versuch fuer PC-A ohne Anmeldedaten: nur eine Abfrage je Verbinden, keine Schleife
+    }
+    It 'Anmeldedaten aus dem Speicher von PC A werden bei PC B nicht verwendet, eingetippte schon' {
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Admin'
+        Use-HMSavedCredForConnect 'PC-A'
+        Use-HMSavedCredForConnect 'PC-B'
+        $script:RemoteCred | Should -BeNullOrEmpty
+        $script:HMCredFromStore | Should -Be ''
+        $script:Store['PC-B'] = New-FwCred 'PC-B\Admin'
+        Use-HMSavedCredForConnect 'PC-A'; Use-HMSavedCredForConnect 'PC-B'
+        $script:RemoteCred.UserName | Should -Be 'PC-B\Admin'
+        # eingetippt: bleibt wie bisher auch bei einem anderen PC
+        $script:RemoteCred = New-FwCred 'DOM\Admin'; $script:HMCredFromStore = ''
+        Use-HMSavedCredForConnect 'PC-C'
+        $script:RemoteCred.UserName | Should -Be 'DOM\Admin'
+    }
+    It 'nur ein Versuch mit den gespeicherten Daten: bei erneutem Verbinden mit gesetzten Daten kein weiteres Lesen' {
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Admin'
+        Use-HMSavedCredForConnect 'PC-A'
+        $n = $script:ReadCalls.Count
+        Use-HMSavedCredForConnect 'PC-A'
+        $script:ReadCalls.Count | Should -Be $n
+    }
+    It 'Abfrage: Haken ist vorbelegt, wenn schon etwas gespeichert ist; Text nennt eigenes Konto und PC' {
+        $script:BoxResult = [pscustomobject]@{ Credential = (New-FwCred 'PC-A\Neu'); Save = $true }
+        Request-HMRemoteCred 'pc-a' 'Text' | Out-Null
+        $script:Box.SaveChecked | Should -BeFalse
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Alt'
+        Request-HMRemoteCred 'pc-a' 'Text' | Out-Null
+        $script:Box.SaveChecked | Should -BeTrue
+        $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $script:Box.SaveText | Should -Be "In der Anmeldeinformationsverwaltung von $own fuer pc-a speichern - HUMig fragt dann nicht mehr"
+    }
+    It 'Speichern erst nach erfolgreichem Verbinden: die Abfrage schreibt nichts, Complete-HMCredSave speichert und leert die Merkung' {
+        $cred = New-FwCred 'PC-A\Neu'
+        $script:BoxResult = [pscustomobject]@{ Credential = $cred; Save = $true }
+        $c = Request-HMRemoteCred 'PC-A' 'Text'
+        $c.UserName | Should -Be 'PC-A\Neu'
+        $script:SaveCalls.Count | Should -Be 0
+        $script:HMCredSavePending.Comp | Should -Be 'PC-A'
+        $script:HMCredSavePending.Save | Should -BeTrue
+        $script:RemoteCred = $c
+        Complete-HMCredSave 'PC-B'      # anderer PC: nichts, Merkung bleibt
+        $script:SaveCalls.Count | Should -Be 0
+        $script:HMCredSavePending | Should -Not -BeNullOrEmpty
+        Complete-HMCredSave 'pc-a'
+        @($script:SaveCalls) | Should -Be @('PC-A|PC-A\Neu')
+        $script:HMCredSavePending | Should -BeNullOrEmpty
+        ($script:Lines -join "`n") | Should -Match 'gespeichert'
+        Complete-HMCredSave 'PC-A'
+        $script:SaveCalls.Count | Should -Be 1
+    }
+    It 'Speichern nie nach einem Fehlschlag: im Programm steht Complete-HMCredSave erst hinter dem Abbruch bei nicht lesbaren Profilen' {
+        $a = $script:MainText.IndexOf('if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }')
+        $b = $script:MainText.IndexOf('Complete-HMCredSave $comp')
+        $a | Should -BeGreaterThan 0
+        $b | Should -BeGreaterThan $a
+        @([regex]::Matches($script:MainText, [regex]::Escape('Complete-HMCredSave $comp'))).Count | Should -Be 1
+    }
+    It 'Fehler beim Speichern: Warnung mit Text, kein Erfolg gemeldet' {
+        $script:BoxResult = [pscustomobject]@{ Credential = (New-FwCred 'PC-A\Neu'); Save = $true }
+        $script:RemoteCred = Request-HMRemoteCred 'PC-A' 'Text'
+        $script:SaveErr = 'Es gibt schon einen fremden Eintrag'
+        Complete-HMCredSave 'PC-A'
+        ($script:Lines -join "`n") | Should -Match 'Warning\|Anmeldedaten fuer PC-A konnten nicht gespeichert werden: Es gibt schon einen fremden Eintrag'
+        ($script:Lines -join "`n") | Should -Not -Match 'Success'
+    }
+    It 'Haken entfernt: der gespeicherte Eintrag wird nach dem erfolgreichen Verbinden geloescht, ohne Eintrag passiert nichts' {
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Alt'
+        $script:BoxResult = [pscustomobject]@{ Credential = (New-FwCred 'PC-A\Neu'); Save = $false }
+        $script:RemoteCred = Request-HMRemoteCred 'PC-A' 'Text'
+        $script:RemoveCalls.Count | Should -Be 0
+        Complete-HMCredSave 'PC-A'
+        @($script:RemoveCalls) | Should -Be @('PC-A')
+        $script:Store.ContainsKey('PC-A') | Should -BeFalse
+        ($script:Lines -join "`n") | Should -Match 'entfernt'
+        $script:SaveCalls.Count | Should -Be 0
+        $script:BoxResult = [pscustomobject]@{ Credential = (New-FwCred 'PC-B\Neu'); Save = $false }
+        $script:RemoteCred = Request-HMRemoteCred 'PC-B' 'Text'
+        Complete-HMCredSave 'PC-B'
+        $script:RemoveCalls.Count | Should -Be 1
+    }
+    It 'Abbrechen der Abfrage: keine Anmeldedaten, Merkung unveraendert' {
+        $script:BoxResult = $null
+        Request-HMRemoteCred 'PC-A' 'Text' | Should -BeNullOrEmpty
+        $script:HMCredSavePending | Should -BeNullOrEmpty
+    }
+    It 'veraltete gespeicherte Anmeldedaten: Abfrage sagt es, Haken ist vorbelegt, neues Kennwort ersetzt den Eintrag' {
+        $script:Store['PC-A'] = New-FwCred 'PC-A\Admin'
+        Use-HMSavedCredForConnect 'PC-A'
+        $t = Get-HMCredPromptText 'PC-A' 'Zugriff verweigert'
+        $t | Should -Match ([regex]::Escape('Die gespeicherten Anmeldedaten fuer PC-A (Konto PC-A\Admin) haben nicht funktioniert'))
+        $t | Should -Match ([regex]::Escape('Mit gesetztem Haken ersetzen sie die gespeicherten'))
+        $t | Should -Match '^Zugriff auf PC-A verweigert'
+        # eine Abfrage (der Haken ist vorbelegt), danach wie im Programm: Daten aus der Abfrage, nicht mehr aus dem Speicher
+        $script:BoxResult = [pscustomobject]@{ Credential = (New-FwCred 'PC-A\Admin'); Save = $true }
+        $c = Request-HMRemoteCred 'PC-A' $t
+        $script:Box.SaveChecked | Should -BeTrue
+        $script:RemoteCred = $c; $script:HMCredFromStore = ''
+        $reads = $script:ReadCalls.Count
+        Use-HMSavedCredForConnect 'PC-A'      # das Neuverbinden nach der Abfrage liest den Speicher nicht noch einmal
+        $script:ReadCalls.Count | Should -Be $reads
+        Complete-HMCredSave 'PC-A'
+        @($script:SaveCalls) | Should -Be @('PC-A|PC-A\Admin')
+        $script:MainText | Should -Match ([regex]::Escape('$script:RemoteCred = $c; $script:HMCredFromStore = '''''))
+    }
+    It 'Abfragetext ohne gespeicherte Daten bleibt wie bisher' {
+        Get-HMCredPromptText 'PC-A' 'Zugriff verweigert' | Should -Match '^Zugriff auf PC-A verweigert \(mit deinem eigenen Konto\)\.'
+        $script:RemoteCred = New-FwCred 'PC-A\X'
+        Get-HMCredPromptText 'PC-A' 'Benutzername oder Kennwort ist falsch' | Should -Match '^Anmeldung auf PC-A abgelehnt \(Benutzer oder Kennwort\) \(Konto PC-A\\X\)\.'
+        Get-HMCredPromptText 'PC-A' 'Zugriff verweigert' | Should -Not -Match 'gespeicherten'
+    }
+    It 'Verdrahtung: Connect-Target liest den Speicher vor dem Verbinden; Lokal und Rechtsklick-Abbrechen lassen den Speicher unberuehrt' {
+        $i = $script:MainText.IndexOf('function Connect-Target')
+        $a = $script:MainText.IndexOf('Use-HMSavedCredForConnect $comp', $i)
+        $b = $script:MainText.IndexOf('Set-ConnectStatus "Verbinde mit $comp', $i)
+        $a | Should -BeGreaterThan $i
+        $b | Should -BeGreaterThan $a
+        $l = $script:MainText.Substring($script:MainText.IndexOf('$ui.btnLocal.Add_Click('), 220)
+        $l | Should -Not -Match 'SavedCred'
+        $l | Should -Match ([regex]::Escape('$script:RemoteCred = $null'))
+        $r = $script:MainText.Substring($script:MainText.IndexOf('$ui.btnConnect.Add_MouseRightButtonUp('), 1000)
+        $r | Should -Not -Match 'Remove-HMSavedCred|Save-HMSavedCred'
+    }
+}
+
+Describe 'Gespeicherte Anmeldedaten anzeigen und loeschen: Eintraege von HUMig' {
+    BeforeAll {
+        $sa = Get-FwAst 'Functions\Tools-System.ps1'
+        . ([scriptblock]::Create((('Get-HMCredRow', 'Remove-HMCredEntry') | ForEach-Object { Get-FwFunction $sa $_ }) -join "`n"))
+        function Remove-HMSavedCred([string]$Comp) { $script:RemoveCalls.Add("$Comp"); $script:RemoveOk }
+        $script:SysText = Get-Content (Join-Path $script:Root 'Functions\Tools-System.ps1') -Raw
+    }
+    BeforeEach { $script:RemoveCalls = New-Object System.Collections.Generic.List[string]; $script:RemoveOk = $true; $script:HMCredFromStore = '' }
+    It 'LegacyGeneric:target=HUMig:PC wird lesbar gezeigt: Ziel, Typ und Benutzer' {
+        $r = @(Get-HMCredRow ([pscustomobject]@{ Target = 'LegacyGeneric:target=HUMig:PC-A'; Type = 'Generic'; User = 'PC-A\Admin' }))
+        $r | Should -Be @('HUMig: PC-A', 'HUMig (Anmeldedaten fuer PC-A)', 'PC-A\Admin')
+    }
+    It 'andere Eintraege bleiben unveraendert' {
+        $r = @(Get-HMCredRow ([pscustomobject]@{ Target = 'Domain:target=server01'; Type = 'Domain Password'; User = 'DOM\x' }))
+        $r | Should -Be @('Domain:target=server01', 'Domain Password', 'DOM\x')
+        $r2 = @(Get-HMCredRow ([pscustomobject]@{ Target = 'LegacyGeneric:target=HUMigXY'; Type = 'Generic'; User = 'u' }))
+        $r2[0] | Should -Be 'LegacyGeneric:target=HUMigXY'
+    }
+    It 'Loeschen eines HUMig-Eintrags geht ueber Remove-HMSavedCred mit dem PC-Namen' {
+        $o = Remove-HMCredEntry 'HUMig: PC-A'
+        @($script:RemoveCalls) | Should -Be @('PC-A')
+        $o.Ok | Should -BeTrue
+        $o.Name | Should -Be 'HUMig: PC-A'
+        $script:RemoveOk = $false
+        (Remove-HMCredEntry 'HUMig: PC-B').Ok | Should -BeFalse
+    }
+    It 'stammen die laufenden Anmeldedaten aus diesem Eintrag, bleiben sie fuer die Sitzung und die Meldung sagt es' {
+        $script:HMCredFromStore = 'PC-A'
+        (Remove-HMCredEntry 'HUMig: PC-A').Text | Should -Match 'laufende Verbindung von HUMig nutzt sie bis zum Beenden weiter'
+        (Remove-HMCredEntry 'HUMig: PC-B').Text | Should -Be 'entfernt'
+        $script:SysText | Should -Not -Match '\$script:RemoteCred\s*=\s*\$null[^\r\n]*Remove-HMCredEntry'
+    }
+    It 'Tabelle: Anzahl nennt die HUMig-Eintraege, Loeschen laeuft ueber Remove-HMCredEntry' {
+        $i = $script:SysText.IndexOf('function Show-HMCredentials')
+        $blk = $script:SysText.Substring($i, 2000)
+        $blk | Should -Match 'davon \$nh von HUMig'
+        $blk | Should -Match 'Remove-HMCredEntry "\$\(\$r\.Ziel\)"'
+        $blk | Should -Not -Match 'cmdkey\.exe'
     }
 }

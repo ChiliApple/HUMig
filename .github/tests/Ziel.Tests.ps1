@@ -200,6 +200,12 @@ Describe 'Ziel: Verbinden verwirft veraltete Antworten und behaelt die Auswahl' 
         function Open-HMHeldShare { '' }
         function Set-HMConnectionProfile { }
         function Save-HMCredUser { }
+        # neu in 2.1.40 (gespeicherte Anmeldedaten, Explorer-Frage beim Verbinden): hier ohne Wirkung
+        function Use-HMSavedCredForConnect { }
+        function Complete-HMCredSave { }
+        function Test-HMAskExplorerAtConnect { $false }
+        function Request-HMExplorerAccess { }
+        function Get-HMCredPromptText { "" }
         function Get-SelectedProfile { $i = $ui.cmbUser.SelectedIndex; if ($i -ge 0 -and $i -lt @($script:Profiles).Count) { return $script:Profiles[$i] }; if ("$($ui.cmbUser.Text)".Trim()) { return [pscustomobject]@{ SID = $null; Account = "$($ui.cmbUser.Text)".Trim(); Folder = ''; LocalPath = $null; NoProfile = $true } }; return $null }
         function Invoke-AsyncCommand { param($ScriptBlock, $ArgumentList, $TimeoutSec, $State, $OnComplete) $script:Calls.Add(@{ State = $State; OnComplete = $OnComplete }) }
     }

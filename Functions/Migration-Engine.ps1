@@ -1352,6 +1352,131 @@ function Clear-HMExplorerCredLeftovers {
     Write-HMCredList $alive
 }
 
+# Gespeicherte Anmeldedaten je PC in der Anmeldeinformationsverwaltung des Kontos, unter dem HUMig laeuft.
+# Zwei Arten von Eintraegen (gemessen: Typ 1 GENERIC liefert das Kennwort per CredReadW, Typ 2 DOMAIN_PASSWORD liefert einen leeren Blob):
+#  - Typ 1, Ziel 'HUMig:<PC>', Kommentar = Kennzeichnung: fuer HUMig selbst (Neustart ohne neue Eingabe)
+#  - Typ 2, Ziel = Servername, Kommentar = Kennzeichnung: wie 'cmdkey /add', nur wenn HUMig unter dem Desktop-Benutzer laeuft
+# Die Kennzeichnung unterscheidet sich von der der alten voruebergehenden Eintraege, deren Aufraeumen fasst diese Eintraege nie an.
+$script:HMSavedCredPrefix = 'HUMig:'
+$script:HMSavedCredMark = 'HUMig Anmeldedaten'
+function Initialize-HMCredEnumApi {
+    if ('HMNet.CredEnum' -as [type]) { return }
+    Add-Type -Namespace HMNet -Name CredEnum -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool CredEnumerateW(string filter, int flags, out int count, out IntPtr credentials);
+[DllImport("advapi32.dll")]
+public static extern void CredFree(IntPtr buffer);
+'@
+}
+function Get-HMSavedCredTarget([string]$Comp) {
+    $c = "$Comp".Trim()
+    if (-not $c) { return '' }
+    return ($script:HMSavedCredPrefix + $c.ToUpper())
+}
+# Eintrag lesen ohne Kennwort: $null = keiner vorhanden (1168); anderer Lesefehler: Ausnahme
+function Get-HMCredInfo([string]$Target, [int]$Type) {
+    Initialize-HMCredApi
+    $p = [IntPtr]::Zero
+    if (-not [HMNet.Cred]::CredReadW($Target, $Type, 0, [ref]$p)) {
+        $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($err -eq 1168) { return $null }
+        throw "Anmeldeinformationsverwaltung nicht lesbar (Fehler $err)"
+    }
+    try {
+        $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+        return [pscustomobject]@{ Comment = "$($c.Comment)"; UserName = "$($c.UserName)"; BlobSize = [int]$c.CredentialBlobSize }
+    } finally { [HMNet.Cred]::CredFree($p) }
+}
+# Eintrag schreiben (Persist 2 = LOCAL_MACHINE, Kennwort als UTF-16 ohne Abschluss). '' = ok, sonst Text.
+function Write-HMCredEntry([string]$Target, [int]$Type, [System.Management.Automation.PSCredential]$Cred) {
+    if (-not $Cred -or -not "$($Cred.UserName)".Trim()) { return 'Kein Benutzername angegeben' }
+    if ($Cred.Password.Length -gt 1000) { return 'Kennwort zu lang fuer die Anmeldeinformationsverwaltung' }
+    Initialize-HMCredApi
+    $ptr = [IntPtr]::Zero
+    try {
+        $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($Cred.Password)
+        $c = New-Object HMNet.Cred+CREDENTIAL
+        $c.Type = $Type
+        $c.TargetName = $Target
+        $c.Comment = $script:HMSavedCredMark
+        $c.CredentialBlobSize = $Cred.Password.Length * 2
+        $c.CredentialBlob = $ptr
+        $c.Persist = 2
+        $c.UserName = $Cred.UserName
+        if ([HMNet.Cred]::CredWriteW([ref]$c, 0)) { return '' }
+        return "Speichern nicht moeglich (Fehler $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+    } catch {
+        return 'Speichern nicht moeglich'
+    } finally {
+        if ($ptr -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($ptr) }
+    }
+}
+# gespeicherte Anmeldedaten fuer einen PC lesen: [pscredential] oder $null (nie eine Ausnahme)
+function Read-HMSavedCred([string]$Comp) {
+    try {
+        $t = Get-HMSavedCredTarget $Comp
+        if (-not $t) { return $null }
+        Initialize-HMCredApi
+        $p = [IntPtr]::Zero
+        if (-not [HMNet.Cred]::CredReadW($t, 1, 0, [ref]$p)) { return $null }
+        try {
+            $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+            if ("$($c.Comment)" -cne $script:HMSavedCredMark -or -not "$($c.UserName)") { return $null }
+            $ss = New-Object System.Security.SecureString
+            $n = [int]($c.CredentialBlobSize / 2)
+            for ($i = 0; $i -lt $n; $i++) { $ss.AppendChar([char][System.Runtime.InteropServices.Marshal]::ReadInt16($c.CredentialBlob, $i * 2)) }
+            $ss.MakeReadOnly()
+            return (New-Object System.Management.Automation.PSCredential("$($c.UserName)", $ss))
+        } finally { [HMNet.Cred]::CredFree($p) }
+    } catch { return $null }
+}
+# '' = gespeichert, sonst kurzer Text. Ein fremder Eintrag mit demselben Namen wird nie ueberschrieben.
+function Save-HMSavedCred([string]$Comp, [System.Management.Automation.PSCredential]$Cred) {
+    $t = Get-HMSavedCredTarget $Comp
+    if (-not $t) { return 'Kein PC-Name angegeben' }
+    try { $old = Get-HMCredInfo $t 1 } catch { return 'Anmeldeinformationsverwaltung nicht lesbar' }
+    if ($old -and $old.Comment -cne $script:HMSavedCredMark) { return 'Es gibt schon einen fremden Eintrag mit diesem Namen, er wird nicht ueberschrieben' }
+    return (Write-HMCredEntry $t 1 $Cred)
+}
+# $true, wenn ein Eintrag mit Kennzeichnung geloescht wurde; ohne Kennzeichnung nie
+function Remove-HMSavedCred([string]$Comp) {
+    try {
+        $t = Get-HMSavedCredTarget $Comp
+        if (-not $t) { return $false }
+        $old = Get-HMCredInfo $t 1
+        if (-not $old -or $old.Comment -cne $script:HMSavedCredMark) { return $false }
+        return [bool][HMNet.Cred]::CredDeleteW($t, 1, 0)
+    } catch { return $false }
+}
+# alle gespeicherten PCs: @{ Comp; User } (nur Typ 1 mit Kennzeichnung), bei Fehler nichts
+function Get-HMSavedCredList {
+    $res = @()
+    try {
+        Initialize-HMCredApi
+        Initialize-HMCredEnumApi
+        $cnt = 0; $arr = [IntPtr]::Zero
+        if (-not [HMNet.CredEnum]::CredEnumerateW(($script:HMSavedCredPrefix + '*'), 0, [ref]$cnt, [ref]$arr)) { return @() }
+        try {
+            for ($i = 0; $i -lt $cnt; $i++) {
+                $p = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($arr, $i * [IntPtr]::Size)
+                $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+                $tn = "$($c.TargetName)"
+                if ($c.Type -eq 1 -and "$($c.Comment)" -ceq $script:HMSavedCredMark -and $tn.StartsWith($script:HMSavedCredPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $res += [pscustomobject]@{ Comp = $tn.Substring($script:HMSavedCredPrefix.Length); User = "$($c.UserName)" }
+                }
+            }
+        } finally { [HMNet.CredEnum]::CredFree($arr) }
+    } catch { return @() }
+    return $res
+}
+# Typ-2-Eintrag wie 'cmdkey /add:<Server> /user:<Benutzer> /pass:<Kennwort>' (nur wenn HUMig unter dem Desktop-Benutzer laeuft).
+# '' = ok, sonst Text. Ein vorhandener Typ-2-Eintrag gleichen Namens wird wie bei cmdkey ersetzt.
+function Save-HMExplorerCredDirect([string]$Server, [System.Management.Automation.PSCredential]$Cred) {
+    $s = "$Server".Trim()
+    if (-not $s) { return 'Kein Servername angegeben' }
+    return (Write-HMCredEntry $s 2 $Cred)
+}
+
 # Admin-Freigabe C$ des Ziel-PCs pruefen. Mit Anmeldedaten: mit diesen pruefen (ohne vorher mit dem eigenen Konto - das waere am
 # Ziel-PC eine fehlgeschlagene Anmeldung und meldete "nicht erreichbar", obwohl C$ mit den Anmeldedaten geht). Die Verbindung wird
 # nur getrennt, wenn diese Pruefung sie selbst aufgebaut hat (bei 1219 besteht schon eine, z.B. eines laufenden Backups).

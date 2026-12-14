@@ -1050,18 +1050,38 @@ function Get-HMCmdKeyList {
     if ($cur) { $list += $cur }
     return @($list | ForEach-Object { [pscustomobject]$_ })
 }
+# Zeile der Tabelle: die Eintraege von HUMig (Anmeldedaten je PC, cmdkey zeigt sie als "LegacyGeneric:target=HUMig:<PC>") lesbar zeigen
+function Get-HMCredRow($X) {
+    $t = "$($X.Target)"
+    if ($t -match '^LegacyGeneric:target=HUMig:(.+)$') { return @("HUMig: $($Matches[1])", "HUMig (Anmeldedaten fuer $($Matches[1]))", "$($X.User)") }
+    return @($t, "$($X.Type)", "$($X.User)")
+}
+# Einen Eintrag loeschen. HUMig-Eintraege ueber Remove-HMSavedCred, alle anderen mit cmdkey. Ergebnis: Name, Ok, Text
+function Remove-HMCredEntry([string]$Ziel) {
+    if ("$Ziel" -match '^HUMig: (.+)$') {
+        $pc = $Matches[1]
+        $ok = $false; try { $ok = [bool](Remove-HMSavedCred $pc) } catch { }
+        $txt = $(if ($ok) { 'entfernt' } else { 'konnte nicht entfernt werden' })
+        # Die laufende Sitzung hat die Anmeldedaten schon: sie bleiben bis zum Beenden bzw. zum Wechsel des PCs in Gebrauch
+        if ($ok -and "$script:HMCredFromStore" -and "$script:HMCredFromStore" -eq $pc.Trim().ToUpper()) { $txt = 'entfernt - die laufende Verbindung von HUMig nutzt sie bis zum Beenden weiter' }
+        return [pscustomobject]@{ Name = "HUMig: $pc"; Ok = $ok; Text = $txt }
+    }
+    $t = "$Ziel" -replace '^(LegacyGeneric|Domain|WindowsLive|Generic)[^=]*=', ''
+    $o = & cmdkey.exe "/delete:$t" 2>&1
+    return [pscustomobject]@{ Name = $t; Ok = ($LASTEXITCODE -eq 0); Text = ("$o" -split "`n")[-1].Trim() }
+}
 function Show-HMCredentials {
     $list = @(Get-HMCmdKeyList)
     $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($x in $list) { $rows.Add(@($x.Target, $x.Type, $x.User)) }
+    foreach ($x in $list) { $rows.Add((Get-HMCredRow $x)) }
+    $nh = @($list | Where-Object { "$($_.Target)" -match '^LegacyGeneric:target=HUMig:' }).Count
     Show-DataGridWindow -Title "Gespeicherte Anmeldedaten - $env:USERDOMAIN\$env:USERNAME (dieses Konto)" -Columns @('Ziel', 'Typ', 'Benutzer') -Rows $rows.ToArray() -Sort 'Ziel ASC' -Width 1000 -Height 520 `
-        -CountText "$($rows.Count) Eintraege (ohne Kennwoerter)" -Actions @(@{ Text = 'Markierte loeschen'; Color = '#FFF38BA8'; Handler = {
+        -CountText "$($rows.Count) Eintraege (ohne Kennwoerter), davon $nh von HUMig (Anmeldedaten je PC)" -Actions @(@{ Text = 'Markierte loeschen'; Color = '#FFF38BA8'; Handler = {
             param($rows, $win, $ctx)
             if ("$((Show-HMDialogBox -Owner $win -Text ("$(@($rows).Count) gespeicherte Anmeldedaten loeschen?") -Title 'Anmeldedaten' -Mode 'YesNo' -Icon 'Warning'))" -ne 'Yes') { return }
             foreach ($r in @($rows)) {
-                $t = "$($r.Ziel)" -replace '^(LegacyGeneric|Domain|WindowsLive|Generic)[^=]*=', ''
-                $o = & cmdkey.exe "/delete:$t" 2>&1
-                Out-Console "   $t : $(("$o" -split "`n")[-1].Trim())" $(if ($LASTEXITCODE -eq 0) { 'Success' } else { 'Error' })
+                $o = Remove-HMCredEntry "$($r.Ziel)"
+                Out-Console "   $($o.Name) : $($o.Text)" $(if ($o.Ok) { 'Success' } else { 'Error' })
             }
             $win.Close(); Show-HMCredentials
         } })

@@ -142,12 +142,8 @@ function Test-HMCredUserName([string]$Name) {
     if ($n -match '@$' -or $n -match '^@') { return 'Bitte den Benutzer vollstaendig eingeben, z.B. konto@domaene oder PC\Konto.' }
     return ''
 }
-# Anmeldedaten fuer einen anderen PC im HUMig-Design (Get-Credential zeigt unter PowerShell 7 kein Fenster, sondern fragt in der
-# Konsole - die ist bei HUMig nicht sichtbar). Rueckgabe: PSCredential oder $null (Abbrechen, leerer Benutzer)
-function Show-HMCredentialBox {
-    param([object]$Owner = $null, [string]$Title = 'Anmeldedaten', [string]$Text = '', [string]$UserName = '')
-    $o = $null
-    try { if ($Owner -is [System.Windows.Window] -and $Owner.IsLoaded) { $o = $Owner } elseif ($script:Window -and $script:Window.IsLoaded) { $o = $script:Window } } catch { $o = $null }
+# XAML des Anmeldefensters (ohne Fenster zu zeigen, damit Tests es laden koennen). Mit $SaveText kommt unter dem Kennwort ein Haken (chkSave)
+function Get-HMCredBoxXaml([string]$SaveText = '') {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         SizeToContent="WidthAndHeight" MinWidth="440" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
@@ -156,7 +152,7 @@ function Show-HMCredentialBox {
     <Border DockPanel.Dock="Bottom" Background="#FF181825" BorderBrush="#FF313244" BorderThickness="0,1,0,0" Padding="14,9">
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
         <Border BorderBrush="#FFCDD6F4" BorderThickness="2" CornerRadius="4" Padding="1" Margin="8,0,0,0" ToolTip="Enter">
-          <Button x:Name="btnOk" Content="Verbinden" IsDefault="True" MinWidth="96" Height="28" FontWeight="SemiBold" Padding="12,0" Cursor="Hand" Background="#FF89B4FA" Foreground="#FF1E1E2E" BorderThickness="0" ToolTip="Mit diesen Anmeldedaten verbinden (nur fuer diese Sitzung)"/>
+          <Button x:Name="btnOk" Content="Verbinden" IsDefault="True" MinWidth="96" Height="28" FontWeight="SemiBold" Padding="12,0" Cursor="Hand" Background="#FF89B4FA" Foreground="#FF1E1E2E" BorderThickness="0" ToolTip="Mit diesen Anmeldedaten verbinden"/>
         </Border>
         <Button x:Name="btnCancel" Content="Abbrechen" IsCancel="True" MinWidth="96" Height="28" FontWeight="SemiBold" Padding="12,0" Margin="8,0,0,0" Cursor="Hand" Background="#FF45475A" Foreground="#FFCDD6F4" BorderThickness="0" ToolTip="Nicht verbinden"/>
       </StackPanel>
@@ -167,16 +163,41 @@ function Show-HMCredentialBox {
       <TextBox x:Name="txtUser" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF45475A" CaretBrush="#FFCDD6F4" Padding="4,3" Margin="0,0,0,10" ToolTip="Konto mit Adminrechten am anderen PC, z.B. PC\Konto fuer ein lokales Konto oder DOMAENE\Konto"/>
       <TextBlock Text="Kennwort:" Foreground="#FFA6ADC8" Margin="0,0,0,3"/>
       <PasswordBox x:Name="pwd" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF45475A" CaretBrush="#FFCDD6F4" Padding="4,3" ToolTip="Kennwort des Kontos - wird nicht gespeichert, gilt nur bis HUMig beendet wird"/>
+      <!--HMSAVE-->
       <TextBlock x:Name="txtErr" Visibility="Collapsed" TextWrapping="Wrap" MaxWidth="480" Foreground="#FFF38BA8" Margin="0,8,0,0"/>
     </StackPanel>
   </DockPanel>
 </Window>
 '@
-    try { $w = [System.Windows.Markup.XamlReader]::Parse($x) } catch {
+    if ("$SaveText".Trim()) {
+        $t = [System.Security.SecurityElement]::Escape("$SaveText".Trim())
+        $tip = 'Kennwort verschluesselt in der Windows-Anmeldeinformationsverwaltung dieses Kontos. Entfernen: Werkzeuge &gt; Gespeicherte Anmeldedaten.'
+        $chk = '<CheckBox x:Name="chkSave" Foreground="#FFCDD6F4" FontSize="13" Margin="0,10,0,0" VerticalContentAlignment="Top" Cursor="Hand" ToolTip="' + $tip + '"><TextBlock Text="' + $t + '" TextWrapping="Wrap" MaxWidth="450" Foreground="#FFCDD6F4" FontSize="13"/></CheckBox>'
+        $x = $x.Replace('<!--HMSAVE-->', $chk)
+        # das Kennwort wird dann gemerkt, wenn der Haken gesetzt ist: der Hinweis "wird nicht gespeichert" waere falsch
+        $x = $x.Replace('ToolTip="Kennwort des Kontos - wird nicht gespeichert, gilt nur bis HUMig beendet wird"', 'ToolTip="Kennwort des Kontos"')
+    } else {
+        $x = $x.Replace("      <!--HMSAVE-->`r`n", '').Replace("      <!--HMSAVE-->`n", '').Replace('<!--HMSAVE-->', '')
+    }
+    return $x
+}
+# Anmeldedaten fuer einen anderen PC im HUMig-Design (Get-Credential zeigt unter PowerShell 7 kein Fenster, sondern fragt in der
+# Konsole - die ist bei HUMig nicht sichtbar). Rueckgabe ohne $SaveText: PSCredential oder $null (Abbrechen, leerer Benutzer).
+# Mit $SaveText (Text des Hakens "speichern"): [pscustomobject]@{ Credential; Save } oder $null
+function Show-HMCredentialBox {
+    param([object]$Owner = $null, [string]$Title = 'Anmeldedaten', [string]$Text = '', [string]$UserName = '', [string]$SaveText = '', [bool]$SaveChecked = $false)
+    $withSave = [bool]("$SaveText".Trim())
+    $o = $null
+    try { if ($Owner -is [System.Windows.Window] -and $Owner.IsLoaded) { $o = $Owner } elseif ($script:Window -and $script:Window.IsLoaded) { $o = $script:Window } } catch { $o = $null }
+    try { $w = [System.Windows.Markup.XamlReader]::Parse((Get-HMCredBoxXaml $SaveText)) } catch {
         # Rueckfall nur, wenn das Fenster gar nicht geladen werden kann, und nur unter Windows PowerShell (dort zeigt Get-Credential
         # ein Fenster, unter PowerShell 7 fragt es unsichtbar in der Konsole)
         if ($PSVersionTable.PSEdition -ne 'Desktop') { return $null }
-        try { if ($UserName) { return (Get-Credential -UserName $UserName -Message $Text) } else { return (Get-Credential -Message $Text) } } catch { return $null }
+        try {
+            if ($UserName) { $gc = Get-Credential -UserName $UserName -Message $Text } else { $gc = Get-Credential -Message $Text }
+            if ($withSave -and $gc) { return [pscustomobject]@{ Credential = $gc; Save = $false } }
+            return $gc
+        } catch { return $null }
     }
     try {
         $w.Title = "$Title"
@@ -184,6 +205,7 @@ function Show-HMCredentialBox {
         if ($o) { try { $w.Owner = $o } catch { $w.WindowStartupLocation = 'CenterScreen'; $w.ShowInTaskbar = $true } } else { $w.WindowStartupLocation = 'CenterScreen'; $w.ShowInTaskbar = $true }
         $w.FindName('txt').Text = "$Text".TrimEnd()
         $u = $w.FindName('txtUser'); $u.Text = "$UserName"
+        if ($withSave) { $w.FindName('chkSave').IsChecked = $SaveChecked }
         $st = @{ Ok = $false }
         $w.Tag = $st
         $w.FindName('btnOk').Add_Click({
@@ -199,7 +221,9 @@ function Show-HMCredentialBox {
         if (-not $st.Ok) { return $null }
         $name = "$($u.Text)".Trim()
         if (-not $name) { return $null }
-        return (New-Object System.Management.Automation.PSCredential($name, $w.FindName('pwd').SecurePassword))
+        $cred = New-Object System.Management.Automation.PSCredential($name, $w.FindName('pwd').SecurePassword)
+        if (-not $withSave) { return $cred }
+        return [pscustomobject]@{ Credential = $cred; Save = ($w.FindName('chkSave').IsChecked -eq $true) }
     } catch { return $null }
 }
 function Show-HMWaitBox([string]$Title, [string]$Text, [object]$Owner = $null) {

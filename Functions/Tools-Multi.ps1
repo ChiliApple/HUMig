@@ -49,7 +49,7 @@ function Start-HMADLoad([scriptblock]$Then, [switch]$Force) {
         if (-not $inDomain) {
             $cred = Get-Credential -Message "Anmeldedaten fuer das AD ($srv), z.B. DOMAENE\Administrator - gilt auch fuer Remote-Zugriffe dieser Sitzung"
             if (-not $cred) { $script:ADComputers = @(); $script:ADLoaded = $true; $script:ADError = 'keine Anmeldedaten'; & $Then; return }
-            $script:RemoteCred = $cred
+            $script:RemoteCred = $cred; $script:HMCredFromStore = ''
         }
     }
     Out-Console "Computer aus dem Active Directory laden$(if ($srv) { " ($srv)" }) ..." 'Info'
@@ -695,33 +695,51 @@ function Copy-HMUsmtToTool {
 function Open-HMDrivePath([string]$Path) {
     Out-Console "Explorer: $Path" 'Info'
     # Explorer-Fenster laufen immer unter dem Desktop-Benutzer (Windows reicht sie an dessen Explorer weiter) und kennen die
-    # Anmeldedaten von HUMig nicht. Laeuft HUMig angehoben mit eigenen Anmeldedaten fuer einen anderen PC: einmal je PC eine
-    # Konsole unter dem Desktop-Benutzer, in der er nur das Kennwort eingibt (Start-HMUserExplorer)
+    # Anmeldedaten von HUMig nicht. Laeuft HUMig angehoben mit eigenen Anmeldedaten fuer einen anderen PC, wird beim Verbinden
+    # gefragt (Request-HMExplorerAccess). Wurde dort nichts gefragt (Sitzung ohne eigenen Klick auf Verbinden), kommt die Frage hier.
+    # Ist sie fuer diesen PC schon beantwortet (Speichern, Nur bis Abmeldung, Nicht noetig), oeffnet sich direkt der Explorer.
     if ("$Path" -match '^\\\\([^\\]+)\\' -and $script:RemoteCred -and (Test-HMElevated) -and -not (Test-HMIsLocal $Matches[1])) {
-        if (Start-HMUserExplorer $Matches[1] $Path) { return }
+        if (Request-HMExplorerAccess $Matches[1] $Path) { return }
     }
     try { Start-Process -FilePath explorer.exe -ArgumentList "`"$Path`"" } catch { Out-Console "Oeffnen nicht moeglich: $($_.Exception.Message)" 'Error' }
 }
-# Anmeldung des Desktop-Benutzers fuer den Explorer: HUMig legt eine kleine Befehlsdatei in %ProgramData%\HUMig\Start ab (Ordner nur
-# fuer SYSTEM und Administratoren beschreibbar, Benutzer lesen) und laesst sie vom Explorer starten - sie laeuft damit unter dem
-# Desktop-Benutzer, nicht unter dem Konto von HUMig. Der Benutzer ist eingetragen, das Kennwort tippt der Anwender dort selbst (geht
-# nie durch HUMig, steht nie in der Datei). Speichern = cmdkey (dauerhaft in seiner Anmeldeinformationsverwaltung, sofort mit einem
-# Zugriff auf C$ geprueft, bei Fehler wieder geloescht), Nur bis Abmeldung = net use auf IPC$. Gespeicherte PC/Benutzer merkt sich
-# HUMig in Config\explorer_saved.json (nur Namen) und fragt dafuer nicht mehr. Die Datei schreibt HUMig in der Zeichentabelle der
-# Konsole (OEM); geht ein Zeichen dort nicht, oeffnet sich der normale Explorer. Dateien werden beim Beenden geloescht.
-# $true = erledigt (gestartet oder abgebrochen), $false = direkt den Explorer oeffnen.
+# Anmeldung des Desktop-Benutzers fuer den Explorer. Zwei Faelle, je nachdem, ob HUMig unter demselben Konto laeuft wie der Desktop:
+# - anderes Konto (z.B. Desktop normaler Benutzer, HUMig angehoben als Administrator): HUMig legt eine kleine Befehlsdatei in
+#   %ProgramData%\HUMig\Start ab (Ordner nur fuer SYSTEM und Administratoren beschreibbar, Benutzer lesen) und laesst sie vom Explorer
+#   starten - sie laeuft damit unter dem Desktop-Benutzer. Der Benutzer ist eingetragen, das Kennwort tippt der Anwender dort selbst
+#   (geht nie durch HUMig, steht nie in der Datei). Speichern = cmdkey (dauerhaft in seiner Anmeldeinformationsverwaltung, sofort mit
+#   einem Zugriff auf C$ geprueft, bei Fehler wieder geloescht), Nur bis Abmeldung = net use auf IPC$.
+# - dasselbe Konto: HUMig schreibt den Eintrag selbst (Save-HMExplorerCredDirect), keine Konsole.
+# Die Frage kommt beim Verbinden (Request-HMExplorerAccess, ohne Explorer-Fenster) oder beim ersten Klick auf ein Laufwerk.
+# Gemerkt wird in Config\explorer_saved.json (nur Namen): Speichern ('save') und Nicht noetig ('skip'), je PC dieses HUMig, Desktop-Konto,
+# Server und Benutzer, weil HUMig von einem USB-Datentraeger auf vielen PCs laeuft. Nur bis Abmeldung gilt nur fuer die Sitzung.
+# Die Datei schreibt HUMig in der Zeichentabelle der Konsole (OEM); geht ein Zeichen dort nicht, oeffnet sich der normale Explorer.
+# Dateien werden beim Beenden geloescht.
 $script:HMUserExplorerDone = @{}
 $script:HMUserExplorerFiles = New-Object System.Collections.Generic.List[string]
 function Get-HMExplorerSavedFile { return (Join-Path $script:ConfigDir 'explorer_saved.json') }
-function Test-HMExplorerSaved([string]$Key) {
-    try { $f = Get-HMExplorerSavedFile; if (Test-Path -LiteralPath $f) { $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json; return [bool]($j.PSObject.Properties[$Key]) } } catch { }
-    return $false
+# Schluessel: dieser PC | Desktop-Konto | Server | Benutzer der Anmeldedaten (gross geschrieben)
+function Get-HMExplorerKey([string]$Server, [string]$User, [string]$DesktopName) {
+    return ("$env:COMPUTERNAME|$DesktopName|$Server|$User").ToUpper()
 }
-function Add-HMExplorerSaved([string]$Key) {
+# Gemerkte Antwort zu einem Schluessel: 'save', 'skip' oder '' (nichts gemerkt)
+function Get-HMExplorerKind([string]$Key) {
+    try {
+        $f = Get-HMExplorerSavedFile
+        if (Test-Path -LiteralPath $f) {
+            $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            $p = $j.PSObject.Properties[$Key]
+            if ($p) { $k = ("$($p.Value)" -split '\s')[0]; if ($k -in @('save', 'skip')) { return $k } }
+        }
+    } catch { }
+    return ''
+}
+function Test-HMExplorerSaved([string]$Key) { return [bool](Get-HMExplorerKind $Key) }
+function Add-HMExplorerSaved([string]$Key, [string]$Kind = 'save') {
     try {
         $m = [ordered]@{}; $f = Get-HMExplorerSavedFile
         if (Test-Path -LiteralPath $f) { $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $m[$p.Name] = "$($p.Value)" } }
-        $m[$Key] = (Get-Date).ToString('yyyy-MM-dd')
+        $m[$Key] = "$Kind $((Get-Date).ToString('yyyy-MM-dd'))"
         Write-JsonFile $f ([pscustomobject]$m)
     } catch { }
 }
@@ -729,6 +747,31 @@ function Add-HMExplorerSaved([string]$Key) {
 function Get-HMDesktopUserName {
     try { $s = Get-HMDesktopUserSid; if ($s) { return (New-Object System.Security.Principal.SecurityIdentifier($s)).Translate([System.Security.Principal.NTAccount]).Value } } catch { }
     return ''
+}
+# Gehoert der Explorer dieser Sitzung dem Konto, unter dem HUMig selbst laeuft? (Get-HMDesktopUserSid liefert nur ein ANDERES Konto)
+function Test-HMDesktopIsOwnAccount {
+    try {
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $sess = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop | Where-Object { $_.SessionId -eq $sess })) {
+            $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+            if ($o -and "$($o.Sid)" -eq $sid) { return $true }
+        }
+    } catch { }
+    return $false
+}
+# Desktop-Konto im Vergleich zu HUMig: Relation Other (anderes Konto), Same (dasselbe Konto), Unknown (nicht lesbar); Name des Desktop-Kontos
+function Get-HMExplorerContext {
+    $sid = ''
+    try { $sid = "$(Get-HMDesktopUserSid)" } catch { }
+    if ($sid) { $n = "$(Get-HMDesktopUserName)"; if (-not $n) { $n = $sid }; return @{ Relation = 'Other'; Name = $n } }
+    if (Test-HMDesktopIsOwnAccount) { $own = ''; try { $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }; return @{ Relation = 'Same'; Name = $own } }
+    return @{ Relation = 'Unknown'; Name = '' }
+}
+# Soll HUMig nach dem Verbinden wegen des Explorers fragen? Nur nach eigenem Klick (nicht bei automatischem Neuladen), mit
+# Anmeldedaten fuer einen anderen PC und angehoben
+function Test-HMAskExplorerAtConnect([bool]$UserStarted, [string]$Comp) {
+    return [bool]($UserStarted -and $script:RemoteCred -and "$Comp".Trim() -and -not (Test-HMIsLocal $Comp) -and (Test-HMElevated))
 }
 # Ordner fuer die Befehlsdatei: anlegen mit festen Rechten bzw. vorhandenen pruefen (keine Verknuepfung, vertrauenswuerdiger
 # Besitzer, fuer Benutzer nicht beschreibbar). '' = nicht sicher moeglich
@@ -741,19 +784,54 @@ function Get-HMUserExplorerDir {
         return $d
     } catch { return '' }
 }
-function Start-HMUserExplorer([string]$Server, [string]$Path) {
+# Fragt (einmal je PC, Desktop-Konto und Benutzer), wie der Explorer an die Anmeldedaten von HUMig kommt.
+# Ohne -Path (beim Verbinden): nichts wird geoeffnet. Mit -Path (Klick auf ein Laufwerk): $true = Konsole mit Explorer ist gestartet,
+# $false = der Aufrufer oeffnet den Explorer direkt.
+function Request-HMExplorerAccess([string]$Comp, [string]$Path = '') {
+    if (-not $script:RemoteCred -or -not "$Comp".Trim()) { return $false }
     $user = "$($script:RemoteCred.UserName)"
-    $key = ("$Server|$user").ToUpper()
-    if ($script:HMUserExplorerDone.ContainsKey($key) -or (Test-HMExplorerSaved $key)) { return $false }
+    $cx = Get-HMExplorerContext
+    # Desktop-Konto nicht lesbar: beim Verbinden nichts tun, der Klick auf ein Laufwerk bleibt der Rueckfall
+    if ($cx.Relation -eq 'Unknown' -and -not $Path) { return $false }
+    if ($cx.Relation -ne 'Same') { return [bool](Start-HMUserExplorer $Comp $Path -NoExplorer:(-not $Path) -DesktopName $cx.Name) }
+    $key = Get-HMExplorerKey $Comp $user $cx.Name
+    if ($script:HMUserExplorerDone.ContainsKey($key) -or (Get-HMExplorerKind $key)) { return $false }
+    $q = "HUMig laeuft unter demselben Windows-Konto wie dein Desktop ($($cx.Name) auf $env:COMPUTERNAME). Der Explorer kennt die Anmeldedaten von HUMig fuer $Comp (Benutzer $user) aber nicht.`n`nSpeichern = HUMig legt sie in der Anmeldeinformationsverwaltung von $($cx.Name) ab, der Explorer fragt fuer $Comp dann nicht mehr nach dem Kennwort`nNicht noetig = HUMig fragt fuer diesen PC nicht mehr; der Explorer fragt dann selbst nach dem Kennwort"
+    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Comp" -Mode 'YesNo' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nicht noetig' }))"
+    if ($a -ne 'Yes') {
+        $script:HMUserExplorerDone[$key] = 'skip'; Add-HMExplorerSaved $key 'skip'
+        Out-Console "Explorer: fuer $Comp wird nicht mehr gefragt (Nicht noetig) - der Explorer fragt selbst nach dem Kennwort" 'Info'
+        return $false
+    }
+    $err = "$(Save-HMExplorerCredDirect $Comp $script:RemoteCred)"
+    if ($err) {
+        $script:HMUserExplorerDone[$key] = 'failed'
+        Out-Console "Explorer: Speichern der Anmeldedaten fuer $Comp nicht moeglich: $err - der Explorer fragt selbst nach dem Kennwort" 'Warning'
+        return $false
+    }
+    $script:HMUserExplorerDone[$key] = 'save'; Add-HMExplorerSaved $key 'save'
+    Out-Console "Explorer: Anmeldedaten fuer $Comp ($user) in der Anmeldeinformationsverwaltung von $($cx.Name) gespeichert" 'Success'
+    return $false
+}
+# Anderes Konto: Anmeldekonsole unter dem Desktop-Benutzer. -NoExplorer: kein Explorer-Fenster am Ende (Frage beim Verbinden).
+# $true = erledigt (Konsole gestartet, oder Nicht noetig ohne Pfad), $false = der Aufrufer oeffnet direkt den Explorer.
+function Start-HMUserExplorer([string]$Server, [string]$Path, [switch]$NoExplorer, [string]$DesktopName = '') {
+    $user = "$($script:RemoteCred.UserName)"
+    $key = Get-HMExplorerKey $Server $user $DesktopName
+    if ($script:HMUserExplorerDone.ContainsKey($key) -or (Get-HMExplorerKind $key)) { return $false }
     if ("$Server$user$Path" -match '["&|<>^%!]') { Out-Console "Explorer: Name, Benutzer oder Pfad enthaelt Zeichen, die in der Anmeldekonsole nicht gehen - Explorer fragt selbst" 'Warning'; return $false }
     $enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
     $probe = "$Server|$user|$Path"
     if ($enc.GetString($enc.GetBytes($probe)) -ne $probe) { Out-Console "Explorer: Name, Benutzer oder Pfad enthaelt Zeichen, die die Konsole nicht darstellt - Explorer fragt selbst" 'Warning'; return $false }
-    $du = Get-HMDesktopUserName
+    $du = $DesktopName
     $who = $(if ($du) { "deinem Windows-Konto $du" } else { 'dem Windows-Konto, das am Bildschirm angemeldet ist' })
-    $q = "Der Explorer laeuft unter $who und kennt die Anmeldedaten von HUMig nicht.`n`nHUMig oeffnet dafuer einmal ein Konsolenfenster unter diesem Konto. Der Benutzer $user ist dort schon eingetragen, du gibst nur das Kennwort ein. Danach oeffnet sich der Explorer.`n`nSpeichern = in der Anmeldeinformationsverwaltung von $(if ($du) { $du } else { 'diesem Konto' }) ablegen, HUMig fragt fuer $Server dann nicht mehr`nNur bis Abmeldung = gilt, bis sich dieses Konto abmeldet, gespeichert wird nichts"
-    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Server" -Mode 'YesNoCancel' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nur bis Abmeldung'; Cancel = 'Abbrechen' }))"
-    if ($a -eq 'Cancel') { Out-Console 'Explorer: abgebrochen' 'Info'; return $true }
+    $q = "Der Explorer laeuft auf $env:COMPUTERNAME unter $who und kennt die Anmeldedaten von HUMig nicht.`n`nHUMig oeffnet dafuer einmal ein Konsolenfenster unter diesem Konto. Der Benutzer $user ist dort schon eingetragen, du gibst nur das Kennwort ein.$(if (-not $NoExplorer -and $Path) { ' Danach oeffnet sich der Explorer.' })`n`nSpeichern = in der Anmeldeinformationsverwaltung von $(if ($du) { $du } else { 'diesem Konto' }) ablegen, HUMig fragt fuer $Server dann nicht mehr`nNur bis Abmeldung = gilt, bis sich dieses Konto abmeldet, gespeichert wird nichts`nNicht noetig = HUMig fragt fuer diesen PC nicht mehr; der Explorer fragt dann selbst nach dem Kennwort"
+    $a = "$((Show-HMDialogBox -Owner $script:Window -Text $q -Title "Explorer fuer $Server" -Mode 'YesNoCancel' -Icon 'Question' -Default 'No' -Labels @{ Yes = 'Speichern'; No = 'Nur bis Abmeldung'; Cancel = 'Nicht noetig' }))"
+    if ($a -eq 'Cancel') {
+        $script:HMUserExplorerDone[$key] = 'skip'; Add-HMExplorerSaved $key 'skip'
+        Out-Console "Explorer: fuer $Server wird nicht mehr gefragt (Nicht noetig) - der Explorer fragt selbst nach dem Kennwort" 'Info'
+        return [bool]($NoExplorer -or -not $Path)
+    }
     $dir = Get-HMUserExplorerDir
     if (-not $dir) { Out-Console 'Explorer: Ordner fuer die Anmeldekonsole nicht sicher anlegbar - Explorer fragt selbst' 'Warning'; return $false }
     $lines = @('@echo off', "title HUMig - Anmeldung fuer den Explorer an $Server", "echo Anmeldung an $Server als $user fuer den Explorer", 'echo.')
@@ -764,14 +842,14 @@ function Start-HMUserExplorer([string]$Server, [string]$Path) {
         $lines += @("net use `"\\$Server\IPC$`" /user:`"$user`" *",
             'if errorlevel 1 (', '  echo.', '  echo Anmeldung fehlgeschlagen. Der Explorer fragt gleich selbst nach.', '  pause', ')')
     }
-    $lines += @("start `"`" explorer.exe `"$Path`"")
+    if ($Path -and -not $NoExplorer) { $lines += @("start `"`" explorer.exe `"$Path`"") }
     try {
         $f = Join-Path $dir ("hm-" + [guid]::NewGuid().ToString('N') + '.cmd')
         [System.IO.File]::WriteAllLines($f, [string[]]$lines, $enc)
         $script:HMUserExplorerFiles.Add($f)
         Start-Process -FilePath explorer.exe -ArgumentList "`"$f`""
-        $script:HMUserExplorerDone[$key] = $true
-        if ($a -eq 'Yes') { Add-HMExplorerSaved $key }
+        $script:HMUserExplorerDone[$key] = $(if ($a -eq 'Yes') { 'save' } else { 'only' })
+        if ($a -eq 'Yes') { Add-HMExplorerSaved $key 'save' }
         Out-Console "Explorer: Anmeldekonsole fuer $Server als $user geoeffnet ($(if ($a -eq 'Yes') { 'wird gespeichert' } else { 'bis zur Abmeldung' })) - dort das Kennwort eingeben" 'Info'
         return $true
     } catch { Out-Console "Anmeldekonsole nicht moeglich: $($_.Exception.Message) - Explorer fragt selbst" 'Warning'; return $false }
