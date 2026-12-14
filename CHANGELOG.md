@@ -1,5 +1,39 @@
 ﻿# Changelog
 
+## v2.1.39 - 2026-12-14
+### 💾 Backup und Restore
+- **Knopf "Benutzer abmelden ..." im Reiter Backup:** Öffnet dasselbe Fenster wie Werkzeuge > Angemeldete Benutzer. Dort lassen sich die Sitzungen am Ziel-PC vor dem Backup abmelden, damit offene Dateien des Benutzers mitgesichert werden.
+  - Im Benutzer-Modus ist der Knopf ausgeblendet.
+
+### 🛠️ Werkzeuge
+- **Fernwartung für PCs ohne AD-Domäne:** "Fernwartung aktivieren" fragt am PC selbst ("Lokal") zusätzlich, ob lokale Admin-Konten für den Fernzugriff freigegeben werden sollen.
+  - Ohne diese Freigabe sperrt Windows lokale Admin-Konten (zum Beispiel PC\Admin) für den Zugriff von einem anderen PC, HUMig meldete dann "Zugriff verweigert".
+  - Die Frage kommt nur, wenn HUMig am PC selbst läuft und der PC in keiner AD-Domäne ist. Bei Nein läuft alles wie bisher.
+  - Der vorherige Wert steht im Protokoll am PC. Zurücknehmen ist in HUMig nicht vorgesehen.
+
+### 🔌 Verbinden
+- **Verständliche Hinweise, wenn ein PC nicht erreichbar ist:** HUMig sagt jetzt, was zu tun ist.
+  - "RPC-Server nicht verfügbar": Die Firewall am PC lässt WMI nicht durch, HUMig nennt den Weg über "Lokal" und "Fernwartung aktivieren".
+  - "Zugriff verweigert": nennt auch den Fall eines lokalen Kontos an einem PC ohne Domäne.
+  - Ist der Name des PCs nicht auflösbar, meldet HUMig das als DNS-Problem. Bisher kam dafür ebenfalls "RPC-Server nicht verfügbar".
+- **Admin-Freigabe C$ wird mit den Anmeldedaten geprüft:** Sind Anmeldedaten für den PC gesetzt, prüft HUMig C$ damit.
+  - Bisher stand dort "NICHT erreichbar", obwohl C$ mit den Anmeldedaten ging, und am PC entstand jedes Mal eine fehlgeschlagene Anmeldung.
+
+### 🔄 App-Updates
+- **Programme für alle Benutzer bleiben bei SYSTEM:** Findet winget ein Programm, das für alle Benutzer installiert ist, als SYSTEM nicht (0x8A150014), versucht HUMig es nicht mehr im Benutzerkonto.
+  - Beispiel: GIMP 2 auf GIMP 3. Im Benutzerkonto fehlten die Adminrechte, der Installer brach mit Code 1 ab.
+  - Die Meldung sagt jetzt, dass das Programm am PC als Administrator zu aktualisieren oder neu zu installieren ist.
+  - Programme ohne Eintrag in der Programmliste (zum Beispiel Outlook als App) werden wie bisher im Benutzerkonto versucht.
+  - Gilt nach dem nächsten "Updates suchen".
+
+### 🚧 Grenzen
+- Aus der Ferne lässt sich die Freigabe lokaler Admin-Konten nicht setzen, weil HUMig ohne sie gar nicht auf den PC kommt. Dafür HUMig am PC selbst starten.
+- Bei "Fernwartung aktivieren" für mehrere PCs wird die Freigabe nie gesetzt.
+- Auch Geräte, die nur in Entra ID (Intune) sind, gelten als nicht in einer Domäne. Dort ist die Freigabe meist nicht nötig.
+
+### ✅ Qualität
+- Tests: 1298 bestanden
+
 ## v2.1.38 - 2026-12-09
 ### 🔄 App-Updates
 - **Programme, die nur für einen Benutzer registriert sind, werden in seinem Konto aktualisiert:** Manche MSI-Programme stehen in der Liste "für alle Benutzer", sind bei Windows aber nur für den Benutzer registriert, der sie installiert hat (zum Beispiel Blender, von einem Benutzer ohne Adminrechte installiert). HUMig erkennt das jetzt und zeigt in der Spalte "Bereich" den Benutzer statt "alle Benutzer".

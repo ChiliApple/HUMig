@@ -1218,9 +1218,7 @@ function Convert-HMPath {
 }
 
 # SMB-Verbindung mit anderen Anmeldedaten (ohne Kennwort in einer Befehlszeile)
-function Connect-HMShare {
-    param([string]$UncRoot, [System.Management.Automation.PSCredential]$Credential)
-    if (-not $Credential) { return $true }
+function Initialize-HMMpr {
     if (-not ('HMNet.Mpr' -as [type])) {
         Add-Type -Namespace HMNet -Name Mpr -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -1232,6 +1230,11 @@ public static extern int WNetAddConnection2(NETRESOURCE nr, string password, str
 public static extern int WNetCancelConnection2(string name, int flags, bool force);
 '@
     }
+}
+function Connect-HMShare {
+    param([string]$UncRoot, [System.Management.Automation.PSCredential]$Credential)
+    if (-not $Credential) { return $true }
+    Initialize-HMMpr
     $nr = New-Object HMNet.Mpr+NETRESOURCE
     $nr.lpRemoteName = $UncRoot
     $rc = [HMNet.Mpr]::WNetAddConnection2($nr, $Credential.GetNetworkCredential().Password, $Credential.UserName, 0)
@@ -1241,6 +1244,33 @@ public static extern int WNetCancelConnection2(string name, int flags, bool forc
 
 function Disconnect-HMShare([string]$UncRoot) {
     if ('HMNet.Mpr' -as [type]) { try { [void][HMNet.Mpr]::WNetCancelConnection2($UncRoot, 0, $true) } catch { } }
+}
+
+# Admin-Freigabe C$ des Ziel-PCs pruefen. Mit Anmeldedaten: mit diesen pruefen (ohne vorher mit dem eigenen Konto - das waere am
+# Ziel-PC eine fehlgeschlagene Anmeldung und meldete "nicht erreichbar", obwohl C$ mit den Anmeldedaten geht). Die Verbindung wird
+# nur getrennt, wenn diese Pruefung sie selbst aufgebaut hat (bei 1219 besteht schon eine, z.B. eines laufenden Backups).
+function Test-HMAdminShare([string]$Computer, [System.Management.Automation.PSCredential]$Credential) {
+    $unc = "\\$Computer\C$"
+    if (-not $Credential) { return [bool](Test-Path -LiteralPath "$unc\Windows") }
+    Initialize-HMMpr
+    $nr = New-Object HMNet.Mpr+NETRESOURCE
+    $nr.lpRemoteName = $unc
+    $rc = [HMNet.Mpr]::WNetAddConnection2($nr, $Credential.GetNetworkCredential().Password, $Credential.UserName, 0)
+    try {
+        if ($rc -ne 0 -and $rc -ne 1219) { return $false }
+        return [bool](Test-Path -LiteralPath "$unc\Windows")
+    } finally { if ($rc -eq 0) { try { [void][HMNet.Mpr]::WNetCancelConnection2($unc, 0, $true) } catch { } } }
+}
+
+# Ist der Name des Ziel-PCs aufloesbar? '' = ja (oder eine IP-Adresse), sonst ein Text fuer die Konsole. DCOM meldet bei einem
+# unbekannten Namen nur "Der RPC-Server ist nicht verfuegbar" - das fuehrte auf die Firewall statt auf das DNS.
+function Get-HMNameError([string]$Computer) {
+    $c = "$Computer".Trim()
+    if (-not $c -or (Test-HMIsLocal $c)) { return '' }
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($c, [ref]$ip)) { return '' }
+    try { if (@([System.Net.Dns]::GetHostAddresses($c)).Count) { return '' } } catch { }
+    return "Name '$c' nicht aufloesbar (DNS) - IP-Adresse verwenden oder den Namen im DNS bzw. Router eintragen"
 }
 
 # ============================================================================

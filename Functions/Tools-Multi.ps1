@@ -449,7 +449,7 @@ function Start-HMEnableRemoteMulti([string[]]$Hosts) {
     } -ArgumentList @($Hosts, $script:RS_EnableAllJob.ToString(), $script:HMEnableAllClientScript, $script:RemoteCred) -TimeoutSec 900 -OnComplete {
         param($r)
         $rows = New-Object System.Collections.Generic.List[object]
-        foreach ($l in ("$r" -split "`r?`n")) { if ($l -match '^R:([^\t]*)\t(.*)$') { $t = $Matches[2]; $rows.Add(@($Matches[1], $(if ($t -match 'FEHLER') { 'FEHLER' } elseif ($t -match 'WARN') { 'WARN' } else { 'OK' }), (Format-RemoteError $t))) } }
+        foreach ($l in ("$r" -split "`r?`n")) { if ($l -match '^R:([^\t]*)\t(.*)$') { $t = $Matches[2]; $rows.Add(@($Matches[1], $(if ($t -match 'FEHLER') { 'FEHLER' } elseif ($t -match 'WARN') { 'WARN' } else { 'OK' }), (Format-RemoteError $t -Remote))) } }
         Out-Console "Fernwartung aktivieren: $(@($rows | Where-Object { $_[1] -eq 'OK' }).Count) von $($rows.Count) OK" 'Success'
         Show-DataGridWindow -Title 'Fernwartung aktivieren' -Columns @('Computer', 'Status', 'Ergebnis') -Rows $rows.ToArray() -Sort 'Status ASC, Computer ASC' -Width 1200 -Height 560
     }

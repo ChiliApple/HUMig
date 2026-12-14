@@ -433,14 +433,17 @@ $script:RemoteErrorMap = @(
     @{ P = '0x80338012|in der Anforderung angegebenen Ziel|cannot connect to the destination'; T = 'WinRM nicht erreichbar (0x80338012) - PC aus, Firewall oder WinRM-Dienst/Listener fehlt' }
     @{ P = '0x80072ee7|cannot be resolved|could not be resolved|nicht aufgel|Cannot find the computer|Der angeforderte Name ist g'; T = 'DNS: Computername nicht aufloesbar (0x80072EE7)' }
     @{ P = 'MaxShellsPerUser|maximale Anzahl|maximum number of concurrent|Kontingent|quota'; T = 'WinRM-Kontingent erschoepft (zu viele offene Sitzungen) - WinRM-Dienst am Client neu starten' }
-    @{ P = 'Zugriff verweigert|Access is denied|0x80070005'; T = 'Zugriff verweigert - dein Konto ist am Client kein lokaler Admin' }
+    @{ P = '0x800706BA|RPC-Server ist nicht verf|RPC server is unavailable'; T = 'WMI nicht erreichbar (RPC-Server nicht verfuegbar) - PC aus bzw. nicht im Netz, oder die Firewall am PC laesst WMI nicht durch. Abhilfe: am PC selbst HUMig starten, Lokal waehlen, dann Werkzeuge > Fernwartung aktivieren' }
+    @{ P = 'Zugriff verweigert|Access is denied|0x80070005'; T = 'Zugriff verweigert - dein Konto ist am Client kein lokaler Admin. PC ohne AD-Domaene mit lokalem Konto: Windows sperrt lokale Admin-Konten fuer den Fernzugriff - am PC selbst HUMig starten, Lokal waehlen, Werkzeuge > Fernwartung aktivieren und lokale Admin-Konten freigeben' }
     @{ P = '0x80338029|within the time specified|innerhalb der angegebenen Zeit|0x80072efd|0x80072ee2|0x800705b4|Zeit.berschreitung|timed out'; T = 'Zeitueberschreitung - PC aus, Firewall blockt WinRM (5985) oder Netzwerk sehr langsam' }
     @{ P = 'WinRM(-| )?(client )?cannot (complete|process)|WinRM(-Client)? kann (den Vorgang|die Anforderung) nicht'; T = 'WinRM nicht erreichbar - PC aus, falscher Name, Firewall oder WinRM deaktiviert' }
 )
-function Format-RemoteError([string]$Text) {
+# -Remote: der Text kommt sicher von einem Zugriff auf einen anderen PC (WMI/DCOM, Verbinden) - dann auch ohne die Stichwoerter
+# von WinRM deuten (DCOM meldet nur "Zugriff verweigert" bzw. "Der RPC-Server ist nicht verfuegbar")
+function Format-RemoteError([string]$Text, [switch]$Remote) {
     if (-not $Text) { return $Text }
     foreach ($m in $script:RemoteErrorMap) { if ($Text.Contains($m.T)) { return $Text } }
-    if ($Text -notmatch '(?i)Remoteserver|remote server|WinRM|WS-Management|WS-Verwaltung|Kerberos|0x8[0-9a-f]{7}') { return $Text }
+    if (-not $Remote -and $Text -notmatch '(?i)Remoteserver|remote server|WinRM|WS-Management|WS-Verwaltung|Kerberos|RPC-Server|RPC server|0x8[0-9a-f]{7}') { return $Text }
     $pre = ''
     if ($Text -match '^(\s*(?:(?:FEHLER|ERR|WARN|OK)\b[:| ]*)?(?:[^:"]{1,40}:\s+)?)') { $pre = $Matches[1] }
     if ($pre -and $pre -notmatch '(?i)^\s*(FEHLER|ERR|WARN|OK)' -and $pre -match '(?i)Beim Verbinden|Connecting') { $pre = '' }

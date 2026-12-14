@@ -63,28 +63,34 @@ function ConvertTo-WKey([string]$n) {
     $k = ("$n" -replace '(?i)(^|\s)\.NET(\s|$)', ' ' -replace '\([^)]*\)', ' ' -replace '\b(x64|x86|64-bit|32-bit|amd64|arm64)\b', ' ' -replace '\b\d+(\.\d+)+\b', ' ').ToLower()
     return ($k -replace '[^a-z0-9]', '')
 }
-function Get-WScope($Map, [string]$Name) {
+# Wie Get-WScope, dazu Known: $true = Bereich aus einem Deinstallations-Eintrag (genau oder ueber den Vergleichsschluessel),
+# $false = Annahme ohne Eintrag oder nur ueber einen Teilnamen. Ein Programm mit Eintrag fuer alle Benutzer, das winget als SYSTEM nicht findet (0x8A150014),
+# gehoert nicht ins Benutzerkonto (dort fehlen meist die Adminrechte) - siehe AppUpdates-Target.ps1.
+function Get-WScopeInfo($Map, [string]$Name) {
     $n = "$Name".Trim()
-    if (-not $n) { return 'User' }
-    if ($Map.User -contains $n) { return 'User' }
-    if ($Map.Machine -contains $n) { return 'Machine' }
+    if (-not $n) { return [pscustomobject]@{ Scope = 'User'; Known = $false } }
+    if ($Map.User -contains $n) { return [pscustomobject]@{ Scope = 'User'; Known = $true } }
+    if ($Map.Machine -contains $n) { return [pscustomobject]@{ Scope = 'Machine'; Known = $true } }
     $um = @($Map.UserMsi | Where-Object { $_ })   # nur fuer diesen Benutzer registrierte MSI (aeltere Aufrufer: fehlt = leer)
-    if ($um -contains $n) { return 'User' }
+    if ($um -contains $n) { return [pscustomobject]@{ Scope = 'User'; Known = $true } }
     $k = ConvertTo-WKey $n
-    if ($k.Length -lt 4) { return 'User' }
+    if ($k.Length -lt 4) { return [pscustomobject]@{ Scope = 'User'; Known = $false } }
     $uk = @($Map.User | ForEach-Object { ConvertTo-WKey $_ })
     $mk = @($Map.Machine | ForEach-Object { ConvertTo-WKey $_ })
-    if ($uk -contains $k) { return 'User' }
-    if ($mk -contains $k) { return 'Machine' }
-    if (@($um | ForEach-Object { ConvertTo-WKey $_ }) -contains $k) { return 'User' }
+    if ($uk -contains $k) { return [pscustomobject]@{ Scope = 'User'; Known = $true } }
+    if ($mk -contains $k) { return [pscustomobject]@{ Scope = 'Machine'; Known = $true } }
+    if (@($um | ForEach-Object { ConvertTo-WKey $_ }) -contains $k) { return [pscustomobject]@{ Scope = 'User'; Known = $true } }
     # Teilname (z.B. "Adobe Acrobat Reader" <-> "Adobe Acrobat", "PuTTY" <-> "PuTTY release"): der kuerzere Name mind. 5 Zeichen
     $pre = { param($a, $b) $a.Length -ge 5 -and $b.Length -ge 5 -and ($a.StartsWith($b) -or $b.StartsWith($a)) }
-    if (@($uk | Where-Object { & $pre $_ $k }).Count) { return 'User' }
-    if (@($mk | Where-Object { & $pre $_ $k }).Count) { return 'Machine' }
-    return 'Machine'   # nicht gefunden: zuerst fuer alle Benutzer (SYSTEM) - maschinenweite Installer unter anderem Namen (VC++ "v14" vs.
+    # Teilname gilt nicht als bekannt: eine Store-App wie "Microsoft Teams" neben "Microsoft Teams Meeting Add-in ..." behielte sonst
+    # den Versuch im Benutzerkonto nicht
+    if (@($uk | Where-Object { & $pre $_ $k }).Count) { return [pscustomobject]@{ Scope = 'User'; Known = $false } }
+    if (@($mk | Where-Object { & $pre $_ $k }).Count) { return [pscustomobject]@{ Scope = 'Machine'; Known = $false } }
+    return [pscustomobject]@{ Scope = 'Machine'; Known = $false }   # nicht gefunden: zuerst fuer alle Benutzer (SYSTEM) - maschinenweite Installer unter anderem Namen (VC++ "v14" vs.
                        # "2015-2022", ASP.NET Core) warteten sonst im Benutzerkonto auf eine UAC-Bestaetigung; Pakete, die nur im
                        # Benutzerkonto sichtbar sind (MSIX wie Outlook, Terminal), wandern ueber 0x8A150014 automatisch dorthin
 }
+function Get-WScope($Map, [string]$Name) { return (Get-WScopeInfo $Map $Name).Scope }
 # winget.exe fuer SYSTEM (dort nicht als Befehl registriert): aus dem App-Installer-Paketordner
 function Get-WWingetExe {
     $c = @(Get-ChildItem -Path (Join-Path $env:ProgramFiles 'WindowsApps') -Filter 'Microsoft.DesktopAppInstaller_*_8wekyb3d8bbwe' -Directory -ErrorAction SilentlyContinue |
@@ -298,7 +304,8 @@ try {
                     $unknown = (-not $inst -or $inst -eq 'Unknown')
                     if (-not [bool]$p.IsUpdateAvailable -and -not ([bool]$req.IncludeUnknown -and $unknown -and $avail.Count)) { continue }
                     $seen["$($p.Id)"] = $true
-                    $res.Items += [pscustomobject]@{ Id = "$($p.Id)"; Name = "$($p.Name)"; Installed = $(if ($unknown) { 'unbekannt' } else { $inst }); Available = $(if ($avail.Count) { "$($avail[0])" } else { '' }); Source = "$src"; Unknown = $unknown; Scope = (Get-WScope $smap "$($p.Name)") }
+                    $sci = Get-WScopeInfo $smap "$($p.Name)"
+                    $res.Items += [pscustomobject]@{ Id = "$($p.Id)"; Name = "$($p.Name)"; Installed = $(if ($unknown) { 'unbekannt' } else { $inst }); Available = $(if ($avail.Count) { "$($avail[0])" } else { '' }); Source = "$src"; Unknown = $unknown; Scope = $sci.Scope; ScopeKnown = [bool]$sci.Known }
                 }
             } catch { $res.Errors += "Quelle ${src}: $($_.Exception.Message)" }
         }

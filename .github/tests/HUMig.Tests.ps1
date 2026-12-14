@@ -3440,7 +3440,7 @@ Describe '2.1.14: Hotfix Beenden/Neustart, Store-Apps (B57), Neustart-Liste (B58
         }
     }
     It '.NET-Runtime wird dem Registry-Eintrag "Microsoft Windows Desktop Runtime" zugeordnet (B57)' {
-        . ([scriptblock]::Create((@(& $script:FnFrom14 'Functions\AppUpdates-Worker.ps1' @('ConvertTo-WKey', 'Get-WScope')) -join "`n")))
+        . ([scriptblock]::Create((@(& $script:FnFrom14 'Functions\AppUpdates-Worker.ps1' @('ConvertTo-WKey', 'Get-WScopeInfo', 'Get-WScope')) -join "`n")))
         $map = @{ Machine = @('Microsoft Windows Desktop Runtime - 8.0.16 (x64)'); User = @() }
         Get-WScope $map 'Microsoft .NET Windows Desktop Runtime 8.0' | Should -Be 'Machine'
         Get-WScope $map 'Windows Terminal' | Should -Be 'Machine'   # unbekannt: zuerst fuer alle Benutzer (ab 2.1.15)
@@ -3468,7 +3468,7 @@ Describe '2.1.15: Live-Ergebnisse, Lebenszeichen, Bereich unbekannter Pakete' {
         }
     }
     It 'unbekannte Pakete zuerst fuer alle Benutzer, Eintraege unter HKCU bleiben Benutzer' {
-        . ([scriptblock]::Create((@(& $script:FnFrom15 'Functions\AppUpdates-Worker.ps1' @('ConvertTo-WKey', 'Get-WScope')) -join "`n")))
+        . ([scriptblock]::Create((@(& $script:FnFrom15 'Functions\AppUpdates-Worker.ps1' @('ConvertTo-WKey', 'Get-WScopeInfo', 'Get-WScope')) -join "`n")))
         $map = @{ Machine = @('Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.44.35211'); User = @('Mozilla Firefox (x64 de)') }
         Get-WScope $map 'Microsoft Visual C++ v14 Redistributable (x64)' | Should -Be 'Machine'
         Get-WScope $map 'Mozilla Firefox (x64 de)' | Should -Be 'User'

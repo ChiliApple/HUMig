@@ -399,6 +399,7 @@
                         <DockPanel Grid.Column="1" Margin="8,0,0,0">
                             <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
                                 <TextBlock x:Name="lblScopeBackup" Text="" Foreground="{StaticResource CatText}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" ToolTip="PC und Benutzer, die Backup starten sichert - aendern ueber Computer und Benutzer oben"/>
+                                <Button x:Name="btnBackupLogoff" Content="Benutzer abmelden ..." Style="{StaticResource BtnDefault}" Margin="0,0,0,2" ToolTip="Angemeldete Benutzer am Ziel-PC anzeigen und markierte Sitzungen abmelden (wie Werkzeuge &gt; Angemeldete Benutzer). Vor dem Backup abmelden, damit offene Dateien des Benutzers (Outlook, Browser) mitgesichert werden. Nicht gespeicherte Daten gehen dabei verloren."/>
                                 <Grid>
                                     <Button x:Name="btnBackup" Content="Backup starten" Style="{StaticResource BtnMain}" FontSize="15" FontWeight="Bold" Padding="10,10" Margin="0,4,0,4" ToolTip="Angehakte Module des gewaehlten Benutzers in den Backup-Ordner sichern"/>
                                     <Button x:Name="btnCancel" MaxWidth="{Binding ActualWidth, ElementName=btnBackup}" Content="Abbrechen" Style="{StaticResource BtnDanger}" Margin="0,4,0,4" Padding="10,10" FontSize="15" FontWeight="Bold" Visibility="Collapsed" ToolTip="Laufenden Vorgang abbrechen (mit Rueckfrage), bereits gesicherte Dateien bleiben im Backup-Ordner"/>

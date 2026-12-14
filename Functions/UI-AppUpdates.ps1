@@ -131,7 +131,7 @@ function Add-HMAuHistory($Entries) {
 }
 function New-HMAuTable {
     $dt = New-Object System.Data.DataTable
-    foreach ($c in @(@('Sel', [bool]), @('PC', [string]), @('Programm', [string]), @('Installiert', [string]), @('Verfuegbar', [string]), @('Quelle', [string]), @('Paket', [string]), @('Hinweis', [string]), @('Excl', [bool]), @('Bereich', [string]), @('Scope', [string]), @('Unknown', [bool]))) { [void]$dt.Columns.Add($c[0], $c[1]) }
+    foreach ($c in @(@('Sel', [bool]), @('PC', [string]), @('Programm', [string]), @('Installiert', [string]), @('Verfuegbar', [string]), @('Quelle', [string]), @('Paket', [string]), @('Hinweis', [string]), @('Excl', [bool]), @('Bereich', [string]), @('Scope', [string]), @('Unknown', [bool]), @('ScopeKnown', [bool]))) { [void]$dt.Columns.Add($c[0], $c[1]) }
     return , $dt
 }
 
@@ -242,7 +242,7 @@ function Show-HMAuSearchResult($Res) {
             $row.PC = $k
             $row.Programm = "$($it.Name)"; $row.Installiert = "$($it.Installed)"; $row.Verfuegbar = "$($it.Available)"; $row.Quelle = "$($it.Source)"; $row.Paket = "$($it.Id)"
             $row.Excl = [bool]$ex
-            $row.Scope = $(if ("$($it.Scope)" -eq 'User') { 'User' } else { 'Machine' }); $row.Unknown = $unk
+            $row.Scope = $(if ("$($it.Scope)" -eq 'User') { 'User' } else { 'Machine' }); $row.Unknown = $unk; $row.ScopeKnown = [bool]$it.ScopeKnown
             $row.Bereich = $(if ($row.Scope -eq 'User') { "nur $(("$($v.UserAccount)" -split '\\')[-1])" } else { 'alle Benutzer' })
             $row.Hinweis = $(if ($ex) { "Ausnahme ($($ex.Pattern)): $($ex.Reason)" } elseif ($unk) { 'Version unbekannt - Zuordnung unsicher' } else { '' })
             $dt.Rows.Add($row)
@@ -290,7 +290,7 @@ function Start-HMAuUpdate([switch]$All) {
         $u = $script:AuUsers[$k]
         if ("$($r.Scope)" -eq 'User' -and -not ($u -and $u.Sid)) { $noUser += "$($r.Programm) ($k)"; continue }
         if (-not $byPc.ContainsKey($k)) { $byPc[$k] = @{ Items = @(); UserSid = $(if ($u) { "$($u.Sid)" } else { '' }); UserAccount = $(if ($u) { "$($u.Account)" } else { '' }); Exclude = $exl } }
-        $byPc[$k].Items += [pscustomobject]@{ Id = "$($r.Paket)"; Name = "$($r.Programm)"; Source = "$($r.Quelle)"; Installed = "$($r.Installiert)"; Available = "$($r.Verfuegbar)"; Unknown = [bool]$r.Unknown; Scope = "$($r.Scope)" }
+        $byPc[$k].Items += [pscustomobject]@{ Id = "$($r.Paket)"; Name = "$($r.Programm)"; Source = "$($r.Quelle)"; Installed = "$($r.Installiert)"; Available = "$($r.Verfuegbar)"; Unknown = [bool]$r.Unknown; Scope = "$($r.Scope)"; ScopeKnown = [bool]$r.ScopeKnown }
     }
     if ($noUser.Count) { Out-Console "App-Updates: ohne angemeldeten Benutzer nicht moeglich: $($noUser -join ', ')" 'Warning' }
     if (-not $byPc.Count) { return }

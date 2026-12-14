@@ -895,6 +895,15 @@ try {
             # 0x8A150014 als SYSTEM: Paket ist nur im Benutzerkonto sichtbar (z.B. WSL) -> im Benutzerkonto noch einmal versuchen
             if ($Op -eq 'Update' -and $res.Count) {
                 $nf = @($res | Where-Object { "$($_.Status)" -eq 'Cli' -and "$($_.Code)" -eq '-1978335212' })
+                # Programme mit Deinstallations-Eintrag fuer alle Benutzer (ScopeKnown): winget ordnet sie als SYSTEM nur nicht der
+                # Paket-ID zu (oft nach einem Sprung der Hauptversion, z.B. GIMP 2 -> 3). Im Benutzerkonto fehlen meist die Adminrechte
+                # (Installer bricht ab oder wartet auf UAC) - nicht dorthin schicken, sondern verstaendlich melden.
+                $known = @($all | Where-Object { "$($_.Scope)" -ne 'User' -and [bool]$_.ScopeKnown } | ForEach-Object { "$($_.Id)" })
+                foreach ($x in @($nf | Where-Object { $known -contains "$($_.Id)" })) {
+                    $x.Status = 'Exception'
+                    $x.Text = "fuer alle Benutzer installiert, winget ordnet es als SYSTEM aber nicht der Paket-ID $($x.Id) zu (oft nach einem Sprung der Hauptversion) - nicht im Benutzerkonto versucht; am PC als Administrator aktualisieren oder neu installieren"
+                }
+                $nf = @($nf | Where-Object { $known -notcontains "$($_.Id)" })
                 if ($nf.Count) {
                     $rsid = Get-TUserSid
                     if ($rsid) {
