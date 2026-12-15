@@ -19,6 +19,7 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 - **Gespeicherte Anmeldedaten zeigt die Einträge von HUMig:** Sie stehen als "HUMig: PC" in der Liste und lassen sich dort löschen.
   - Läuft HUMig unter demselben Konto wie der Desktop und löscht man dort den Eintrag des Explorers für einen PC, fragt HUMig beim nächsten Verbinden wieder.
   - Läuft HUMig unter einem anderen Konto, liegt der Eintrag des Explorers beim Desktop-Konto und erscheint hier nicht. Löschen geht dann in der Systemsteuerung des Desktop-Kontos (Anmeldeinformationsverwaltung). HUMig fragt danach nicht von selbst wieder, der Explorer fragt selbst nach dem Kennwort.
+- **PowerShell 7 für Ziel-PCs auf 7.6.11:** HUMig richtet auf Ziel-PCs jetzt PowerShell 7.6.11 ein (neuer Stand von Microsoft mit aktuellem .NET, feste Prüfsumme). Ein früher von HUMig eingerichtetes PowerShell 7.6.10 ersetzt HUMig beim nächsten Lauf der App-Updates.
 
 ### 💾 Backup und Restore
 - **Feste Programm-Module nur mit Daten:** "iPhone/iPad-Backups", "KeePass-Konfiguration", "Autodesk" und die anderen festen Module der Gruppe PROGRAMME erscheinen im Reiter Backup nur noch, wenn ihre Ordner beim gewählten Benutzer vorhanden sind. Die Vorlage "Komplett" hakt sie sonst nicht mehr an.
