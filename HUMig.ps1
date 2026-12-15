@@ -793,9 +793,17 @@ foreach ($n in @('btnWizard', 'btnRemote', 'brdMonBackup', 'brdMonRestore', 'brd
 Initialize-HMTaskbar
 $script:RowConsole = $ui.rowConsole
 # Trenner und Restore-Knoepfe (Namen hier statt in der langen Liste oben); Trenner merkt Register-HMSplitter (UI-Shell.ps1)
-foreach ($n in @('splConsole', 'splRestore', 'rowRestoreList', 'rowRestoreModules', 'btnRestoreAllOn', 'btnRestoreAllOff')) { $ui[$n] = Get-UI $n }
+foreach ($n in @('splConsole', 'splRestore', 'rowRestoreList', 'rowRestoreModules', 'btnRestoreAllOn', 'btnRestoreAllOff',
+    'splAuHistory', 'rowAuList', 'rowAuHistory', 'splAuSide', 'colAuList', 'colAuSide', 'splSbSide', 'colSbVms', 'colSbHistory',
+    'splBackupSide', 'colBackupSide', 'splRestoreSide', 'colRestoreSide')) { $ui[$n] = Get-UI $n }
 Register-HMSplitter -Name 'splConsole' -Splitter $ui.splConsole -First $ui.rowConsole -Min 90 -LegacyKey 'ConsoleHeight'
 Register-HMSplitter -Name 'splRestore' -Splitter $ui.splRestore -First $ui.rowRestoreList -Second $ui.rowRestoreModules
+Register-HMSplitter -Name 'splAuHistory' -Splitter $ui.splAuHistory -First $ui.rowAuList -Second $ui.rowAuHistory
+Register-HMSplitter -Name 'splAuSide' -Splitter $ui.splAuSide -First $ui.colAuList -Second $ui.colAuSide
+Register-HMSplitter -Name 'splSbSide' -Splitter $ui.splSbSide -First $ui.colSbVms -Second $ui.colSbHistory
+# rechte Spalte von Backup und Restore: feste Breite in Pixeln (Start 310)
+Register-HMSplitter -Name 'splBackupSide' -Splitter $ui.splBackupSide -First $ui.colBackupSide -Min 220
+Register-HMSplitter -Name 'splRestoreSide' -Splitter $ui.splRestoreSide -First $ui.colRestoreSide -Min 220
 if ($script:LogoImage) { $ui.imgLogo.Source = $script:LogoImage }
 $ui.lblSubTitle.Text = "Benutzerprofil-Migration  v$($script:Version)"
 

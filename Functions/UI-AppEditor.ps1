@@ -173,7 +173,7 @@ function Test-HMAeEntry($e, [bool]$IsNew) {
 function Show-HMAppEditor([string]$SelectId = '', $Owner = $null, $NewEntry = $null) {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Programm-Katalog bearbeiten" Width="1280" Height="820" MinWidth="980" MinHeight="600" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Title="Programm-Katalog bearbeiten" Width="1280" Height="820" MinWidth="980" MinHeight="600" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="10">
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -192,14 +192,15 @@ function Show-HMAppEditor([string]$SelectId = '', $Owner = $null, $NewEntry = $n
       </StackPanel>
     </DockPanel>
     <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <DockPanel Grid.Column="0" Margin="0,0,10,0">
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="colAeList" Width="330" MinWidth="200" MaxWidth="800"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*" MinWidth="480"/></Grid.ColumnDefinitions>
+      __HMSPLITTER__
+      <DockPanel Grid.Column="0">
         <TextBox x:Name="tSearch" DockPanel.Dock="Top" Style="{DynamicResource DarkTextBox}" Margin="0,0,0,4" ToolTip="Suche in Name, Id, Erkennung"/>
         <ComboBox x:Name="cFilter" DockPanel.Dock="Top" Margin="0,0,0,4"/>
         <TextBlock x:Name="lCount" DockPanel.Dock="Bottom" Foreground="#FF6C7086" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
         <ListBox x:Name="lApps"/>
       </DockPanel>
-      <DockPanel Grid.Column="1">
+      <DockPanel Grid.Column="2">
         <TextBlock x:Name="lHead" DockPanel.Dock="Top" Foreground="#FFCDD6F4" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,6"/>
         <TabControl x:Name="tabs">
           <TabItem Header="Allgemein">
@@ -319,9 +320,11 @@ function Show-HMAppEditor([string]$SelectId = '', $Owner = $null, $NewEntry = $n
   </DockPanel>
 </Window>
 '@
+    $x = $x.Replace('__HMSPLITTER__', (Get-HMSplitterXaml -Name 'splAeList' -Column 1 -Vertical -ToolTip 'Grenze zwischen Programmliste und Eintrag verschieben (wird gemerkt)'))
     $w = [System.Windows.Markup.XamlReader]::Parse($x)
     $w.Resources.MergedDictionaries.Add($script:Window.Resources)
     if ($script:AppIcon) { $w.Icon = $script:AppIcon }
+    Register-HMWindowSplitter -Window $w -Name 'AppEditor.splAeList' -Splitter $w.FindName('splAeList') -First $w.FindName('colAeList') -Min 200
     $f = @{}
     foreach ($n in @('bSave', 'bRevert', 'bClose', 'bWizard', 'bNew', 'bReset', 'bDelete', 'bExport', 'bImport', 'lState', 'tSearch', 'cFilter', 'lCount', 'lApps', 'lHead', 'tabs',
             'tId', 'tName', 'bDetect', 'tDetect', 'bPackage', 'tPackage', 'tModules', 'lGen', 'bIAdd', 'bIDup', 'bIDel', 'bIUp', 'bIDown', 'cIType', 'tIName', 'cIRole', 'cIDb',
@@ -702,7 +705,7 @@ function Test-HMAePath {
 function Show-HMAePick([string]$Title, [object[]]$Rows, [switch]$Single, $Owner = $null) {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="620" Height="560" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Width="620" Height="560" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="10">
     <TextBox x:Name="q" DockPanel.Dock="Top" Style="{DynamicResource DarkTextBox}" Margin="0,0,0,6"/>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">

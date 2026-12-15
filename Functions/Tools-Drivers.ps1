@@ -1026,7 +1026,7 @@ function Show-DriverWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="HUMig - Treiberverteilung" Height="720" Width="1120" MinHeight="480" MinWidth="840"
-        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <Window.Resources>
     <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#FFA6ADC8"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
     <Style TargetType="TextBox"><Setter Property="Background" Value="#FF313244"/><Setter Property="Foreground" Value="#FFCDD6F4"/><Setter Property="BorderBrush" Value="#FF585B70"/><Setter Property="CaretBrush" Value="#FFCDD6F4"/><Setter Property="Padding" Value="4,2"/><Setter Property="Margin" Value="0,2,0,2"/></Style>
@@ -1056,9 +1056,10 @@ function Show-DriverWindow {
       </DockPanel>
     </Border>
     <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <ListBox x:Name="lstPkg" Grid.Column="0" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" Margin="0,0,8,0" FontSize="12"/>
-      <DockPanel Grid.Column="1">
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="colDrvList" Width="330" MinWidth="200" MaxWidth="800"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*" MinWidth="400"/></Grid.ColumnDefinitions>
+      <ListBox x:Name="lstPkg" Grid.Column="0" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" FontSize="12"/>
+      $(Get-HMSplitterXaml -Name 'splDrvList' -Column 1 -Vertical -ToolTip 'Grenze zwischen Paketliste und Details verschieben (wird gemerkt)')
+      <DockPanel Grid.Column="2">
         <Grid DockPanel.Dock="Top">
           <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
@@ -1087,6 +1088,7 @@ function Show-DriverWindow {
     $w = [System.Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new(([xml]$dx)))
     if ($script:AppIcon) { $w.Icon = $script:AppIcon }
     if ($script:LogoImage) { $w.FindName('imgLogo').Source = $script:LogoImage }
+    Register-HMWindowSplitter -Window $w -Name 'DrvWindow.splDrvList' -Splitter $w.FindName('splDrvList') -First $w.FindName('colDrvList') -Min 200
     $script:DrvUi = @{
         Win = $w; Pkgs = @(); Loading = $false
         Lst = $w.FindName('lstPkg'); LblFolder = $w.FindName('lblFolder'); LblTarget = $w.FindName('lblTarget')

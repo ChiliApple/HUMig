@@ -96,6 +96,29 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- Senkrechter Trenner (zwischen Spalten), gleiches Aussehen wie HMSplitter -->
+        <Style x:Key="HMSplitterV" TargetType="GridSplitter">
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Stretch"/>
+            <Setter Property="ResizeDirection" Value="Columns"/>
+            <Setter Property="ShowsPreview" Value="False"/>
+            <Setter Property="Cursor" Value="SizeWE"/>
+            <Setter Property="Background" Value="{StaticResource CatSurface0}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="3">
+                            <Border x:Name="Grip" Width="2" Height="48" CornerRadius="1" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{StaticResource CatSubtext}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource CatBlue}"/></Trigger>
+                            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource CatBlue}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <Style x:Key="DarkTextBox" TargetType="TextBox">
             <Setter Property="Background" Value="{StaticResource CatSurface0}"/>
@@ -382,7 +405,8 @@
                 <!-- BACKUP -->
                 <TabItem Header="Backup">
                     <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="310"/></Grid.ColumnDefinitions>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="320"/><ColumnDefinition Width="8"/><ColumnDefinition x:Name="colBackupSide" Width="310" MinWidth="220" MaxWidth="900"/></Grid.ColumnDefinitions>
+                        <GridSplitter x:Name="splBackupSide" Grid.Column="1" Style="{StaticResource HMSplitterV}" ToolTip="Grenze zwischen Modulen und rechter Spalte verschieben (wird gemerkt)"/>
                         <DockPanel Grid.Column="0">
                             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                 <TextBlock Text="Vorlage:" Style="{StaticResource Lbl}"/>
@@ -397,7 +421,7 @@
                                 <StackPanel x:Name="pnlBackupModules"/>
                             </ScrollViewer>
                         </DockPanel>
-                        <DockPanel Grid.Column="1" Margin="8,0,0,0">
+                        <DockPanel Grid.Column="2">
                             <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
                                 <TextBlock x:Name="lblScopeBackup" Text="" Foreground="{StaticResource CatText}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" ToolTip="PC und Benutzer, die Backup starten sichert - aendern ueber Computer und Benutzer oben"/>
                                 <Grid>
@@ -458,8 +482,9 @@
                 <!-- RESTORE -->
                 <TabItem Header="Restore">
                     <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="310"/></Grid.ColumnDefinitions>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="320"/><ColumnDefinition Width="8"/><ColumnDefinition x:Name="colRestoreSide" Width="310" MinWidth="220" MaxWidth="900"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition x:Name="rowRestoreList" Height="*" MinHeight="120"/><RowDefinition Height="6"/><RowDefinition x:Name="rowRestoreModules" Height="*" MinHeight="100"/></Grid.RowDefinitions>
+                        <GridSplitter x:Name="splRestoreSide" Grid.Column="1" Grid.RowSpan="3" Style="{StaticResource HMSplitterV}" ToolTip="Grenze zwischen Backups/Modulen und rechter Spalte verschieben (wird gemerkt)"/>
                         <DockPanel Grid.Row="0" Grid.Column="0">
                             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                 <TextBlock Text="BACKUPS" Style="{StaticResource SectionLabel}" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -509,7 +534,7 @@
                                 <StackPanel x:Name="pnlRestoreModules"/>
                             </ScrollViewer>
                         </DockPanel>
-                        <DockPanel Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Margin="8,0,0,0">
+                        <DockPanel Grid.Row="0" Grid.RowSpan="3" Grid.Column="2">
                             <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
                                 <Grid>
                                     <Button x:Name="btnRestore" Content="Restore starten" Style="{StaticResource BtnMain}" FontSize="15" FontWeight="Bold" Padding="10,10" Margin="0,4,0,4" ToolTip="Angehakte Module des markierten Backups zum gewaehlten Benutzer zurueckspielen"/>
@@ -619,9 +644,9 @@
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="2*"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
+                            <RowDefinition x:Name="rowAuList" Height="2*" MinHeight="120"/>
+                            <RowDefinition Height="6"/>
+                            <RowDefinition x:Name="rowAuHistory" Height="*" MinHeight="80"/>
                         </Grid.RowDefinitions>
                         <Border Grid.Row="0" Style="{StaticResource SectionBorder}">
                             <StackPanel>
@@ -652,7 +677,8 @@
                             </StackPanel>
                         </Border>
                         <Grid Grid.Row="1" Margin="0,4,0,0">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition x:Name="colAuList" Width="2.2*" MinWidth="300"/><ColumnDefinition Width="8"/><ColumnDefinition x:Name="colAuSide" Width="*" MinWidth="200"/></Grid.ColumnDefinitions>
+                            <GridSplitter x:Name="splAuSide" Grid.Column="1" Style="{StaticResource HMSplitterV}" ToolTip="Grenze zwischen Update-Liste und Quellen/Ausnahmen verschieben (wird gemerkt)"/>
                             <Border Grid.Column="0" Style="{StaticResource SectionBorder}" Background="{StaticResource CatMantle}">
                                 <DockPanel>
                                     <TextBlock x:Name="lblAuListTitle" DockPanel.Dock="Top" Text="VERFUEGBARE UPDATES" Style="{StaticResource SectionLabel}"/>
@@ -695,8 +721,10 @@
                                 </DockPanel>
                             </Border>
                         </Grid>
-                        <TextBlock Grid.Row="2" Text="VERLAUF" Style="{StaticResource SectionLabel}" Margin="6,8,0,2"/>
-                        <DataGrid x:Name="dgAuHistory" Grid.Row="3" Style="{StaticResource DarkGrid}" Margin="0,0,0,2" ToolTip="Bisher installierte Updates mit Datum, PC und Ergebnis">
+                        <GridSplitter x:Name="splAuHistory" Grid.Row="2" Style="{StaticResource HMSplitter}" ToolTip="Grenze zwischen Updates und Verlauf verschieben (wird gemerkt)"/>
+                        <DockPanel Grid.Row="3">
+                        <TextBlock DockPanel.Dock="Top" Text="VERLAUF" Style="{StaticResource SectionLabel}" Margin="6,2,0,2"/>
+                        <DataGrid x:Name="dgAuHistory" Style="{StaticResource DarkGrid}" Margin="0,0,0,2" ToolTip="Bisher installierte Updates mit Datum, PC und Ergebnis">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Datum" Binding="{Binding Datum}" Width="Auto"/>
                                 <DataGridTextColumn Header="PC" Binding="{Binding PC}" Width="Auto"/>
@@ -705,6 +733,7 @@
                                 <DataGridTextColumn Header="Ergebnis" Binding="{Binding Ergebnis}" Width="Auto"/>
                             </DataGrid.Columns>
                         </DataGrid>
+                        </DockPanel>
                     </Grid>
                 </TabItem>
                 <!-- SERVER-BACKUP (Hyper-V-Host) -->
@@ -777,7 +806,8 @@
                                     </Grid>
                                 </Border>
                                 <Grid Grid.Row="1" Margin="0,4,0,0">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="1.3*"/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition x:Name="colSbVms" Width="*" MinWidth="240"/><ColumnDefinition Width="8"/><ColumnDefinition x:Name="colSbHistory" Width="1.3*" MinWidth="280"/></Grid.ColumnDefinitions>
+                                    <GridSplitter x:Name="splSbSide" Grid.Column="1" Style="{StaticResource HMSplitterV}" ToolTip="Grenze zwischen VM-Liste und Platten/Verlauf verschieben (wird gemerkt)"/>
                                     <Border Grid.Column="0" Style="{StaticResource SectionBorder}" Background="{StaticResource CatMantle}">
                                         <DockPanel>
                                             <TextBlock DockPanel.Dock="Top" Text="VIRTUELLE COMPUTER (HAKEN = SICHERN)" Style="{StaticResource SectionLabel}"/>

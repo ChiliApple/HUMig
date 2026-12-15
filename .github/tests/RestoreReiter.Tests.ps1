@@ -25,9 +25,11 @@ BeforeAll {
             if (-not $fn) { throw "Funktion fehlt: $Name in $File" }
             return $fn.Extent.Text
         }
-        foreach ($n in 'Register-HMSplitter', 'Get-HMDefSize', 'Test-HMSplitterValue', 'Get-HMSplitterCurrent', 'Get-HMSplitterSaved', 'Get-HMSplitterSnapshot', 'Save-HMSplitterState', 'Restore-HMSplitters') {
+        foreach ($n in 'Register-HMSplitter', 'Get-HMDefSize', 'Test-HMSplitterValue', 'Get-HMSplitterCurrent', 'Get-HMSplitterSaved', 'Get-HMSplitterSnapshot', 'Save-HMSplitterState', 'Restore-HMSplitters',
+            'Restore-HMSplitterEntry', 'Register-HMWindowSplitter', 'Close-HMWindowSplitters', 'Get-HMSplitterXaml') {
             . ([scriptblock]::Create((Get-FnText 'Functions\UI-Shell.ps1' $n)))
         }
+        $script:HMWindowSplitters = @{}
         foreach ($n in 'Set-HMModuleChecks', 'Update-HMRestoreSelButtons') { . ([scriptblock]::Create((Get-FnText 'Functions\UI-Quality.ps1' $n))) }
         foreach ($n in 'Read-JsonFile', 'Write-JsonFile') { . ([scriptblock]::Create((Get-FnText 'HUMig.ps1' $n))) }
         $script:HMSplitters = [ordered]@{}
@@ -89,9 +91,58 @@ Describe 'RestoreReiter: Trenner im XAML' {
         $nichtGemerkt = @($alle | Where-Object { $script:Code -notmatch ("Register-HMSplitter\s+-Name\s+'" + [regex]::Escape($_.Name) + "'") } | ForEach-Object { "$($_.Datei) $($_.Name)" })
         $nichtGemerkt | Should -BeNullOrEmpty
     }
-    It 'WAECHTER: Trenner im XAML-Text der Skripte oder per New-Object gibt es nicht (sonst wuerden sie nicht gemerkt)' {
-        $script:Code | Should -Not -Match '<GridSplitter'
+    It 'WAECHTER: Trenner in Unterfenstern entstehen nur ueber Get-HMSplitterXaml und sind mit Register-HMWindowSplitter angemeldet (gemerkt)' {
+        # ausser in Get-HMSplitterXaml selbst kein <GridSplitter im Skripttext, keiner per New-Object
+        $ohneHelfer = $script:Code -replace '(?s)function Get-HMSplitterXaml.*?\n\}', ''
+        $ohneHelfer | Should -Not -Match '<GridSplitter'
         $script:Code | Should -Not -Match 'Controls\.GridSplitter'
+        $namen = @([regex]::Matches($script:Code, "Get-HMSplitterXaml -Name '([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        $namen.Count | Should -BeGreaterOrEqual 4
+        $nichtGemerkt = @($namen | Where-Object { $script:Code -notmatch ("Register-HMWindowSplitter -Window \`$w -Name '[^']+' -Splitter \`$w\.FindName\('" + [regex]::Escape($_) + "'\)") })
+        $nichtGemerkt | Should -BeNullOrEmpty
+    }
+    It 'WAECHTER: jeder Bereich im Hauptfenster mit Listen, der sich Platz teilt (zwei Stern-Spalten/-Zeilen oder Stern und feste Breite ab 100), hat einen Trenner in derselben Richtung' {
+        $fehlt = @()
+        foreach ($g in @($script:MainXml.SelectNodes("//*[local-name()='Grid']"))) {
+            foreach ($kind in 'Row', 'Column') {
+                $attr = $(if ($kind -eq 'Row') { 'Height' } else { 'Width' })
+                $defs = @($g.SelectNodes("./*[local-name()='Grid.$($kind)Definitions']/*"))
+                $stars = @($defs | Where-Object { $_.GetAttribute($attr) -match '\*$' -or $_.GetAttribute($attr) -eq '' }).Count
+                $fixed = @($defs | Where-Object { $_.GetAttribute($attr) -match '^\d{3,}$' }).Count
+                if ($stars -lt 2 -and -not ($stars -ge 1 -and $fixed)) { continue }
+                if (-not @($g.SelectNodes(".//*[local-name()='DataGrid' or local-name()='ListBox' or local-name()='ListView' or local-name()='ScrollViewer']")).Count) { continue }
+                $stil = $(if ($kind -eq 'Row') { '^\{StaticResource HMSplitter\}$' } else { '^\{StaticResource HMSplitterV\}$' })
+                $spl = @($g.SelectNodes("./*[local-name()='GridSplitter']") | Where-Object { $_.GetAttribute('Style') -match $stil })
+                if (-not $spl.Count) { $fehlt += "$kind-Raster mit $(@($g.SelectNodes('.//*[@*[local-name()=''Name'']]') | Select-Object -First 1 | ForEach-Object { $_.GetAttribute('Name', $script:NsX) }))" }
+            }
+        }
+        $fehlt | Should -BeNullOrEmpty
+    }
+    It 'WAECHTER: jedes Fenster im Skripttext, das sich in der Groesse aendern laesst, hat den Anfasser (CanResizeWithGrip)' {
+        $ohne = @()
+        foreach ($f in $script:Files) {
+            $t = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
+            foreach ($m in [regex]::Matches($t, '<Window\s[^>]*>')) {
+                $rm = [regex]::Match($m.Value, 'ResizeMode="([^"]+)"').Groups[1].Value
+                if ($rm -ne 'NoResize' -and $rm -ne 'CanResizeWithGrip') { $ohne += "$($f.Name): $([regex]::Match($m.Value, 'Title="([^"]*)"').Groups[1].Value)" }
+            }
+        }
+        $ohne | Should -BeNullOrEmpty
+    }
+    It 'die neuen Trenner im Hauptfenster sind angemeldet: App-Updates (Zeilen und Spalten), Server-Backup, rechte Spalte von Backup und Restore in Pixeln' {
+        $script:Code | Should -Match "Register-HMSplitter -Name 'splAuHistory' -Splitter \`$ui\.splAuHistory -First \`$ui\.rowAuList -Second \`$ui\.rowAuHistory"
+        $script:Code | Should -Match "Register-HMSplitter -Name 'splAuSide' -Splitter \`$ui\.splAuSide -First \`$ui\.colAuList -Second \`$ui\.colAuSide"
+        $script:Code | Should -Match "Register-HMSplitter -Name 'splSbSide' -Splitter \`$ui\.splSbSide -First \`$ui\.colSbVms -Second \`$ui\.colSbHistory"
+        $script:Code | Should -Match "Register-HMSplitter -Name 'splBackupSide' -Splitter \`$ui\.splBackupSide -First \`$ui\.colBackupSide -Min 220"
+        $script:Code | Should -Match "Register-HMSplitter -Name 'splRestoreSide' -Splitter \`$ui\.splRestoreSide -First \`$ui\.colRestoreSide -Min 220"
+        # Ueberschrift VERLAUF liegt im unteren Bereich, nicht in einer eigenen Zeile zwischen Liste und Trenner
+        (Get-ByName 'dgAuHistory').ParentNode.LocalName | Should -Be 'DockPanel'
+        (Get-ByName 'splAuHistory').GetAttribute('Grid.Row') | Should -Be '2'
+    }
+    It 'Mehrere-PCs-Fenster im Auswahl-Modus: Trenner aus, Spalte auf 0, kein Merken (der Wert wuerde die Spalte wieder zeigen)' {
+        $t = Get-Content -LiteralPath (Join-Path $script:Root 'Functions\Tools-Multi.ps1') -Raw -Encoding UTF8
+        $t | Should -Match "FindName\('splMultiAct'\)\.Visibility = 'Collapsed'"
+        $t | Should -Match "(?s)\} else \{\s*Register-HMWindowSplitter -Window \`$w -Name 'MultiDialog\.splMultiAct'"
     }
     It 'die beiden Trenner sind registriert: Konsole in Pixeln mit Mindesthoehe und altem Schluessel, Restore als Anteil mit beiden Zeilen' {
         $script:Code | Should -Match "Register-HMSplitter -Name 'splConsole' -Splitter \`$ui\.splConsole -First \`$ui\.rowConsole -Min 90 -LegacyKey 'ConsoleHeight'"
@@ -242,6 +293,49 @@ Describe 'RestoreReiter: Trenner merken' {
         Save-HMSplitterState
         $j = Get-Content -LiteralPath $script:StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
         @($j.Splitters.PSObject.Properties.Name | Sort-Object) | Should -Be @('a', 'b')
+    }
+    It 'Unterfenster: gemerkter Wert wird beim Anmelden gesetzt, beim Schliessen gespeichert und der Eintrag entfernt (Fenster wird nicht gezeigt)' -Skip:(-not $script:StaD) {
+        New-Item -ItemType Directory -Path $script:ConfigDir -Force | Out-Null
+        [IO.File]::WriteAllText($script:StateFile, '{"Width":900,"Splitters":{"Fenster.splL":260,"Fenster.splA":0.7}}')
+        $win = New-Object System.Windows.Window
+        $g = New-Object System.Windows.Controls.Grid
+        foreach ($wd in 330, 10, 0) { $c = New-Object System.Windows.Controls.ColumnDefinition; $c.Width = $(if ($wd) { New-Object System.Windows.GridLength $wd } else { New-Object System.Windows.GridLength 1, ([System.Windows.GridUnitType]::Star) }); [void]$g.ColumnDefinitions.Add($c) }
+        $g2 = New-TestGrid @('*', '6', '*')
+        Register-HMWindowSplitter -Window $win -Name 'Fenster.splL' -Splitter (New-Object System.Windows.Controls.GridSplitter) -First $g.ColumnDefinitions[0] -Min 200
+        Register-HMWindowSplitter -Window $win -Name 'Fenster.splA' -Splitter (New-Object System.Windows.Controls.GridSplitter) -First $g2.RowDefinitions[0] -Second $g2.RowDefinitions[2]
+        $g.ColumnDefinitions[0].Width.Value | Should -Be 260
+        $g2.RowDefinitions[0].Height.Value | Should -Be 0.7
+        $g2.RowDefinitions[0].Height.IsStar | Should -BeTrue
+        @($script:HMSplitters.Keys) | Should -Contain 'Fenster.splL'
+        Close-HMWindowSplitters $win
+        @($script:HMSplitters.Keys) | Should -Not -Contain 'Fenster.splL'
+        @($script:HMSplitters.Keys) | Should -Not -Contain 'Fenster.splA'
+        $script:HMWindowSplitters.Count | Should -Be 0
+        # nicht angeordnet (Fenster nie gezeigt): der gemerkte Wert bleibt in der Datei, andere Angaben bleiben
+        $j = Get-Content -LiteralPath $script:StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        [double]$j.Splitters.'Fenster.splL' | Should -Be 260
+        [double]$j.Width | Should -Be 900
+    }
+    It 'Unterfenster: ungueltiger gemerkter Wert (ausserhalb Min) wird verworfen, der Standard aus dem XAML bleibt' -Skip:(-not $script:StaD) {
+        New-Item -ItemType Directory -Path $script:ConfigDir -Force | Out-Null
+        [IO.File]::WriteAllText($script:StateFile, '{"Splitters":{"Fenster.splL":50}}')
+        $win = New-Object System.Windows.Window
+        $g = New-Object System.Windows.Controls.Grid
+        $c = New-Object System.Windows.Controls.ColumnDefinition; $c.Width = New-Object System.Windows.GridLength 330; [void]$g.ColumnDefinitions.Add($c)
+        Register-HMWindowSplitter -Window $win -Name 'Fenster.splL' -Splitter (New-Object System.Windows.Controls.GridSplitter) -First $g.ColumnDefinitions[0] -Min 200
+        $g.ColumnDefinitions[0].Width.Value | Should -Be 330
+        Close-HMWindowSplitters $win
+    }
+    It 'Get-HMSplitterXaml: laedt als GridSplitter, senkrecht oder waagerecht, mit Name, Spalte und Griff' -Skip:(-not $script:StaD) {
+        foreach ($v in $true, $false) {
+            $x = '<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">' + $(if ($v) { Get-HMSplitterXaml -Name 'sX' -Column 1 -Vertical } else { Get-HMSplitterXaml -Name 'sX' -Row 1 }) + '</Grid>'
+            $g = [System.Windows.Markup.XamlReader]::Parse($x)
+            $s = $g.FindName('sX')
+            $s | Should -BeOfType [System.Windows.Controls.GridSplitter]
+            "$($s.ToolTip)" | Should -Not -BeNullOrEmpty
+            if ($v) { $s.ResizeDirection | Should -Be 'Columns'; [System.Windows.Controls.Grid]::GetColumn($s) | Should -Be 1; $s.Cursor | Should -Be ([System.Windows.Input.Cursors]::SizeWE) }
+            else { $s.ResizeDirection | Should -Be 'Rows'; [System.Windows.Controls.Grid]::GetRow($s) | Should -Be 1; $s.Cursor | Should -Be ([System.Windows.Input.Cursors]::SizeNS) }
+        }
     }
 }
 

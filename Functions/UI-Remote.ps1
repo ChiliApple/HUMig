@@ -1075,7 +1075,7 @@ function Get-HMRemoteSettingsFromTab($F, $W) {
 function Show-HMRemoteDialog {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="HUMig - Handy-Fernbedienung" Width="840" Height="720" MinWidth="700" MinHeight="600" WindowStartupLocation="CenterOwner"
+        Title="HUMig - Handy-Fernbedienung" Width="840" Height="720" MinWidth="700" MinHeight="600" WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
         Background="#FF1E1E2E" Foreground="#FFCDD6F4" FontFamily="Segoe UI" FontSize="12">
   <DockPanel Margin="14">
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">

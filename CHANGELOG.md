@@ -1,11 +1,19 @@
 ﻿# Changelog
 
 ## v2.1.42 - 2026-12-15
+### 🎨 Oberfläche
+- **Bereiche lassen sich überall verschieben:** Wo zwei Listen oder Bereiche nebeneinander oder untereinander liegen, gibt es jetzt einen Trenner zum Ziehen. Die Position wird gemerkt und beim nächsten Start wiederhergestellt.
+  - App-Updates: zwischen verfügbaren Updates und Verlauf sowie zwischen Update-Liste und Quellen/Ausnahmen.
+  - Server-Backup: zwischen VM-Liste und Platten/Verlauf.
+  - Backup und Restore: Breite der rechten Spalte.
+  - Softwareverteilung, Treiberverteilung, Programm-Katalog bearbeiten und Geräte (AD): zwischen Liste und Details bzw. Aktionen.
+- **Anfasser zum Vergrößern:** Alle Fenster, deren Größe sich ändern lässt, haben rechts unten den Anfasser.
+
 ### 🔄 App-Updates
 - **Klarer Hinweis beim ersten Einrichten des WinGet-Moduls:** Fehlt die feste Version des Moduls noch, sagt die Konsole jetzt, dass sie beim Suchen oder Aktualisieren eingerichtet wird und bis dahin die vorhandene Version gilt. Bisher stand dort "fehlt", obwohl HUMig sie gleich danach installierte.
 
 ### ✅ Qualität
-- Tests: 1509 bestanden
+- Tests: 1516 bestanden
 
 ## v2.1.41 - 2026-12-15
 ### 🔄 App-Updates

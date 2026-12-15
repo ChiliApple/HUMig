@@ -200,7 +200,7 @@ function Show-HMAwPickProgram([object[]]$Software, [hashtable]$St) {
 function Show-HMAwDialog($Res, [hashtable]$St) {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Programm hinzufuegen" Width="1050" Height="720" MinWidth="800" MinHeight="500" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Title="Programm hinzufuegen" Width="1050" Height="720" MinWidth="800" MinHeight="500" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top">
       <TextBlock x:Name="head" Foreground="#FFCDD6F4" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,6"/>
