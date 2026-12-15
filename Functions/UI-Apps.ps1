@@ -178,15 +178,17 @@ function Set-HMAbsentModules([string[]]$Ids) {
     return $true
 }
 # Antwort des Hintergrund-Laufs ("Id|Zustand" je Modul, sonst "FEHLER: ...") -> Ok, Absent, Present, Unknown
+# Zeile "USF|True/False": ob die Ordner-Umleitung (User Shell Folders) des Benutzers im Lauf gelesen wurde ($null = nicht gemeldet)
 function ConvertFrom-HMFixedResult($Raw) {
-    $absent = @(); $present = 0; $unknown = 0; $ok = $false
+    $absent = @(); $present = 0; $unknown = 0; $ok = $false; $usf = $null
     foreach ($l in @($Raw)) {
+        if ("$l" -match '^USF\|(True|False)$') { $usf = ($Matches[1] -eq 'True'); continue }
         if ("$l" -match '^(.+)\|(Present|Absent|Unknown)$') {
             $ok = $true
             switch ($Matches[2]) { 'Absent' { $absent += $Matches[1] } 'Present' { $present++ } default { $unknown++ } }
         }
     }
-    return [pscustomobject]@{ Ok = $ok; Absent = @($absent); Present = $present; Unknown = $unknown }
+    return [pscustomobject]@{ Ok = $ok; Absent = @($absent); Present = $present; Unknown = $unknown; UsfRead = $usf }
 }
 # Antwort verarbeiten (im UI-Thread). Antwort fuer einen anderen PC/Benutzer als den aktuellen: verworfen
 function Complete-HMFixedDetect($Raw, $State) {
@@ -198,6 +200,10 @@ function Complete-HMFixedDetect($Raw, $State) {
     if ($changed -and @($script:AbsentModuleIds).Count) {
         $names = @($script:AbsentModuleIds | ForEach-Object { $id = $_; $m = @($script:Modules | Where-Object { "$($_.Id)" -eq $id })[0]; if ($m) { "$($m.Name)" } else { $id } })
         Out-Console ("Ohne Daten bei {0} ausgeblendet: {1}" -f "$($State.Who)", ($names -join ', ')) 'Info'
+    }
+    # Grund nennen, wenn Module nur wegen der nicht lesbaren Ordner-Umleitung sichtbar bleiben (Registry des Benutzers nicht geladen)
+    if ($r.UsfRead -eq $false -and $r.Unknown) {
+        Out-Console ("Programm-Module: Ordner-Umleitung von {0} nicht lesbar (meist: Benutzer nicht angemeldet) - Module mit Daten unter AppData bleiben sichtbar" -f "$($State.Who)") 'Info'
     } elseif (-not $r.Present -and -not @($r.Absent).Count) {
         Out-Console "Programm-Module: Daten am Quell-PC nicht pruefbar - alle Module bleiben sichtbar" 'Info'
     }
@@ -223,6 +229,7 @@ function Start-HMFixedDetect([switch]$Force) {
         . $eng
         $c = @{ Computer = $comp; IsRemote = -not (Test-HMIsLocal $comp); Credential = $cred }
         try { $tenv = Get-HMTargetEnv $c $sid $pp } catch { return "FEHLER: $($_.Exception.Message)" }
+        "USF|$([bool]$tenv['USF_READ'])"
         foreach ($m in @($mods)) { "$($m.Id)|$(Get-HMModulePresence -Ctx $c -TEnv $tenv -Module $m)" }   # ob AppData umgeleitet ist, sagt $tenv.USF_READ (im Lauf gelesen), nicht der Profilzustand beim Verbinden
     } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp), "$($p.SID)", "$($p.LocalPath)", $data) -TimeoutSec $script:FixedDetectSec -State @{ Key = $key; Who = "$($p.Account)" } -OnComplete {
         param($r, $st)

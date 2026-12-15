@@ -291,6 +291,27 @@ Describe 'Ausblenden, Haken, Vorlage, Antworten' {
         $script:Lines.Count | Should -Be 1
         $script:Lines[0] | Should -Match 'nicht pruefbar'
     }
+    It 'Ordner-Umleitung nicht gelesen: eine Zeile mit Grund und Benutzer, auch wenn andere Module Daten haben' {
+        (ConvertFrom-HMFixedResult @('USF|False', 'IPhone|Unknown')).UsfRead | Should -BeFalse
+        (ConvertFrom-HMFixedResult @('USF|True', 'IPhone|Absent')).UsfRead | Should -BeTrue
+        $null -eq (ConvertFrom-HMFixedResult @('IPhone|Absent')).UsfRead | Should -BeTrue
+        Start-HMFixedDetect
+        Complete-HMFixedDetect @('USF|False', 'IPhone|Unknown', 'KeePass|Unknown') $script:Runs[0].State
+        @($script:AbsentModuleIds).Count | Should -Be 0
+        $script:Lines.Count | Should -Be 1
+        $script:Lines[0] | Should -Match 'Ordner-Umleitung von DOM\\a nicht lesbar'
+        $script:Lines = @(); $script:FixedDetectKey = ''
+        Start-HMFixedDetect
+        Complete-HMFixedDetect @('USF|False', 'IPhone|Unknown', 'KeePass|Present') $script:Runs[-1].State
+        $script:Lines.Count | Should -Be 1
+        $script:Lines[0] | Should -Match 'Ordner-Umleitung'
+    }
+    It 'Ordner-Umleitung gelesen, nur Unknown: wie bisher "nicht pruefbar"; Hintergrundlauf meldet USF' {
+        Start-HMFixedDetect
+        Complete-HMFixedDetect @('USF|True', 'IPhone|Unknown') $script:Runs[0].State
+        $script:Lines[0] | Should -Match 'nicht pruefbar'
+        (Get-FwFunction $script:AppAst 'Start-HMFixedDetect') | Should -Match ([regex]::Escape('"USF|$([bool]$tenv[''USF_READ''])"'))
+    }
     It 'Present und Unknown gemischt: keine Zeile, nichts ausgeblendet' {
         Start-HMFixedDetect
         Complete-HMFixedDetect @('IPhone|Present', 'KeePass|Unknown') $script:Runs[0].State

@@ -22,7 +22,7 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 
 ### 💾 Backup und Restore
 - **Feste Programm-Module nur mit Daten:** "iPhone/iPad-Backups", "KeePass-Konfiguration", "Autodesk" und die anderen festen Module der Gruppe PROGRAMME erscheinen im Reiter Backup nur noch, wenn ihre Ordner beim gewählten Benutzer vorhanden sind. Die Vorlage "Komplett" hakt sie sonst nicht mehr an.
-  - Ausgeblendet wird nur, wenn sicher feststeht, dass keiner der Ordner existiert. Lässt sich das nicht prüfen (kein Zugriff, Zeitgrenze, Registry des Benutzers nicht geladen), bleibt das Modul wie bisher sichtbar.
+  - Ausgeblendet wird nur, wenn sicher feststeht, dass keiner der Ordner existiert. Lässt sich das nicht prüfen (kein Zugriff, Zeitgrenze, Registry des Benutzers nicht geladen), bleibt das Modul wie bisher sichtbar. Ist der Benutzer an einem anderen PC nicht angemeldet, sagt die Konsole das als Grund.
   - Module mit Registry-Einträgen werden nie ausgeblendet.
   - Die Konsole nennt die ausgeblendeten Module. Eigene Vorlagen bleiben unverändert.
   - Zeitpläne und neu gespeicherte Vorlagen behalten die ausgeblendeten Module der gewählten Vorlage, auch bei "Komplett". Entstehen die Daten später, werden sie mitgesichert.
@@ -38,7 +38,7 @@ Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 - Aufträge für mehrere PCs nutzen gespeicherte Anmeldedaten nur, wenn sie für alle PCs der Liste gelten, sonst die eigene Anmeldung.
 
 ### ✅ Qualität
-- Tests: 1506 bestanden
+- Tests: 1508 bestanden
 
 ## v2.1.39 - 2026-12-14
 ### 💾 Backup und Restore
