@@ -1352,6 +1352,138 @@ function Clear-HMExplorerCredLeftovers {
     Write-HMCredList $alive
 }
 
+# Gespeicherte Anmeldedaten je PC in der Anmeldeinformationsverwaltung des Kontos, unter dem HUMig laeuft.
+# Zwei Arten von Eintraegen (gemessen: Typ 1 GENERIC liefert das Kennwort per CredReadW, Typ 2 DOMAIN_PASSWORD liefert einen leeren Blob):
+#  - Typ 1, Ziel 'HUMig:<PC>', Kommentar = Kennzeichnung: fuer HUMig selbst (Neustart ohne neue Eingabe)
+#  - Typ 2, Ziel = Servername, Kommentar = Kennzeichnung: wie 'cmdkey /add', nur wenn HUMig unter dem Desktop-Benutzer laeuft
+# Die Kennzeichnung unterscheidet sich von der der alten voruebergehenden Eintraege, deren Aufraeumen fasst diese Eintraege nie an.
+$script:HMSavedCredPrefix = 'HUMig:'
+$script:HMSavedCredMark = 'HUMig Anmeldedaten'
+function Initialize-HMCredEnumApi {
+    if ('HMNet.CredEnum' -as [type]) { return }
+    Add-Type -Namespace HMNet -Name CredEnum -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool CredEnumerateW(string filter, int flags, out int count, out IntPtr credentials);
+[DllImport("advapi32.dll")]
+public static extern void CredFree(IntPtr buffer);
+'@
+}
+function Get-HMSavedCredTarget([string]$Comp) {
+    $c = "$Comp".Trim()
+    if (-not $c) { return '' }
+    return ($script:HMSavedCredPrefix + $c.ToUpper())
+}
+# Eintrag lesen ohne Kennwort: $null = keiner vorhanden (1168); anderer Lesefehler: Ausnahme
+function Get-HMCredInfo([string]$Target, [int]$Type) {
+    Initialize-HMCredApi
+    $p = [IntPtr]::Zero
+    if (-not [HMNet.Cred]::CredReadW($Target, $Type, 0, [ref]$p)) {
+        $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($err -eq 1168) { return $null }
+        throw "Anmeldeinformationsverwaltung nicht lesbar (Fehler $err)"
+    }
+    try {
+        $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+        return [pscustomobject]@{ Comment = "$($c.Comment)"; UserName = "$($c.UserName)"; BlobSize = [int]$c.CredentialBlobSize }
+    } finally { [HMNet.Cred]::CredFree($p) }
+}
+# Eintrag schreiben (Persist 2 = LOCAL_MACHINE, Kennwort als UTF-16 ohne Abschluss). '' = ok, sonst Text.
+function Write-HMCredEntry([string]$Target, [int]$Type, [System.Management.Automation.PSCredential]$Cred) {
+    if (-not $Cred -or -not "$($Cred.UserName)".Trim()) { return 'Kein Benutzername angegeben' }
+    if ($Cred.Password.Length -gt 1000) { return 'Kennwort zu lang fuer die Anmeldeinformationsverwaltung' }
+    Initialize-HMCredApi
+    $ptr = [IntPtr]::Zero
+    try {
+        $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($Cred.Password)
+        $c = New-Object HMNet.Cred+CREDENTIAL
+        $c.Type = $Type
+        $c.TargetName = $Target
+        $c.Comment = $script:HMSavedCredMark
+        $c.CredentialBlobSize = $Cred.Password.Length * 2
+        $c.CredentialBlob = $ptr
+        $c.Persist = 2
+        $c.UserName = $Cred.UserName
+        if ([HMNet.Cred]::CredWriteW([ref]$c, 0)) { return '' }
+        return "Speichern nicht moeglich (Fehler $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+    } catch {
+        return 'Speichern nicht moeglich'
+    } finally {
+        if ($ptr -ne [IntPtr]::Zero) { [System.Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($ptr) }
+    }
+}
+# gespeicherte Anmeldedaten fuer einen PC lesen: [pscredential] oder $null (nie eine Ausnahme)
+function Read-HMSavedCred([string]$Comp) {
+    try {
+        $t = Get-HMSavedCredTarget $Comp
+        if (-not $t) { return $null }
+        Initialize-HMCredApi
+        $p = [IntPtr]::Zero
+        if (-not [HMNet.Cred]::CredReadW($t, 1, 0, [ref]$p)) { return $null }
+        try {
+            $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+            if ("$($c.Comment)" -cne $script:HMSavedCredMark -or -not "$($c.UserName)") { return $null }
+            $ss = New-Object System.Security.SecureString
+            $n = [int]($c.CredentialBlobSize / 2)
+            for ($i = 0; $i -lt $n; $i++) { $ss.AppendChar([char][System.Runtime.InteropServices.Marshal]::ReadInt16($c.CredentialBlob, $i * 2)) }
+            $ss.MakeReadOnly()
+            return (New-Object System.Management.Automation.PSCredential("$($c.UserName)", $ss))
+        } finally { [HMNet.Cred]::CredFree($p) }
+    } catch { return $null }
+}
+# '' = gespeichert, sonst kurzer Text. Ein fremder Eintrag mit demselben Namen wird nie ueberschrieben.
+function Save-HMSavedCred([string]$Comp, [System.Management.Automation.PSCredential]$Cred) {
+    $t = Get-HMSavedCredTarget $Comp
+    if (-not $t) { return 'Kein PC-Name angegeben' }
+    try { $old = Get-HMCredInfo $t 1 } catch { return 'Anmeldeinformationsverwaltung nicht lesbar' }
+    if ($old -and $old.Comment -cne $script:HMSavedCredMark) { return 'Es gibt schon einen fremden Eintrag mit diesem Namen, er wird nicht ueberschrieben' }
+    return (Write-HMCredEntry $t 1 $Cred)
+}
+# $true, wenn ein Eintrag mit Kennzeichnung geloescht wurde; ohne Kennzeichnung nie
+function Remove-HMSavedCred([string]$Comp) {
+    try {
+        $t = Get-HMSavedCredTarget $Comp
+        if (-not $t) { return $false }
+        $old = Get-HMCredInfo $t 1
+        if (-not $old -or $old.Comment -cne $script:HMSavedCredMark) { return $false }
+        return [bool][HMNet.Cred]::CredDeleteW($t, 1, 0)
+    } catch { return $false }
+}
+# alle gespeicherten PCs: @{ Comp; User } (nur Typ 1 mit Kennzeichnung), bei Fehler nichts
+function Get-HMSavedCredList {
+    $res = @()
+    try {
+        Initialize-HMCredApi
+        Initialize-HMCredEnumApi
+        $cnt = 0; $arr = [IntPtr]::Zero
+        if (-not [HMNet.CredEnum]::CredEnumerateW(($script:HMSavedCredPrefix + '*'), 0, [ref]$cnt, [ref]$arr)) { return @() }
+        try {
+            for ($i = 0; $i -lt $cnt; $i++) {
+                $p = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($arr, $i * [IntPtr]::Size)
+                $c = [System.Runtime.InteropServices.Marshal]::PtrToStructure($p, [type][HMNet.Cred+CREDENTIAL])
+                $tn = "$($c.TargetName)"
+                if ($c.Type -eq 1 -and "$($c.Comment)" -ceq $script:HMSavedCredMark -and $tn.StartsWith($script:HMSavedCredPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $res += [pscustomobject]@{ Comp = $tn.Substring($script:HMSavedCredPrefix.Length); User = "$($c.UserName)" }
+                }
+            }
+        } finally { [HMNet.CredEnum]::CredFree($arr) }
+    } catch { return @() }
+    return $res
+}
+# Typ-2-Eintrag wie 'cmdkey /add:<Server> /user:<Benutzer> /pass:<Kennwort>' (nur wenn HUMig unter dem Desktop-Benutzer laeuft).
+# '' = ok, sonst Text. Ein vorhandener Typ-2-Eintrag gleichen Namens wird nur ersetzt, wenn er von HUMig stammt (Kennzeichnung)
+# oder denselben Benutzernamen hat (gleiche Anmeldung, wie bei cmdkey /add). Ein Eintrag mit anderem Benutzer (z.B. eigene
+# Netzlaufwerk-Anmeldung des Benutzers) bleibt unangetastet.
+function Save-HMExplorerCredDirect([string]$Server, [System.Management.Automation.PSCredential]$Cred) {
+    $s = "$Server".Trim()
+    if (-not $s) { return 'Kein Servername angegeben' }
+    if (-not $Cred -or -not "$($Cred.UserName)".Trim()) { return 'Kein Benutzername angegeben' }
+    try { $old = Get-HMCredInfo $s 2 } catch { return 'Anmeldeinformationsverwaltung nicht lesbar' }
+    if ($old -and $old.Comment -cne $script:HMSavedCredMark -and "$($old.UserName)".Trim() -ine "$($Cred.UserName)".Trim()) {
+        return "Fuer $s ist schon ein anderer Eintrag gespeichert (Benutzer $($old.UserName)) - nicht ueberschrieben; entfernen unter Werkzeuge > Gespeicherte Anmeldedaten"
+    }
+    return (Write-HMCredEntry $s 2 $Cred)
+}
+
 # Admin-Freigabe C$ des Ziel-PCs pruefen. Mit Anmeldedaten: mit diesen pruefen (ohne vorher mit dem eigenen Konto - das waere am
 # Ziel-PC eine fehlgeschlagene Anmeldung und meldete "nicht erreichbar", obwohl C$ mit den Anmeldedaten geht). Die Verbindung wird
 # nur getrennt, wenn diese Pruefung sie selbst aufgebaut hat (bei 1219 besteht schon eine, z.B. eines laufenden Backups).
@@ -1534,26 +1666,34 @@ function Get-HMTargetEnv {
             # ohne Profil (Restore nur der Computer-Module): keine Profilpfade
             PROFILE = $pp; APPDATA = $(if ($pp) { Join-Path $pp 'AppData\Roaming' } else { '' }); LOCALAPPDATA = $(if ($pp) { Join-Path $pp 'AppData\Local' } else { '' })
             APPDATA_REDIRECTED = $false
+            # $true nur, wenn "User Shell Folders" des Benutzers wirklich gelesen wurden (sonst sind APPDATA/LOCALAPPDATA nur der Standardpfad)
+            USF_READ = $false
         }
         if ($s) {
             $usf = "Registry::HKEY_USERS\$s\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
             try {
                 # Rohwert lesen (REG_EXPAND_SZ NICHT mit den Variablen des Admin-Kontos aufloesen) und fuer den Zielbenutzer aufloesen
                 $k = Get-Item -LiteralPath $usf -ErrorAction Stop
+                $usfOk = $true
                 foreach ($pair in @(@('AppData', 'APPDATA'), @('Local AppData', 'LOCALAPPDATA'))) {
                     $v = [string]$k.GetValue($pair[0], $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                    # andere Variablen als %USERPROFILE% (z.B. %USERNAME% bei Ordnerumleitung) loest dieser Prozess mit dem eigenen Konto
+                    # auf, nicht mit dem Zielbenutzer: dann gilt der Ordner nicht als sicher gelesen
+                    if ($v -and ([regex]::Replace($v, '%USERPROFILE%', '', 'IgnoreCase') -match '%')) { $usfOk = $false }
                     if ($v) {
                         $v = [regex]::Replace($v, '%USERPROFILE%', $pp.Replace('$', '$$'), 'IgnoreCase')
                         $v = [Environment]::ExpandEnvironmentVariables($v)
-                        if ($v -notmatch '%') { $e[$pair[1]] = $v; if ($v.StartsWith('\\')) { $e.APPDATA_REDIRECTED = $true } }
+                        if ($v -notmatch '%') { $e[$pair[1]] = $v; if ($v.StartsWith('\\')) { $e.APPDATA_REDIRECTED = $true } } else { $usfOk = $false }
                     }
                 }
+                $e.USF_READ = $usfOk
             } catch { }
         }
         $e
     } @($Sid, $ProfilePath)
     $h = @{}
     foreach ($k in @('SYSTEMDRIVE','WINDIR','PROGRAMDATA','PROGRAMFILES','PROGRAMFILESX86','PUBLIC','PROFILE','APPDATA','LOCALAPPDATA','APPDATA_REDIRECTED')) { $h[$k] = $r.$k }
+    $h.USF_READ = [bool]$r.USF_READ
     if (-not $h.PROGRAMFILESX86) { $h.PROGRAMFILESX86 = $h.PROGRAMFILES }
     return $h
 }
@@ -1572,6 +1712,57 @@ function Resolve-HMRegKey {
     $k = $Key -replace '^HKEY_CURRENT_USER', 'HKCU' -replace '^HKEY_LOCAL_MACHINE', 'HKLM' -replace '^HKEY_USERS', 'HKU'
     if ($k -match '^HKCU\\?(.*)$') { $k = "HKU\$Sid" + $(if ($Matches[1]) { '\' + $Matches[1] } else { '' }) }
     return $k
+}
+
+# ============================================================================
+# FESTE PROGRAMM-MODULE: gibt es ihre Daten an der Quelle? (Reiter Backup, Gruppe PROGRAMME)
+# ============================================================================
+# Je Eintrag: 1 = vorhanden, 0 = SICHER nicht vorhanden, -1 = unsicher (Probe gescheitert, kein Zugriff, Platzhalter nicht aufloesbar,
+# Registry-Eintrag oder anderer Typ). Dieselbe Probe wie beim Beiseitelegen geloeschter Dateien (HMFs.Mover.Probe: "sicher nicht
+# vorhanden" nur, wenn der naechste vorhandene Ordner darueber lesbar ist) und dieselbe Aufloesung wie beim Backup (Resolve-HMToken
+# und Convert-HMPath, bei fremdem PC \\PC\C$\...) - es wird genau dort gesucht, wo das Backup liest.
+function Invoke-HMPathProbe([string]$Path, [string]$StopAt) {
+    try { Initialize-HMFsMove; return [int][HMFs.Mover]::Probe($Path, $StopAt) } catch { return -1 }
+}
+# Ein Fehlen unter {APPDATA}/{LOCALAPPDATA} ist nur sicher (0), wenn $TEnv.USF_READ = $true ist (Get-HMTargetEnv hat "User Shell Folders"
+# beim Pruefen wirklich gelesen). Sonst ist der Pfad nur der Standardpfad, eine Umleitung waere unbemerkt: -1 statt 0.
+# Der Zustand des Profils beim Verbinden zaehlt nicht, nur das Ergebnis des Lesens im Pruef-Lauf.
+function Get-HMItemPresence {
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Item)
+    try {
+        if ("$($Item.Type)" -notin @('Folder', 'Files')) { return -1 }
+        $raw = "$($Item.Path)"
+        if (-not $raw) { return -1 }
+        $local = Resolve-HMToken $TEnv $raw
+        if ($local -match '\{[A-Za-z0-9_]+\}' -or $local -notmatch '^([A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { return -1 }
+        # Obergrenze der Suche: Wert des Platzhalters am Anfang des Pfads, sonst Laufwerk bzw. Freigabe
+        $base = ''
+        if ($raw -match '^\{([A-Za-z0-9_]+)\}' -and $TEnv[$Matches[1]] -is [string]) { $base = "$($TEnv[$Matches[1]])" }
+        if (-not $base) {
+            if ($local -match '^([A-Za-z]:)') { $base = $Matches[1] }
+            elseif ($local -match '^(\\\\[^\\]+\\[^\\]+)') { $base = $Matches[1] }
+            else { return -1 }
+        }
+        $r = [int](Invoke-HMPathProbe (Convert-HMPath $Ctx $local) (Convert-HMPath $Ctx $base))
+        if ($r -ne 1 -and $r -ne 0) { return -1 }
+        if ($r -eq 0 -and $TEnv['USF_READ'] -ne $true -and $raw -match '\{(APPDATA|LOCALAPPDATA)\}') { return -1 }
+        return $r
+    } catch { return -1 }
+}
+# Present = mindestens ein Eintrag vorhanden, Absent = jeder Eintrag SICHER nicht vorhanden, sonst Unknown (auch ohne Eintraege)
+function Resolve-HMPresenceState([int[]]$Results) {
+    $r = @($Results)
+    if (-not $r.Count) { return 'Unknown' }
+    if (@($r | Where-Object { $_ -eq 1 }).Count) { return 'Present' }
+    if (@($r | Where-Object { $_ -ne 0 }).Count) { return 'Unknown' }
+    return 'Absent'
+}
+function Get-HMModulePresence {
+    param([hashtable]$Ctx, [hashtable]$TEnv, $Module)
+    try {
+        $res = @(foreach ($it in @($Module.Items | Where-Object { $_ })) { [int](Get-HMItemPresence -Ctx $Ctx -TEnv $TEnv -Item $it) })
+        return (Resolve-HMPresenceState $res)
+    } catch { return 'Unknown' }
 }
 
 # ============================================================================

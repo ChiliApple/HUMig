@@ -799,7 +799,7 @@ function Start-SoftwareDeploy {
         }
         if ($stuck -eq 0) { try { $pool.Close(); $pool.Dispose() } catch { } }
         $out -join "`n"
-    } -ArgumentList @(($Hosts -join '|'), $Package.SrcPath, [bool]$Package.IsDir, $pkgJson, $Force, $script:RS_SwPrep.ToString(), $script:RS_SwInstall.ToString(), $script:RS_SwCleanup.ToString(), $script:SwWorkerText, [double]$Package.SizeMB, $tmo, ($jobSec - 60), $script:RemoteCred) `
+    } -ArgumentList @(($Hosts -join '|'), $Package.SrcPath, [bool]$Package.IsDir, $pkgJson, $Force, $script:RS_SwPrep.ToString(), $script:RS_SwInstall.ToString(), $script:RS_SwCleanup.ToString(), $script:SwWorkerText, [double]$Package.SizeMB, $tmo, ($jobSec - 60), (Get-HMCredForAll $Hosts)) `
       -TimeoutSec $jobSec -State @{ Name = "$($s.Name)"; Hosts = $Hosts; Package = $Package; Force = $Force; Deps = $depMap } -OnComplete {
         param($result, $st)
         $r = "$result".Trim()
@@ -900,7 +900,7 @@ function Start-SwParallel {
         }
         if ($stuck -eq 0) { try { $pool.Close(); $pool.Dispose() } catch { } }
         $out -join "`n"
-    } -ArgumentList @(($Hosts -join '|'), $ScriptText, $ArgList, $script:SwRunWorkerText, $OpMin, ($jobSec - 30), $script:RemoteCred) -TimeoutSec $jobSec -State $State -OnComplete $OnComplete
+    } -ArgumentList @(($Hosts -join '|'), $ScriptText, $ArgList, $script:SwRunWorkerText, $OpMin, ($jobSec - 30), (Get-HMCredForAll $Hosts)) -TimeoutSec $jobSec -State $State -OnComplete $OnComplete
 }
 
 # Ausgabe zerlegen: Hashtable PC -> Liste der Zeilen (ohne H:PC|); fehlende PCs -> 'ERR|keine Antwort'
@@ -2040,7 +2040,7 @@ function Show-InstalledSoftware([string]$Computer) {
             if ($h -ieq $env:COMPUTERNAME -or $h -eq 'localhost' -or $h -eq '.') { & $sb }
             else { $p = @{ ComputerName = $h; ScriptBlock = $sb; ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }; Invoke-Command @p }
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($Computer, $script:RemoteCred, $script:RS_SwInventory.ToString()) -TimeoutSec 120 -State $Computer -OnComplete {
+    } -ArgumentList @($Computer, (Get-HMCredFor $Computer), $script:RS_SwInventory.ToString()) -TimeoutSec 120 -State $Computer -OnComplete {
         param($result, $h)
         $r = (@($result) -join "`n").Trim()
         if (-not $r) { Out-Console 'Keine Software-Daten erhalten' 'Warning'; return }
@@ -2104,7 +2104,7 @@ function Start-SoftwareUninstall {
             if ($h -ieq $env:COMPUTERNAME -or $h -eq 'localhost' -or $h -eq '.') { & $sb $json $tmo }
             else { $p = @{ ComputerName = $h; ScriptBlock = $sb; ArgumentList = @($json, $tmo); ErrorAction = 'Stop' }; if ($cred) { $p.Credential = $cred }; Invoke-Command @p }
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($h, $script:RemoteCred, $script:RS_SwUninstall.ToString(), $json, $tmo) -TimeoutSec ($items.Count * ($tmo + 2) * 60 + 120) -State @{ Computer = $h; Win = $Win } -OnComplete {
+    } -ArgumentList @($h, (Get-HMCredFor $h), $script:RS_SwUninstall.ToString(), $json, $tmo) -TimeoutSec ($items.Count * ($tmo + 2) * 60 + 120) -State @{ Computer = $h; Win = $Win } -OnComplete {
         param($result, $st)
         $r = (@($result) -join "`n").Trim()
         if ($r -match '^FEHLER:') { Out-Console (Format-RemoteError $r) 'Error'; return }

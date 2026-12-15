@@ -1,5 +1,47 @@
 ﻿# Changelog
 
+## v2.1.40 - 2026-12-15
+Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
+
+### 🔌 Verbinden
+- **Anmeldedaten merken:** Das Anmeldefenster hat einen Haken "In der Anmeldeinformationsverwaltung ... speichern". Mit Haken legt HUMig Benutzer und Kennwort für diesen PC in der Windows-Anmeldeinformationsverwaltung des Kontos ab, unter dem HUMig läuft.
+  - Gespeichert wird erst, wenn das Verbinden geklappt hat.
+  - Beim nächsten Verbinden mit diesem PC nimmt HUMig die gespeicherten Daten, auch nach einem Neustart. Die Konsole sagt, dass sie aus der Anmeldeinformationsverwaltung kommen.
+  - Stimmt das Kennwort nicht mehr, kommt einmal das Anmeldefenster mit gesetztem Haken. Das neue Kennwort ersetzt dann das alte. Ohne Haken wird der Eintrag nach dem Verbinden entfernt.
+  - Gespeicherte Daten eines PCs werden nie für einen anderen PC verwendet, auch nicht von Werkzeugen und App-Updates. Wechselt man zu einem PC mit eigenem gespeicherten Eintrag, nimmt HUMig diesen.
+- **Explorer-Frage beim Verbinden:** Hat HUMig eigene Anmeldedaten für einen anderen PC und läuft es mit Administratorrechten, fragt es gleich nach dem Verbinden einmal, wie sich der Explorer anmelden soll. Bisher kam die Frage erst beim ersten Öffnen eines Ordners.
+  - Läuft HUMig unter demselben Konto wie der Desktop, speichert "Speichern" die Anmeldedaten direkt für den Explorer, ohne zweite Kennworteingabe.
+  - Läuft HUMig unter einem anderen Konto, öffnet sich wie bisher die Anmeldekonsole unter dem Desktop-Konto, nur ohne Explorer-Fenster am Ende.
+  - Neu ist "Nicht nötig": HUMig fragt für diesen PC nicht mehr, der Explorer fragt dann selbst. Schließen mit Esc oder X merkt nichts, HUMig fragt beim nächsten Start wieder.
+  - Gemerkt wird je PC, an dem HUMig läuft, und je Windows-Konto. Von der USB-Platte an einem anderen PC fragt HUMig dort also neu.
+
+### 🛠️ Werkzeuge
+- **Gespeicherte Anmeldedaten zeigt die Einträge von HUMig:** Sie stehen als "HUMig: PC" in der Liste und lassen sich dort löschen.
+  - Läuft HUMig unter demselben Konto wie der Desktop und löscht man dort den Eintrag des Explorers für einen PC, fragt HUMig beim nächsten Verbinden wieder.
+  - Läuft HUMig unter einem anderen Konto, liegt der Eintrag des Explorers beim Desktop-Konto und erscheint hier nicht. Löschen geht dann in der Systemsteuerung des Desktop-Kontos (Anmeldeinformationsverwaltung). HUMig fragt danach nicht von selbst wieder, der Explorer fragt selbst nach dem Kennwort.
+- **PowerShell 7 für Ziel-PCs auf 7.6.11:** HUMig richtet auf Ziel-PCs jetzt PowerShell 7.6.11 ein (neuer Stand von Microsoft, feste Prüfsumme). Ein früher von HUMig eingerichtetes PowerShell 7.6.10 ersetzt HUMig beim nächsten Lauf der App-Updates.
+  - Das Entpacken braucht das Windows-Modul für ZIP-Archive nicht mehr. Auf PCs, denen dessen Sprachdateien fehlen, scheiterte die Einrichtung von PowerShell 7 bisher schon beim Laden des Moduls.
+
+### 💾 Backup und Restore
+- **Feste Programm-Module nur mit Daten:** "iPhone/iPad-Backups", "KeePass-Konfiguration", "Autodesk" und die anderen festen Module der Gruppe PROGRAMME erscheinen im Reiter Backup nur noch, wenn ihre Ordner beim gewählten Benutzer vorhanden sind. Die Vorlage "Komplett" hakt sie sonst nicht mehr an.
+  - Ausgeblendet wird nur, wenn sicher feststeht, dass keiner der Ordner existiert. Lässt sich das nicht prüfen (kein Zugriff, Zeitgrenze, Registry des Benutzers nicht geladen), bleibt das Modul wie bisher sichtbar. Kann HUMig die Ordner-Umleitung des Benutzers nicht lesen, meist weil er am PC nicht angemeldet ist, nennt die Konsole das als Grund.
+  - Module mit Registry-Einträgen werden nie ausgeblendet.
+  - Die Konsole nennt die ausgeblendeten Module. Eigene Vorlagen bleiben unverändert.
+  - Zeitpläne und neu gespeicherte Vorlagen behalten die ausgeblendeten Module der gewählten Vorlage, auch bei "Komplett". Entstehen die Daten später, werden sie mitgesichert.
+
+### 📱 Fernbedienung
+- **Bericht am Handy bleibt offen:** Manche Handy-Browser laden den Bericht zweimal hintereinander. Der Bericht erschien deshalb kurz und dann kam "nicht mehr verfügbar". Die Adresse gilt jetzt nach dem ersten Laden noch 15 Sekunden für dieselbe Adresse im Netz.
+
+### 🚧 Grenzen
+- Läuft HUMig unter einem anderen Konto als der Desktop, gibt man das Kennwort für den Explorer einmal je PC zusätzlich in der Konsole ein. HUMig kann es aus Sicherheitsgründen nicht an das andere Konto weitergeben.
+- Die gespeicherten Anmeldedaten gelten nur für das Konto, unter dem HUMig läuft, und nur an diesem PC.
+- Gespeicherte Anmeldedaten kann jedes Programm lesen, das unter demselben Windows-Konto läuft wie HUMig. Am sichersten läuft HUMig deshalb unter einem eigenen Admin-Konto, nicht unter dem Konto, mit dem man täglich arbeitet.
+- Administratoren dieses PCs können gespeicherte Anmeldedaten eines anderen Kontos ebenfalls auslesen.
+- Aufträge für mehrere PCs nutzen gespeicherte Anmeldedaten nur, wenn sie für alle PCs der Liste gelten, sonst die eigene Anmeldung.
+
+### ✅ Qualität
+- Tests: 1508 bestanden
+
 ## v2.1.39 - 2026-12-14
 ### 💾 Backup und Restore
 - **Knopf "Abmelden" neben der Benutzerauswahl:** Ist der gewählte Benutzer am PC angemeldet, erscheint oben neben "Benutzer" der Knopf "Abmelden". Er meldet nach einer Rückfrage genau diesen Benutzer ab, damit offene Dateien beim Backup mitgesichert werden.

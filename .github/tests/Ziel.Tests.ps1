@@ -152,6 +152,7 @@ Describe 'Ziel: Aktionen nehmen PC und Benutzer aus dem Ziel, nie den PC aus dem
         . ([scriptblock]::Create((Get-ZielFn 'Get-HMFieldComputer')))
         . ([scriptblock]::Create((Get-ZielFn 'Get-TargetComputer')))
         . ([scriptblock]::Create((Get-ZielFn 'New-BaseCtx')))
+        function Get-HMCredFor { param([string]$Comp) $script:RemoteCred }
     }
     It 'Get-TargetComputer liefert den verbundenen PC, auch wenn im Feld etwas anderes steht' {
         $ui = @{ cmbComputer = [pscustomobject]@{ Text = 'PC02' } }
@@ -200,6 +201,13 @@ Describe 'Ziel: Verbinden verwirft veraltete Antworten und behaelt die Auswahl' 
         function Open-HMHeldShare { '' }
         function Set-HMConnectionProfile { }
         function Save-HMCredUser { }
+        # neu in 2.1.40 (gespeicherte Anmeldedaten, Explorer-Frage beim Verbinden): hier ohne Wirkung
+        function Use-HMSavedCredForConnect { }
+        function Get-HMCredFor { param([string]$Comp) $script:RemoteCred }
+        function Complete-HMCredSave { }
+        function Test-HMAskExplorerAtConnect { $false }
+        function Request-HMExplorerAccess { }
+        function Get-HMCredPromptText { "" }
         function Get-SelectedProfile { $i = $ui.cmbUser.SelectedIndex; if ($i -ge 0 -and $i -lt @($script:Profiles).Count) { return $script:Profiles[$i] }; if ("$($ui.cmbUser.Text)".Trim()) { return [pscustomobject]@{ SID = $null; Account = "$($ui.cmbUser.Text)".Trim(); Folder = ''; LocalPath = $null; NoProfile = $true } }; return $null }
         function Invoke-AsyncCommand { param($ScriptBlock, $ArgumentList, $TimeoutSec, $State, $OnComplete) $script:Calls.Add(@{ State = $State; OnComplete = $OnComplete }) }
     }
@@ -451,6 +459,7 @@ Describe 'Ziel: Werkzeuge (Busy, nur PC, Benutzer)' {
         . ([scriptblock]::Create((Get-ZielFn 'Test-HMToolStart')))
         . ([scriptblock]::Create((Get-ZielFn 'Test-HMBackupRestoreRunning')))
         . ([scriptblock]::Create((Get-ZielFn 'Select-HMFieldTarget')))
+        function Use-HMSavedCredForConnect { $script:CredConnectCalls++ }   # Anmeldedaten des neuen PCs: hier ohne Wirkung, nur gezaehlt
         . ([scriptblock]::Create((Get-ZielFn 'Use-HMPcTarget')))
         . ([scriptblock]::Create((Get-ZielFn 'Get-HMBackupRestoreTitle')))
         . ([scriptblock]::Create((Get-ZielFn 'Open-HMLink')))

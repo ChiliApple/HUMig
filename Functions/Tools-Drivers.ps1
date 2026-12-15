@@ -788,7 +788,7 @@ function Start-DriverDeploy {
         }
         if ($stuck -eq 0) { try { $pool.Close(); $pool.Dispose() } catch { } }
         $out -join "`n"
-    } -ArgumentList @(($Hosts -join '|'), $Package.SrcPath, [bool]$Package.IsDir, $pkgJson, $Force, $script:RS_SwPrep.ToString(), (Get-DrvInstallText), $script:RS_SwCleanup.ToString(), $script:DrvWorkerText, $copyMB, $tmo, ($jobSec - 60), (Get-DrvPreText), $mapJson, $incStr, $script:RemoteCred) `
+    } -ArgumentList @(($Hosts -join '|'), $Package.SrcPath, [bool]$Package.IsDir, $pkgJson, $Force, $script:RS_SwPrep.ToString(), (Get-DrvInstallText), $script:RS_SwCleanup.ToString(), $script:DrvWorkerText, $copyMB, $tmo, ($jobSec - 60), (Get-DrvPreText), $mapJson, $incStr, (Get-HMCredForAll $Hosts)) `
       -TimeoutSec $jobSec -State @{ Name = "$($s.Name)"; Hosts = $Hosts; Package = $Package; Force = $Force } -OnComplete {
         param($result, $st)
         $r = "$result".Trim()

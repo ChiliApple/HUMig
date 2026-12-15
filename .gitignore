@@ -27,3 +27,4 @@ Config/ServerBackup/
 Config/apps.json.bak
 Config/appupdates.json
 Config/AppUpdates/
+testResults.xml

@@ -795,12 +795,27 @@ function Get-HMRemoteNoticeJson($S) {
     try { $age = [int][Math]::Max([double]0, ([datetime]::UtcNow - [datetime]$n.At).TotalSeconds) } catch { return 'null' }
     return ($nj.Substring(0, $nj.Length - 1) + ',"age":' + $age + '}')
 }
-# Bericht ueber eine Einmal-Adresse ausliefern: nur .html bis 10 MB, eigene strenge Richtlinie (keine Skripte, sandbox)
-function Get-HMRemoteReportResponse($S, [string]$Ticket, [datetime]$Now) {
-    $tk = $S.Tickets[$Ticket]
-    if ($tk) { $S.Tickets.Remove($Ticket) }
+# Bericht ueber eine kurzlebige Adresse ausliefern: nur .html bis 10 MB, eigene strenge Richtlinie (keine Skripte, sandbox).
+# Handy-Browser laden die Seite teils zweimal in derselben Sekunde (belegt im Zugriffsprotokoll):
+# nach dem ersten Laden gilt die Adresse deshalb noch $script:HMReportReloadSec Sekunden, aber nur fuer dieselbe IP.
+$script:HMReportReloadSec = 15
+function Get-HMRemoteReportResponse($S, [string]$Ticket, [datetime]$Now, [string]$Ip = '') {
     $nf = @{ Code = 404; Type = 'text/plain; charset=utf-8'; Text = 'Bericht nicht (mehr) verfuegbar - in der App erneut antippen'; NoStore = $true; Log = 'Bericht: Adresse ungueltig/abgelaufen'; Headers = @{} }
-    if (-not $tk -or $tk.Until -lt $Now) { return $nf }
+    $tk = $null
+    [System.Threading.Monitor]::Enter($S.Tickets.SyncRoot)
+    try {
+        $tk = $S.Tickets[$Ticket]
+        if ($tk -and $tk.Until -lt $Now) { $S.Tickets.Remove($Ticket); $tk = $null }
+        if ($tk) {
+            if ($tk.Loaded) { if ("$($tk.Ip)" -ne $Ip) { $tk = $null } }
+            else {
+                $tk.Loaded = $true; $tk.Ip = $Ip
+                $short = $Now.AddSeconds($script:HMReportReloadSec)
+                if ($short -lt $tk.Until) { $tk.Until = $short }
+            }
+        }
+    } finally { [System.Threading.Monitor]::Exit($S.Tickets.SyncRoot) }
+    if (-not $tk) { return $nf }
     $p = "$($tk.Path)"
     try {
         if ([IO.Path]::GetExtension($p) -notin @('.html', '.htm')) { return $nf }
@@ -819,7 +834,7 @@ function Get-HMRemoteResponse($S, $Req) {
     # statische Dateien (Seite, Skript, Design, Icons, Manifest, Service Worker, CA-Zertifikat)
     if (-not $path.StartsWith('/api/')) {
         if ($method -ne 'GET' -and $method -ne 'HEAD') { return (New-HMRemoteJson 405 @{ ok = $false; error = 'Methode nicht erlaubt' }) }
-        if ($path -match '^/report/([A-Za-z0-9_-]{43})$') { return (Get-HMRemoteReportResponse $S $Matches[1] $now) }
+        if ($path -match '^/report/([A-Za-z0-9_-]{43})$') { return (Get-HMRemoteReportResponse $S $Matches[1] $now "$($Req.Ip)") }
         $key = if ($path -eq '/' -or $path -eq '') { '/index.html' } else { $path }
         $f = $S.Static[$key]
         if (-not $f) { return @{ Code = 404; Type = 'text/plain; charset=utf-8'; Text = 'Nicht gefunden'; NoStore = $true; Log = ''; Headers = @{} } }

@@ -2048,7 +2048,13 @@ Describe 'Handy-Fernbedienung: Restzeit, Verlauf mit Bericht, Zusatzanzeigen' {
         [Text.Encoding]::UTF8.GetString($g.Bytes) | Should -Match 'Bericht'
         $g.Headers['Content-Security-Policy'] | Should -Match 'sandbox'
         $g.Headers['Content-Security-Policy'] | Should -Not -Match 'script-src'
-        (Invoke-HMHistTest $S 'GET' $r.url).Code | Should -Be 404   # nur einmal
+        (Invoke-HMHistTest $S 'GET' $r.url).Code | Should -Be 200   # zweites Laden derselben IP kurz danach (Handy-Browser)
+        $tkk = $r.url.Substring(8)
+        $S.Tickets[$tkk].Until | Should -BeLessOrEqual ((Get-Date).AddSeconds(16))
+        (Get-HMRemoteResponse $S @{ Method = 'GET'; Path = $r.url; Query = @{}; Auth = ''; Origin = ''; Host = '10.0.0.5:8443'; Body = ''; Ip = '10.0.0.77'; Now = (Get-Date) }).Code | Should -Be 404   # andere IP nie
+        (Get-HMRemoteResponse $S @{ Method = 'GET'; Path = $r.url; Query = @{}; Auth = ''; Origin = ''; Host = '10.0.0.5:8443'; Body = ''; Ip = '10.0.0.9'; Now = (Get-Date).AddSeconds(20) }).Code | Should -Be 404   # nach der Frist nicht mehr
+        $S.Tickets.ContainsKey($tkk) | Should -BeFalse
+        $script:HMRemoteSw | Should -Match ([regex]::Escape("u.pathname.indexOf('/report/') === 0"))
         # Bericht ist keine HTML-Datei: nicht ausliefern
         $S.Reports['abcdef01'] = (Join-Path $TestDrive 'x.txt'); Set-Content -LiteralPath (Join-Path $TestDrive 'x.txt') -Value 'geheim'
         $r2 = (Invoke-HMHistTest $S 'POST' '/api/report' @{ id = 'abcdef01' } -Token $tok).Text | ConvertFrom-Json

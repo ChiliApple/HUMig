@@ -85,7 +85,7 @@ function Get-HMSoftwareAsync([string]$Computer, [string]$Sid, [scriptblock]$OnDo
             }
             @($r | ForEach-Object { "SW:$($_.Name)|$($_.Version)|$($_.Publisher)|$($_.Scope)" -replace "[\r\n]", ' ' })
         } catch { "FEHLER: $($_.Exception.Message)" }
-    } -ArgumentList @($Computer, $script:RemoteCred, $script:HMSoftwareScript.ToString(), $Sid, [bool]$IncludeAppx) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
+    } -ArgumentList @($Computer, (Get-HMCredFor $Computer), $script:HMSoftwareScript.ToString(), $Sid, [bool]$IncludeAppx) -TimeoutSec 120 -State @{ On = $OnDone; State = $State; Computer = $Computer } -OnComplete {
         param($r, $st)
         $lines = @($r)
         if ($lines.Count -eq 1 -and "$($lines[0])" -match '^FEHLER: ') { & $st.On $null $st; return }
@@ -102,6 +102,8 @@ function Get-HMSoftwareAsync([string]$Computer, [string]$Sid, [scriptblock]$OnDo
 # Erkennung am gewaehlten PC -> Module einblenden/anhaken
 # ----------------------------------------------------------------------------
 function Start-HMAppDetect([switch]$Show) {
+    # feste Programm-Module: Daten am Quell-PC pruefen (eigener Hintergrund-Lauf, aendert die Katalog-Erkennung unten nicht)
+    if (Get-Command Start-HMFixedDetect -ErrorAction SilentlyContinue) { try { Start-HMFixedDetect -Force } catch { } }
     $comp = Get-TargetComputer
     $p = Get-SelectedProfile
     $sid = if ($p -and -not $p.NoProfile) { $p.SID } else { '' }
@@ -138,11 +140,108 @@ function Start-HMAppDetect([switch]$Show) {
     }
 }
 
+# ----------------------------------------------------------------------------
+# Feste Programm-Module (Gruppe Programme, nicht App_*): nur zeigen, wenn ihre Daten an der Quelle des gewaehlten Benutzers
+# vorhanden sind. Drei Zustaende (Get-HMModulePresence): Present, Absent, Unknown. Ausgeblendet (und abgehakt) wird NUR bei Absent;
+# Present und Unknown bleiben wie bisher sichtbar. Fehler, Zeitgrenze, PC nicht erreichbar: nie ausblenden.
+# ----------------------------------------------------------------------------
+$script:AbsentModuleIds = @()
+$script:FixedDetectKey = ''
+$script:FixedDetectPending = ''
+$script:FixedDetectSec = 45
+
+function Get-HMFixedKey {
+    $p = Get-SelectedProfile
+    $sid = if ($p -and -not $p.NoProfile -and $p.SID) { "$($p.SID)" } else { '' }
+    return ("{0}|{1}" -f (Get-TargetComputer), $sid)
+}
+# Module, die geprueft werden: die im Panel sichtbaren festen Programm-Module
+function Get-HMFixedProgramModules {
+    return @($script:Modules | Where-Object { "$($_.Group)" -eq 'Programme' -and "$($_.Id)" -notlike 'App_*' -and $_.Show -ne $false -and (-not $script:UserMode -or (Test-HMModuleUserOk $_)) })
+}
+# Enthaelt die gewaehlte Vorlage das Modul? (Komplett = alle, eigene Vorlage = gespeicherte)
+function Test-HMPresetIncludes([string]$Id) {
+    $pre = $null; try { $pre = Get-HMPreset "$($ui.cmbPreset.SelectedItem)" } catch { }
+    $mods = @(if ($pre) { @($pre.Modules) })
+    return [bool](($mods -contains '*') -or ($mods -contains $Id))
+}
+# Ausgeblendete Module setzen. Haken der anderen Module bleiben. Wieder gezeigte Module werden nur angehakt, wenn die Vorlage sie
+# enthaelt (wie bei neu erkannten App_*). Rueckgabe: $true = Liste hat sich geaendert
+function Set-HMAbsentModules([string[]]$Ids) {
+    $new = @($Ids | Where-Object { $_ } | Select-Object -Unique)
+    $old = @($script:AbsentModuleIds | Where-Object { $_ })
+    if ((@($new | Sort-Object) -join '|') -eq (@($old | Sort-Object) -join '|')) { return $false }
+    $shown = @($old | Where-Object { $new -notcontains $_ })
+    $script:AbsentModuleIds = $new
+    $check = @($shown | Where-Object { Test-HMPresetIncludes $_ })
+    if ($ui -and $ui.pnlBackupModules) { Update-BackupPanelKeepChecks -Check $check }
+    return $true
+}
+# Antwort des Hintergrund-Laufs ("Id|Zustand" je Modul, sonst "FEHLER: ...") -> Ok, Absent, Present, Unknown
+# Zeile "USF|True/False": ob die Ordner-Umleitung (User Shell Folders) des Benutzers im Lauf gelesen wurde ($null = nicht gemeldet)
+function ConvertFrom-HMFixedResult($Raw) {
+    $absent = @(); $present = 0; $unknown = 0; $ok = $false; $usf = $null
+    foreach ($l in @($Raw)) {
+        if ("$l" -match '^USF\|(True|False)$') { $usf = ($Matches[1] -eq 'True'); continue }
+        if ("$l" -match '^(.+)\|(Present|Absent|Unknown)$') {
+            $ok = $true
+            switch ($Matches[2]) { 'Absent' { $absent += $Matches[1] } 'Present' { $present++ } default { $unknown++ } }
+        }
+    }
+    return [pscustomobject]@{ Ok = $ok; Absent = @($absent); Present = $present; Unknown = $unknown; UsfRead = $usf }
+}
+# Antwort verarbeiten (im UI-Thread). Antwort fuer einen anderen PC/Benutzer als den aktuellen: verworfen
+function Complete-HMFixedDetect($Raw, $State) {
+    if ("$($script:FixedDetectPending)" -eq "$($State.Key)") { $script:FixedDetectPending = '' }
+    if ("$($State.Key)" -ne "$($script:FixedDetectKey)" -or "$($State.Key)" -ne (Get-HMFixedKey)) { return }
+    $r = ConvertFrom-HMFixedResult $Raw
+    if (-not $r.Ok) { Out-Console "Programm-Module: Daten am Quell-PC nicht pruefbar - alle Module bleiben sichtbar" 'Info'; return }
+    $changed = Set-HMAbsentModules @($r.Absent | Where-Object { $id = $_; @(Get-HMFixedProgramModules | Where-Object { "$($_.Id)" -eq $id }).Count })
+    if ($changed -and @($script:AbsentModuleIds).Count) {
+        $names = @($script:AbsentModuleIds | ForEach-Object { $id = $_; $m = @($script:Modules | Where-Object { "$($_.Id)" -eq $id })[0]; if ($m) { "$($m.Name)" } else { $id } })
+        Out-Console ("Ohne Daten bei {0} ausgeblendet: {1}" -f "$($State.Who)", ($names -join ', ')) 'Info'
+    }
+    # Grund nennen, wenn Module nur wegen der nicht lesbaren Ordner-Umleitung sichtbar bleiben (Registry des Benutzers nicht geladen)
+    if ($r.UsfRead -eq $false -and $r.Unknown) {
+        Out-Console ("Programm-Module: Ordner-Umleitung von {0} nicht lesbar (meist: Benutzer nicht angemeldet) - Module mit Daten unter AppData bleiben sichtbar" -f "$($State.Who)") 'Info'
+    } elseif (-not $r.Present -and -not @($r.Absent).Count) {
+        Out-Console "Programm-Module: Daten am Quell-PC nicht pruefbar - alle Module bleiben sichtbar" 'Info'
+    }
+}
+# Prueft im Hintergrund (nie im UI-Thread). Ohne -Force nur, wenn sich PC oder Benutzer geaendert haben. Mit -Force auch bei gleichem
+# Schluessel (Verbinden, Katalog bearbeitet), ausser es laeuft schon eine Pruefung dafuer.
+function Start-HMFixedDetect([switch]$Force) {
+    if (-not $ui -or -not $ui.pnlBackupModules) { return }
+    $key = Get-HMFixedKey
+    if (-not $Force -and $key -eq $script:FixedDetectKey) { return }
+    if ($Force -and $key -eq $script:FixedDetectPending) { return }
+    # anderer PC/Benutzer: erst wieder wie bisher anzeigen (nichts vorzeitig ausblenden), das Ergebnis kommt spaeter
+    if ($key -ne $script:FixedDetectKey) { [void](Set-HMAbsentModules @()) }
+    $script:FixedDetectKey = $key
+    $p = Get-SelectedProfile
+    $mods = @(Get-HMFixedProgramModules)
+    if (-not $p -or $p.NoProfile -or -not $p.SID -or -not $mods.Count) { $script:FixedDetectPending = ''; return }   # ohne Profil gibt es nichts zu pruefen
+    $comp = Get-TargetComputer
+    $data = @(foreach ($m in $mods) { [pscustomobject]@{ Id = "$($m.Id)"; Items = @(foreach ($i in @($m.Items | Where-Object { $_ })) { [pscustomobject]@{ Type = "$($i.Type)"; Path = "$($i.Path)" } }) } })
+    $script:FixedDetectPending = $key
+    Invoke-AsyncCommand -ScriptBlock {
+        param($eng, $comp, $cred, $sid, $pp, $mods)
+        . $eng
+        $c = @{ Computer = $comp; IsRemote = -not (Test-HMIsLocal $comp); Credential = $cred }
+        try { $tenv = Get-HMTargetEnv $c $sid $pp } catch { return "FEHLER: $($_.Exception.Message)" }
+        "USF|$([bool]$tenv['USF_READ'])"
+        foreach ($m in @($mods)) { "$($m.Id)|$(Get-HMModulePresence -Ctx $c -TEnv $tenv -Module $m)" }   # ob AppData umgeleitet ist, sagt $tenv.USF_READ (im Lauf gelesen), nicht der Profilzustand beim Verbinden
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp), "$($p.SID)", "$($p.LocalPath)", $data) -TimeoutSec $script:FixedDetectSec -State @{ Key = $key; Who = "$($p.Account)" } -OnComplete {
+        param($r, $st)
+        Complete-HMFixedDetect $r $st
+    }
+}
+
 # Backup-Modulliste neu aufbauen (eingeblendete Katalog-Module), Haken behalten
 function Update-BackupPanelKeepChecks([string[]]$Check = @()) {
     $keep = @{}
     foreach ($k in $script:BackupChecks.Keys) { $keep[$k] = [bool]$script:BackupChecks[$k].IsChecked }
-    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds
+    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds -Hide $script:AbsentModuleIds
     foreach ($k in @($script:BackupChecks.Keys)) {
         if ($keep.ContainsKey($k)) { $script:BackupChecks[$k].IsChecked = $keep[$k] }
         if ($Check -contains $k) { $script:BackupChecks[$k].IsChecked = $true }

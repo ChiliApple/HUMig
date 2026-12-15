@@ -758,7 +758,7 @@ self.addEventListener('notificationclick', function (e) {
 self.addEventListener('fetch', function (e) {
   var u = new URL(e.request.url);
   // Daten nie zwischenspeichern; nur die Seitenhuelle (zuerst Netz, offline aus dem Speicher)
-  if (u.origin !== location.origin || u.pathname.indexOf('/api/') === 0 || u.pathname === '/ca.cer' || e.request.method !== 'GET') { return; }
+  if (u.origin !== location.origin || u.pathname.indexOf('/api/') === 0 || u.pathname.indexOf('/report/') === 0 || u.pathname === '/ca.cer' || e.request.method !== 'GET') { return; }
   e.respondWith(fetch(e.request).then(function (r) {
     if (r && r.ok && SHELL.indexOf(u.pathname) >= 0) { var cp = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, cp); }); }
     return r;

@@ -82,7 +82,7 @@ function Start-HMInventory([bool]$WithSoftware, [string[]]$Hosts = @()) {
             foreach ($h in $remote) { if (-not $seen.ContainsKey($h.ToUpper())) { $out.Add([pscustomobject]@{ Ziel = $h; Fehler = $(if ($errs.ContainsKey($h.ToUpper())) { $errs[$h.ToUpper()] } else { 'keine Antwort' }) }) } }
         }
         $out.ToArray()
-    } -ArgumentList @($list, $script:RemoteCred, $script:RS_Inventory.ToString(), $WithSoftware) -TimeoutSec 900 -State @{ Sw = $WithSoftware; Count = $list.Count } -OnComplete {
+    } -ArgumentList @($list, (Get-HMCredForAll $list), $script:RS_Inventory.ToString(), $WithSoftware) -TimeoutSec 900 -State @{ Sw = $WithSoftware; Count = $list.Count } -OnComplete {
         param($r, $st)
         if ("$r" -match '^FEHLER' -and -not ($r -is [System.Array])) { Out-Console "Inventar: $r" 'Error'; return }
         $cols = @('Ziel', 'Status', 'Computer', 'Hersteller', 'Modell', 'Seriennummer', 'BIOS', 'Windows', 'Version', 'Build', 'CPU', 'RAM_GB', 'C_GB', 'C_frei_GB', 'Datentraeger', 'BitLocker', 'TPM', 'SecureBoot', 'Beitritt', 'Domaene', 'IP', 'MAC', 'Angemeldet', 'Letzter_Start')

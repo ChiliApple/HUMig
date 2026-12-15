@@ -1042,11 +1042,11 @@ $ui.btnOpenRoot.Add_Click({ $r = Get-BackupRoot; if (Test-Path -LiteralPath $r) 
 function New-Brush([string]$Hex) { return (Get-ConsoleBrush $Hex) }
 $script:ModuleSizeLbl = @{}
 function Build-ModulePanel {
-    param($Panel, [hashtable]$Store, [switch]$Restore, [string[]]$Extra = @())
+    param($Panel, [hashtable]$Store, [switch]$Restore, [string[]]$Extra = @(), [string[]]$Hide = @())
     $Panel.Children.Clear(); $Store.Clear()
     if (-not $Restore) { $script:ModuleSizeLbl = @{} }
     foreach ($g in $script:Groups) {
-        $mods = @($script:Modules | Where-Object { $_.Group -eq $g -and ($_.Show -ne $false -or $Extra -contains $_.Id) -and (-not $script:UserMode -or (Test-HMModuleUserOk $_)) })
+        $mods = @($script:Modules | Where-Object { $_.Group -eq $g -and ($_.Show -ne $false -or $Extra -contains $_.Id) -and ($Hide -notcontains "$($_.Id)") -and (-not $script:UserMode -or (Test-HMModuleUserOk $_)) })
         if (-not $mods.Count) { continue }
         $b = New-Object System.Windows.Controls.Border
         $b.Background = New-Brush '#FF181825'; $b.CornerRadius = [System.Windows.CornerRadius]::new(6)
@@ -1229,7 +1229,17 @@ function Save-HMOwnPresets([object[]]$Presets) {
     Write-JsonFile $mp ([pscustomobject]$h) 8
     return $true
 }
-function Get-HMCheckedBackupIds { return @($script:BackupChecks.Keys | Where-Object { $script:BackupChecks[$_].IsChecked -eq $true } | ForEach-Object { "$_" } | Sort-Object) }
+# Ausgeblendete feste Programm-Module (heute ohne Daten am Quell-PC), die die gewaehlte Vorlage enthaelt (auch 'Komplett' = '*'):
+# sie sind nur nicht sichtbar, nicht abgewaehlt. Vorlage und Zeitplan behalten sie, damit spaeter entstehende Daten gesichert werden.
+function Get-HMHiddenPresetIds {
+    return @(@($script:AbsentModuleIds | Where-Object { $_ }) | Where-Object { Test-HMPresetIncludes "$_" } | ForEach-Object { "$_" })
+}
+# Angehakte Module fuer das Speichern einer Vorlage, dazu die ausgeblendeten Module der Vorlage (Get-HMHiddenPresetIds)
+function Get-HMCheckedBackupIds {
+    $ids = @($script:BackupChecks.Keys | Where-Object { $script:BackupChecks[$_].IsChecked -eq $true } | ForEach-Object { "$_" })
+    $ids += @(Get-HMHiddenPresetIds)
+    return @($ids | Select-Object -Unique | Sort-Object)
+}
 # Vorlage speichern/umbenennen/loeschen, danach neu laden und $Select waehlen
 function Complete-HMPresetChange([object[]]$Own, [string]$Select) {
     if (-not (Save-HMOwnPresets $Own)) { return }
@@ -1725,6 +1735,8 @@ function Get-HMUsedBackupConflict([string[]]$Paths) {
 # gewaehlt, ohne Benutzerliste - die Benutzer des bisherigen PCs werden verworfen, nichts kann sich mischen.
 function Select-HMFieldTarget([string]$Action) {
     $f = Get-HMFieldComputer
+    # gespeicherte Anmeldedaten dieses PCs verwenden, die eines anderen PCs nicht mitnehmen (wie beim Verbinden)
+    Use-HMSavedCredForConnect $f
     Save-HMUserMemory   # beim Zurueckverbinden auf den bisherigen PC ist derselbe Benutzer wieder gewaehlt
     $script:ConnectSeq++
     $script:Target = @{ Computer = $f; Connected = $false; Connecting = $false; Chosen = $true; Seq = $script:ConnectSeq }
@@ -1801,6 +1813,8 @@ function Update-SidLabel {
     Update-RestoreTargetLabel
     Show-ModuleSizes
     Update-IncrementalInfo
+    # feste Programm-Module: bei anderem PC/Benutzer neu pruefen (Hintergrund, nur bei geaendertem Schluessel)
+    if (Get-Command Start-HMFixedDetect -ErrorAction SilentlyContinue) { try { Start-HMFixedDetect } catch { } }
 }
 $ui.lblSid.Add_MouseLeftButtonUp({ $p = Get-SelectedProfile; if ($p -and $p.SID) { [System.Windows.Clipboard]::SetText("$($p.SID)"); Out-Console "SID kopiert: $($p.SID)" 'Success' } })
 $ui.cmbUser.Add_SelectionChanged({ $script:Window.Dispatcher.BeginInvoke([action]{ Update-SidLabel }) | Out-Null })
@@ -1816,7 +1830,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     if ($script:UserMode) {
         # Benutzer-Modus: nur das eigene Profil auf diesem PC (keine Profil-Abfrage anderer Benutzer)
         $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-        $ui.cmbComputer.Text = $env:COMPUTERNAME; $script:RemoteCred = $null
+        $ui.cmbComputer.Text = $env:COMPUTERNAME; $script:RemoteCred = $null; $script:HMCredFor = ''
         $script:Profiles = @([pscustomobject]@{ SID = $id.User.Value; LocalPath = $env:USERPROFILE; Folder = (Split-Path $env:USERPROFILE -Leaf)
             Account = $id.Name; Loaded = $true; Interactive = $true; LastUse = (Get-Date).ToString('yyyy-MM-dd HH:mm') })
         $script:Target = @{ Computer = $env:COMPUTERNAME; Connected = $true; Connecting = $false; Seq = $script:ConnectSeq }
@@ -1839,6 +1853,8 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
     $same = [bool]($old -and (Test-HMSameComputer $comp "$($old.Computer)"))
     # anderer PC: gehaltene Verbindung zum bisherigen trennen
     if (-not $same) { Close-HMHeldShare }
+    # gespeicherte Anmeldedaten fuer diesen PC (Anmeldeinformationsverwaltung) verwenden, fremde aus dem Speicher nicht mitnehmen
+    Use-HMSavedCredForConnect $comp
     $seq = $script:ConnectSeq
     $script:Target = @{ Computer = $comp; Connected = $false; Connecting = $true; Seq = $seq }
     Set-ConnectStatus "Verbinde mit $comp ..." '#FFF9E2AF'
@@ -1871,7 +1887,7 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             }
         } catch { }
         [pscustomobject]$out
-    } -ArgumentList @($script:Engine, $comp, $script:RemoteCred) -TimeoutSec 90 -State @{ Comp = $comp; Seq = $seq } -OnComplete {
+    } -ArgumentList @($script:Engine, $comp, (Get-HMCredFor $comp)) -TimeoutSec 90 -State @{ Comp = $comp; Seq = $seq; User = [bool]($FromField -or $NoMemory) } -OnComplete {
         param($r, $st)
         $comp = $st.Comp
         # inzwischen wird ein anderer PC verbunden (oder derselbe neu): diese Antwort ist veraltet und wird verworfen.
@@ -1886,25 +1902,26 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
             # (hoechstens 3 Mal hintereinander fuer denselben PC, Abbrechen beendet)
             if (Test-HMAskCredential $comp "$($r.Error)") {
                 $script:HMCredAsk[$comp.ToUpper()] = 1 + [int]$script:HMCredAsk[$comp.ToUpper()]
-                $c = Request-HMRemoteCred $comp "$(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'Zugriff' } else { 'Anmeldung' }) auf $comp $(if ("$($r.Error)" -match '(?i)Zugriff verweigert|Access is denied|0x80070005') { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $comp eingeben. HUMig verwendet sie, bis es beendet wird."
+                $c = Request-HMRemoteCred $comp (Get-HMCredPromptText $comp "$($r.Error)")
                 # waehrend das Fenster offen war, kann ein anderes Verbinden oder ein Vorgang gestartet sein - dann nicht neu verbinden
                 if ($c -and (Test-HMConnectCurrent $st.Seq $script:ConnectSeq) -and -not (Test-HMBackupRestoreRunning)) {
                     Close-HMHeldShare; $script:HMUserExplorerDone = @{}
-                    $script:RemoteCred = $c
+                    $script:RemoteCred = $c; $script:HMCredFromStore = ''; $script:HMCredFor = "$comp".Trim().ToUpper()
                     Out-Console "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung) - verbinde neu ..." 'Info'; Connect-Target -NoMemory
-                }
+                } else { $script:HMCredSavePending = $null }   # Anmeldedaten verworfen (anderes Verbinden, laufender Vorgang): Speicher-Entscheidung gilt nicht mehr
             }
             return
         }
         if ($script:HMCredAsk) { $script:HMCredAsk.Remove($comp.ToUpper()) }
         # Verbindung mit den Anmeldedaten halten, damit auch Explorer und Ordnerdialoge (\\PC\C$) sie nutzen
         # nur wenn C$ eben erreichbar war (sonst wartete das Fenster auf den Verbindungs-Timeout, z.B. Port 445 gesperrt)
-        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp) -and $r.Smb) { $hs = Open-HMHeldShare $comp $script:RemoteCred; if ($hs) { Out-Console "   $hs" 'Warning' } } else { Close-HMHeldShare }
+        if ($script:RemoteCred -and -not (Test-HMIsLocal $comp) -and $r.Smb) { $hs = Open-HMHeldShare $comp (Get-HMCredFor $comp); if ($hs) { Out-Console "   $hs" 'Warning' } } else { Close-HMHeldShare }
         # Benutzername (nie das Kennwort) fuer diesen PC merken, damit die naechste Abfrage ihn vorschlaegt
         if ($script:RemoteCred -and -not (Test-HMIsLocal $comp)) { Save-HMCredUser $comp "$($script:RemoteCred.UserName)" }
+        Complete-HMCredSave $comp
         $script:Profiles = @($r.Profiles)
         # Profil des Kontos, mit dem HUMig selbst verbunden ist: dessen Registry ist nur durch diese Verbindung geladen
-        Set-HMConnectionProfile $script:Profiles $comp $script:RemoteCred "$($r.ConnSid)"
+        Set-HMConnectionProfile $script:Profiles $comp (Get-HMCredFor $comp) "$($r.ConnSid)"
         foreach ($cp in @($script:Profiles | Where-Object { $_.ByConnection })) { Out-Console "   Registry von $($cp.Account) ist nur durch die Verbindung von HUMig geladen - gilt nicht als angemeldet" 'Info' }
         $script:Target.Connected = $true
         foreach ($p in $script:Profiles) { [void]$ui.cmbUser.Items.Add((Format-ProfileEntry $p)) }
@@ -1937,6 +1954,8 @@ function Connect-Target([switch]$FromField, [switch]$NoMemory) {
         Update-SidLabel
         # Programm-Katalog: installierte Programme erkennen, passende Module einblenden
         if ($null -eq $r.WinRM -or $r.WinRM) { Start-HMAppDetect }
+        # Explorer: nach eigenem Klick auf Verbinden einmal je PC fragen, wie er an die Anmeldedaten kommt (nur angehoben, mit Anmeldedaten, nicht lokal)
+        if (Test-HMAskExplorerAtConnect $st.User $comp) { try { [void](Request-HMExplorerAccess $comp) } catch { Out-Console "Explorer-Frage: $($_.Exception.Message)" 'Warning' } }
     }
 }
 $ui.btnConnect.Add_Click({ Connect-Target -FromField })
@@ -1966,8 +1985,91 @@ function Save-HMCredUser([string]$Comp, [string]$User) {
     $m[$k] = "$User"
     try { Write-JsonFile (Join-Path $script:ConfigDir 'remote_users.json') ([pscustomobject]$m) } catch { }
 }
+# Fragt Anmeldedaten ab, mit Haken "in der Anmeldeinformationsverwaltung speichern" (vorbelegt, wenn fuer diesen PC schon etwas gespeichert ist).
+# Die Wahl merkt sich HUMig in $script:HMCredSavePending und setzt sie erst nach dem naechsten ERFOLGREICHEN Verbinden um (Complete-HMCredSave).
 function Request-HMRemoteCred([string]$Comp, [string]$Text) {
-    return (Show-HMCredentialBox -Owner $script:Window -Title "Anmeldedaten fuer $Comp" -Text $Text -UserName (Get-HMCredUserHint $Comp))
+    $k = "$Comp".Trim().ToUpper()
+    $own = ''; try { $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }
+    $had = $false; try { $had = [bool](Read-HMSavedCred $k) } catch { }
+    $saveText = "In der Anmeldeinformationsverwaltung von $own fuer $Comp speichern - HUMig fragt dann nicht mehr"
+    $r = Show-HMCredentialBox -Owner $script:Window -Title "Anmeldedaten fuer $Comp" -Text $Text -UserName (Get-HMCredUserHint $Comp) -SaveText $saveText -SaveChecked $had
+    if (-not $r) { return $null }
+    if ($r -is [System.Management.Automation.PSCredential]) { $cred = $r; $sv = $had } else { $cred = $r.Credential; $sv = [bool]$r.Save }
+    if (-not $cred) { return $null }
+    $script:HMCredSavePending = @{ Comp = $k; Save = $sv; Cred = $cred }   # an das Anmeldedaten-Objekt gebunden: ersetzt etwas sie (AD-Anmeldung, anderer PC), wird nichts gespeichert
+    return $cred
+}
+# Text der automatischen Abfrage nach einem Fehlschlag. Kamen die Anmeldedaten aus der Anmeldeinformationsverwaltung, sagt er das.
+function Get-HMCredPromptText([string]$Comp, [string]$ErrorText) {
+    $denied = ("$ErrorText" -match '(?i)Zugriff verweigert|Access is denied|0x80070005')
+    $head = "$(if ($denied) { 'Zugriff' } else { 'Anmeldung' }) auf $Comp $(if ($denied) { 'verweigert' } else { 'abgelehnt (Benutzer oder Kennwort)' })"
+    if ($script:RemoteCred -and $script:HMCredFromStore -and $script:HMCredFromStore -eq "$Comp".Trim().ToUpper()) {
+        return "$head.`n`nDie gespeicherten Anmeldedaten fuer $Comp (Konto $($script:RemoteCred.UserName)) haben nicht funktioniert, vermutlich wurde das Kennwort geaendert.`n`nAnmeldedaten eines Administrators von $Comp eingeben. Mit gesetztem Haken ersetzen sie die gespeicherten, ohne Haken wird der gespeicherte Eintrag nach erfolgreicher Anmeldung geloescht. HUMig verwendet sie, bis es beendet wird."
+    }
+    return "$head$(if ($script:RemoteCred) { " (Konto $($script:RemoteCred.UserName))" } else { ' (mit deinem eigenen Konto)' }).`n`nAnmeldedaten eines Administrators von $Comp eingeben. HUMig verwendet sie, bis es beendet wird."
+}
+# Beim Verbinden: gespeicherte Anmeldedaten fuer diesen PC verwenden, wenn noch keine gesetzt sind (nie lokal, nie im Benutzer-Modus).
+# Anmeldedaten, die aus dem Speicher fuer einen ANDEREN PC kamen, werden nicht weiterverwendet; eingetippte bleiben wie bisher.
+$script:HMCredFromStore = ''
+$script:HMCredSavePending = $null
+# PC, fuer den die EINGETIPPTEN Anmeldedaten abgefragt wurden (leer = unbekannt, z.B. AD-Anmeldung): ein gespeicherter Eintrag des neuen PCs hat Vorrang
+$script:HMCredFor = ''
+function Use-HMSavedCredForConnect([string]$Comp) {
+    $k = "$Comp".Trim().ToUpper()
+    $canStore = [bool]($k -and -not $script:UserMode -and -not (Test-HMIsLocal $Comp))
+    if (-not $script:RemoteCred) { $script:HMCredFromStore = ''; $script:HMCredFor = '' }
+    elseif ($script:HMCredFromStore -and $script:HMCredFromStore -ne $k) { $script:RemoteCred = $null; $script:HMCredFromStore = ''; $script:HMCredFor = '' }
+    elseif (-not $script:HMCredFromStore -and "$($script:HMCredFor)" -and "$($script:HMCredFor)" -ne $k -and $canStore) {
+        # eingetippte Anmeldedaten gehoeren zu einem anderen PC: gibt es fuer diesen PC einen gespeicherten Eintrag, gilt er; sonst bleiben sie wie bisher
+        $sc = $null; try { $sc = Read-HMSavedCred $k } catch { }
+        if ($sc) {
+            Out-Console "Gespeicherte Anmeldedaten fuer $k (Konto $($sc.UserName)) haben Vorrang vor den eingegebenen fuer $($script:HMCredFor)" 'Info'
+            $script:RemoteCred = $sc; $script:HMCredFromStore = $k; $script:HMCredFor = ''
+            $script:HMCredSavePending = $null
+            return
+        }
+    }
+    # Speicher-Entscheidung gehoert zu den Anmeldedaten, bei denen sie gewaehlt wurde: sind sie ersetzt oder weg, verfaellt sie
+    if ($script:HMCredSavePending -and -not [object]::ReferenceEquals($script:HMCredSavePending.Cred, $script:RemoteCred)) { $script:HMCredSavePending = $null }
+    if ($script:RemoteCred -or -not $canStore) { return }
+    $c = $null; try { $c = Read-HMSavedCred $k } catch { }
+    if ($c) {
+        $script:RemoteCred = $c; $script:HMCredFromStore = $k
+        Out-Console "Anmeldedaten fuer $k aus der Anmeldeinformationsverwaltung (Konto $($c.UserName))" 'Info'
+    }
+}
+# Text nach Abbrechen im Fenster der Anmeldedaten (Rechtsklick auf Verbinden): gibt es einen gespeicherten Eintrag fuer den PC, wird er beim naechsten Verbinden wieder verwendet
+function Get-HMCredCancelText([string]$Comp) {
+    $has = $false; try { $has = [bool](Read-HMSavedCred "$Comp".Trim().ToUpper()) } catch { }
+    if ($has) { return "Remote-Anmeldedaten entfernt - beim naechsten Verbinden mit $Comp werden die gespeicherten Anmeldedaten verwendet" }
+    return 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet'
+}
+# Nach erfolgreichem Verbinden: die beim Abfragen gewaehlte Speicher-Entscheidung umsetzen (nie nach einem Fehlschlag)
+function Complete-HMCredSave([string]$Comp) {
+    $p = $script:HMCredSavePending
+    if (-not $p) { return }
+    $k = "$Comp".Trim().ToUpper()
+    if ("$($p.Comp)" -ne $k) { return }
+    $script:HMCredSavePending = $null
+    if ((Test-HMIsLocal $Comp) -or -not $script:RemoteCred) { return }
+    # nur die Anmeldedaten speichern, die beim Abfragen eingegeben wurden (nicht AD-Anmeldedaten oder Eintraege eines anderen PCs)
+    if (-not [object]::ReferenceEquals($p.Cred, $script:RemoteCred)) { return }
+    if ($p.Save) {
+        if ($script:HMCredFromStore -eq $k) { return }
+        $err = "$(Save-HMSavedCred $k $script:RemoteCred)"
+        if ($err) { Out-Console "Anmeldedaten fuer $k konnten nicht gespeichert werden: $err" 'Warning' }
+        else {
+            # ab jetzt gelten sie wie gespeicherte: nur fuer diesen PC (sonst ginge das Kennwort in dieser Sitzung an andere PCs)
+            $script:HMCredFromStore = $k
+            Out-Console "Anmeldedaten fuer $k gespeichert (Konto $($script:RemoteCred.UserName)) - HUMig fragt dafuer nicht mehr" 'Success'
+        }
+    } else {
+        $had = $null; try { $had = Read-HMSavedCred $k } catch { }
+        if ($had) {
+            if (Remove-HMSavedCred $k) { Out-Console "Gespeicherte Anmeldedaten fuer $k entfernt" 'Info' }
+            else { Out-Console "Gespeicherte Anmeldedaten fuer $k konnten nicht entfernt werden" 'Warning' }
+        }
+    }
 }
 # Nach Anmeldedaten fragen? Nur an einem anderen PC, nur bei "Zugriff verweigert", hoechstens 3 Mal hintereinander je PC
 $script:HMCredAsk = @{}
@@ -1980,10 +2082,12 @@ $ui.btnConnect.Add_MouseRightButtonUp({
     $c = Request-HMRemoteCred (Get-HMFieldComputer) "Anmeldedaten fuer $(Get-HMFieldComputer). HUMig verwendet sie, bis es beendet wird.`n`nAbbrechen = eigene Anmeldung verwenden."
     # andere Anmeldedaten: die mit den alten gehaltene Verbindung trennen (sonst liefe SMB weiter mit dem alten Konto)
     Close-HMHeldShare; $script:HMUserExplorerDone = @{}
-    $script:RemoteCred = $c
-    Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung)" } else { 'Remote-Anmeldedaten entfernt - eigene Anmeldung wird verwendet' }) 'Info'
+    $script:RemoteCred = $c; $script:HMCredFromStore = ''; $script:HMCredFor = $(if ($c) { "$(Get-HMFieldComputer)".Trim().ToUpper() } else { '' })
+    # Abbrechen: auch eine fruehere Wahl "speichern" bzw. "nicht mehr speichern" gilt nicht mehr
+    if (-not $c) { $script:HMCredSavePending = $null }
+    Out-Console $(if ($c) { "Remote-Anmeldedaten: $($c.UserName) (nur diese Sitzung$(if ($script:HMCredSavePending) { ', Speichern nach dem naechsten erfolgreichen Verbinden' }))" } else { $(Get-HMCredCancelText (Get-HMFieldComputer)) }) 'Info'
 })
-$ui.btnLocal.Add_Click({ $ui.cmbComputer.Text = $env:COMPUTERNAME; $script:RemoteCred = $null; Connect-Target -FromField })
+$ui.btnLocal.Add_Click({ $ui.cmbComputer.Text = $env:COMPUTERNAME; $script:RemoteCred = $null; $script:HMCredFromStore = ''; $script:HMCredFor = ''; Connect-Target -FromField })
 $ui.cmbComputer.Add_KeyDown({ if ($_.Key -eq 'Return') { Connect-Target -FromField } })
 # Anzeige "verbunden mit" sofort nachziehen, wenn sich der Text im Feld aendert (Tippen oder Auswahl aus der Liste)
 $ui.cmbComputer.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [System.Windows.Controls.TextChangedEventHandler]{ Update-HMTargetLabel })
@@ -2171,7 +2275,7 @@ function Get-BackupOptions {
 function New-BaseCtx {
     $p = Get-SelectedProfile
     return @{
-        ToolVersion = $script:Version; ToolRoot = $script:AppRoot; Computer = (Get-TargetComputer); Credential = $script:RemoteCred; UserMode = [bool]$script:UserMode
+        ToolVersion = $script:Version; ToolRoot = $script:AppRoot; Computer = (Get-TargetComputer); Credential = (Get-HMCredFor (Get-TargetComputer)); UserMode = [bool]$script:UserMode
         UserSid = $p.SID; ProfilePath = $p.LocalPath; UserFolder = $p.Folder; Account = $p.Account
         Settings = $script:Settings; Exceptions = $script:Exceptions; Threads = [int]$ui.cmbThreads.SelectedItem
         BackupRoot = (Get-BackupRoot); Options = (Get-BackupOptions); AppCatalog = @($script:AppCatalog)
@@ -2374,7 +2478,7 @@ $ui.btnPrecheck.Add_Click({
             } catch { }
         }
         $o -join "`n"
-    } -ArgumentList @($script:Engine, $ctx.Computer, $script:RemoteCred, $p.SID, $p.LocalPath, $procSpec, [bool]$script:UserMode) -TimeoutSec 90 -OnComplete {
+    } -ArgumentList @($script:Engine, $ctx.Computer, (Get-HMCredFor $ctx.Computer), $p.SID, $p.LocalPath, $procSpec, [bool]$script:UserMode) -TimeoutSec 90 -OnComplete {
         param($r)
         foreach ($l in ("$r" -split "`n")) {
             if (-not $l.Trim()) { continue }
@@ -3051,7 +3155,7 @@ function Open-HMLink([string]$Url, [bool]$CopySerial) {
         } catch { $err += "WMI: $($_.Exception.Message)" }
         finally { if ($cs) { Remove-CimSession $cs -ErrorAction SilentlyContinue } }
         "FEHLER|$(($err -join ' / ') -replace '[\r\n]+', ' ')"
-    } -ArgumentList @($comp, $script:RemoteCred) -TimeoutSec 90 -State @{ Url = $Url; Copy = $CopySerial; Comp = $comp } -OnComplete {
+    } -ArgumentList @($comp, (Get-HMCredFor $comp)) -TimeoutSec 90 -State @{ Url = $Url; Copy = $CopySerial; Comp = $comp } -OnComplete {
         param($r, $st)
         $t = "$r"
         if ($t -like 'OK|*') { Open-HMLinkNow $st.Url $st.Copy $t.Substring(3) $st.Comp; return }
@@ -3106,7 +3210,7 @@ $script:EditTimer.Add_Tick({
     Import-AppConfig
     if ($script:ConfigErrors.Count) { foreach ($e in $script:ConfigErrors) { Out-Console "Konfigurationsfehler: $e" 'Error' } }
     else { foreach ($c in $closed) { Out-Console "$($c.Name) neu geladen" 'Success' } }
-    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds
+    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds -Hide $script:AbsentModuleIds
     Build-ModulePanel $ui.pnlRestoreModules $script:RestoreChecks -Restore -Extra $script:RestoreExtraIds
     Update-PresetList
     Show-ModuleSizes
@@ -3114,7 +3218,7 @@ $script:EditTimer.Add_Tick({
     Update-BackupList
 })
 function Update-UiFromConfig {
-    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds
+    Build-ModulePanel $ui.pnlBackupModules $script:BackupChecks -Extra $script:DetectedModuleIds -Hide $script:AbsentModuleIds
     Build-ModulePanel $ui.pnlRestoreModules $script:RestoreChecks -Restore -Extra $script:RestoreExtraIds
     Update-PresetList
     Set-OptionDefaults

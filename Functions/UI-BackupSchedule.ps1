@@ -175,6 +175,14 @@ function New-HMBackupSchedule {
     }
     $mods = @(Get-BackupModules)
     if (-not $mods.Count) { Out-Console 'Zeitplan: keine Module gewaehlt.' 'Warning'; return }
+    # ausgeblendete feste Programm-Module der Vorlage (heute ohne Daten) gehoeren in den Zeitplan: entstehen die Daten spaeter, werden sie gesichert
+    $hidIds = @(Get-HMHiddenPresetIds)
+    $have = @($mods | ForEach-Object { "$($_.Id)" })
+    $hidMods = @($script:Modules | Where-Object { $hidIds -contains "$($_.Id)" -and $have -notcontains "$($_.Id)" })
+    if ($hidMods.Count) {
+        $mods += $hidMods
+        Out-Console "Zeitplan: $(@($hidMods | ForEach-Object { $_.Name }) -join ', ') heute ohne Daten (ausgeblendet), laut Vorlage trotzdem im Zeitplan" 'Info'
+    }
     $elev = Test-HMBsElevated
     if (-not $elev) {
         $bad = @($mods | Where-Object { -not (Test-HMModuleUserOk $_) })
