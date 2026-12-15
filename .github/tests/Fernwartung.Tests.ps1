@@ -764,6 +764,11 @@ Describe 'Explorer: Anmeldekonsole unter dem Desktop-Benutzer' {
         $script:Asked.Count | Should -Be 0
         $script:Started.Count | Should -Be 1
     }
+    It 'Klammern im Namen oder Benutzer gehen nicht in die Konsole, im Pfad schon (Program Files (x86))' {
+        $fn = (Get-FwFunction (Get-FwAst 'Functions\Tools-Multi.ps1') 'Start-HMUserExplorer')
+        $fn | Should -Match ([regex]::Escape('"$Server$user" -match ''[()]'''))
+        $fn | Should -Not -Match ([regex]::Escape('"$Server$user$Path" -match ''[()]'''))
+    }
     It 'Dateien werden beim Beenden entfernt, die Liste gemerkter PCs ist nicht im Repo' {
         Open-HMDrivePath '\\PC-TEST.lan\C$'
         $f = (Get-FwCmd).F

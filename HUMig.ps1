@@ -1229,15 +1229,15 @@ function Save-HMOwnPresets([object[]]$Presets) {
     Write-JsonFile $mp ([pscustomobject]$h) 8
     return $true
 }
-# Angehakte Module fuer das Speichern einer Vorlage. Ausgeblendete feste Programm-Module (ohne Daten am Quell-PC), die die gewaehlte
-# Vorlage ausdruecklich nennt, bleiben in der Vorlage erhalten (sie sind nur nicht sichtbar, nicht abgewaehlt).
+# Ausgeblendete feste Programm-Module (heute ohne Daten am Quell-PC), die die gewaehlte Vorlage enthaelt (auch 'Komplett' = '*'):
+# sie sind nur nicht sichtbar, nicht abgewaehlt. Vorlage und Zeitplan behalten sie, damit spaeter entstehende Daten gesichert werden.
+function Get-HMHiddenPresetIds {
+    return @(@($script:AbsentModuleIds | Where-Object { $_ }) | Where-Object { Test-HMPresetIncludes "$_" } | ForEach-Object { "$_" })
+}
+# Angehakte Module fuer das Speichern einer Vorlage, dazu die ausgeblendeten Module der Vorlage (Get-HMHiddenPresetIds)
 function Get-HMCheckedBackupIds {
     $ids = @($script:BackupChecks.Keys | Where-Object { $script:BackupChecks[$_].IsChecked -eq $true } | ForEach-Object { "$_" })
-    $hid = @($script:AbsentModuleIds | Where-Object { $_ })
-    if ($hid.Count) {
-        $pre = $null; try { $pre = Get-HMPreset "$($ui.cmbPreset.SelectedItem)" } catch { }
-        if ($pre) { $ids += @(@($pre.Modules) | Where-Object { $hid -contains "$_" } | ForEach-Object { "$_" }) }
-    }
+    $ids += @(Get-HMHiddenPresetIds)
     return @($ids | Select-Object -Unique | Sort-Object)
 }
 # Vorlage speichern/umbenennen/loeschen, danach neu laden und $Select waehlen

@@ -29,6 +29,7 @@ BeforeAll {
     $src = @()
     foreach ($n in @('Initialize-HMFsMove', 'Resolve-HMToken', 'Convert-HMPath', 'Invoke-HMPathProbe', 'Get-HMItemPresence', 'Resolve-HMPresenceState', 'Get-HMModulePresence', 'Invoke-HMTarget', 'Get-HMTargetEnv')) { $src += Get-FwFunction $script:EngAst $n }
     foreach ($n in @('Get-HMFixedKey', 'Get-HMFixedProgramModules', 'Test-HMPresetIncludes', 'Set-HMAbsentModules', 'ConvertFrom-HMFixedResult', 'Complete-HMFixedDetect', 'Start-HMFixedDetect')) { $src += Get-FwFunction $script:AppAst $n }
+    $src += Get-FwFunction $script:MainAst 'Get-HMHiddenPresetIds'
     $src += Get-FwFunction $script:MainAst 'Get-HMCheckedBackupIds'
     . ([scriptblock]::Create(($src -join "`n")))
     $script:Engine = Join-Path $script:Root 'Functions\Migration-Engine.ps1'
@@ -392,6 +393,19 @@ Describe 'Ausblenden, Haken, Vorlage, Antworten' {
         Get-HMCheckedBackupIds | Should -Be @('IPhone', 'Profile')
         $script:ui.cmbPreset.SelectedItem = 'Standard'
         Get-HMCheckedBackupIds | Should -Be @('Profile')
+    }
+    It 'Komplett: ausgeblendete Module bleiben in der gespeicherten Vorlage (Befund B1)' {
+        $script:AbsentModuleIds = @('IPhone', 'KeePass')
+        $script:BackupChecks = @{ Profile = [pscustomobject]@{ IsChecked = $true } }
+        $script:ui.cmbPreset.SelectedItem = 'Komplett'
+        Get-HMCheckedBackupIds | Should -Be @('IPhone', 'KeePass', 'Profile')
+        @(Get-HMHiddenPresetIds) | Should -Be @('IPhone', 'KeePass')
+        $script:ui.cmbPreset.SelectedItem = 'Standard'
+        @(Get-HMHiddenPresetIds).Count | Should -Be 0
+    }
+    It 'Zeitplan nimmt die ausgeblendeten Module der Vorlage mit' {
+        $s = [IO.File]::ReadAllText((Join-Path $script:Root 'Functions\UI-BackupSchedule.ps1'))
+        $s | Should -Match 'Get-HMHiddenPresetIds'
     }
 }
 
