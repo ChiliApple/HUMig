@@ -899,7 +899,7 @@ function Start-HMUserExplorer([string]$Server, [string]$Path, [switch]$NoExplore
     $user = "$($cred.UserName)"
     $key = Get-HMExplorerKey $Server $user $DesktopName
     if ($script:HMUserExplorerDone.ContainsKey($key) -or (Get-HMExplorerKind $key)) { return $false }
-    # Klammern nur bei Name und Benutzer: beide stehen in einem if-Block der Konsole, eine ")" beendet ihn. Der Pfad steht nur ausserhalb
+    # Klammern nur bei Name und Benutzer: der Name steht in einem if-Block der Konsole, eine ")" beendet ihn (Benutzer vorsorglich). Der Pfad steht nur ausserhalb
     # der Bloecke und in Anfuehrungszeichen ("Program Files (x86)" bleibt moeglich)
     if ("$Server$user$Path" -match '["&|<>^%!]' -or "$Server$user" -match '[()]') { Out-Console "Explorer: Name, Benutzer oder Pfad enthaelt Zeichen, die in der Anmeldekonsole nicht gehen - Explorer fragt selbst" 'Warning'; return $false }
     $enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
