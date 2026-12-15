@@ -1600,6 +1600,20 @@ Describe 'Nachbesserung: Engine pruefbar/nicht pruefbar, einmal je Lauf, Hinweis
         $s.Ready | Should -BeTrue
         $s.Note | Should -Be ''
     }
+    It 'Engine, Status: feste Version fehlt nur (andere vorhanden) - Hinweis sagt "wird eingerichtet", nicht "fehlt"' {
+        Mock Test-HMAuOsSupported { $true }
+        Mock Test-HMAuOsExperimental { $false }
+        Mock Get-HMAuModuleSigFiles { & $script:SigByFile $Dir }
+        $o = Join-Path (Split-Path $script:Fix -Parent) '1.9.2411'; New-Item -ItemType Directory -Path $o -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $o 'Microsoft.WinGet.Client.psd1'), '@{}')
+        Remove-Item -LiteralPath $script:Fix -Recurse -Force
+        $ld = Get-HMAuModuleLoad
+        $ld.Missing | Should -BeTrue
+        $ld.Other | Should -Be '1.9.2411'
+        $s = Get-HMAuState
+        $s.Ready | Should -BeTrue
+        $s.Note | Should -Match 'feste Version \S+ wird beim Suchen oder Aktualisieren eingerichtet, bis dahin gilt die vorhandene Version 1\.9\.2411'
+        $s.Note | Should -Not -Match 'fehlt'
+    }
     It 'Engine, W4: Quelle hinzufuegen/entfernen gibt die Hinweise zurueck, Fehler werfen wie bisher' {
         Mock Invoke-HMAuTaskRun { [pscustomobject]@{ Items = @(); Errors = @(); Notes = @('Hinweis zur Modulwahl', 'Hinweis des Workers') } }
         $n = Add-HMAuSource 'Test' 'https://x.invalid' 'Microsoft.Rest'

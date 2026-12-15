@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## v2.1.42 - 2026-12-15
+### 🔄 App-Updates
+- **Klarer Hinweis beim ersten Einrichten des WinGet-Moduls:** Fehlt die feste Version des Moduls noch, sagt die Konsole jetzt, dass sie beim Suchen oder Aktualisieren eingerichtet wird und bis dahin die vorhandene Version gilt. Bisher stand dort "fehlt", obwohl HUMig sie gleich danach installierte.
+
+### ✅ Qualität
+- Tests: 1509 bestanden
+
 ## v2.1.41 - 2026-12-15
 ### 🔄 App-Updates
 - **WinGet-Modul 1.30.320:** HUMig richtet für die App-Updates jetzt die feste Version 1.30.320 des WinGet-Moduls von Microsoft ein (vorher 1.29.380). Die Prüfung der Signatur aller Moduldateien bleibt gleich.
