@@ -120,7 +120,8 @@ function Get-HMAuModuleSigState($Fixed) {
     $script:HMAuSigCache = @{ Psd = $psd; R = $r }
     return $r
 }
-# welches Modul laden (fuer alle Benutzer, Programme\WindowsPowerShell\Modules)? Rueckgabe @{ Path; Note; Blocked }
+# welches Modul laden (fuer alle Benutzer, Programme\WindowsPowerShell\Modules)? Rueckgabe @{ Path; Note; Blocked; Missing; Other }
+#   Missing = die feste Version ist nicht installiert (nicht: ungueltig), die vorhandene Version Other wird verwendet
 #   feste Version gueltig: ihr Pfad. Nicht pruefbar: ihr Pfad mit Warnung (laeuft wie bisher).
 #   eindeutig ungueltig oder fehlt: die hoechste andere Version (Hinweis). Eindeutig ungueltig und keine andere: gesperrt.
 #   sonst '' (wie bisher nach Namen). Geloescht wird nichts.
@@ -139,7 +140,7 @@ function Get-HMAuModuleLoad($Fixed = (Get-HMAuTools).WinGet) {
     $oth = Get-HMAuModuleOther $Fixed
     if ($oth) {
         $why = if ($note) { $note } elseif ($Fixed) { "WinGet-Modul: feste Version $($Fixed.Version) fehlt" } else { 'WinGet-Modul: keine gueltige feste Version' }
-        return @{ Path = $oth.Path; Note = "$why - die vorhandene Version $($oth.Name) wird verwendet"; Blocked = $false }
+        return @{ Path = $oth.Path; Note = "$why - die vorhandene Version $($oth.Name) wird verwendet"; Blocked = $false; Missing = [bool]($Fixed -and -not $note); Other = "$($oth.Name)" }
     }
     # feste Version mit ungueltiger Signatur und keine andere: gesperrt (nie nach Namen laden, wie ohne Modul)
     return @{ Path = ''; Note = $note; Blocked = [bool]$note }
@@ -439,6 +440,8 @@ function Get-HMAuState {
     elseif (($ld = Get-HMAuModuleLoad).Blocked) { $s.Problem = "$($ld.Note), eine andere Version ist nicht vorhanden. Modulordner pruefen (Programme\WindowsPowerShell\Modules\$($script:HMAuModule))." }
     else {
         $s.Note = "$($ld.Note)"
+        # nur fehlend (nicht ungueltig): Suchen und Aktualisieren richten sie am Ziel-PC zuerst ein, der Hinweis sagt das statt "fehlt"
+        if ($ld.Missing) { $s.Note = "WinGet-Modul: feste Version $((Get-HMAuTools).WinGet.Version) wird beim Suchen oder Aktualisieren eingerichtet, bis dahin gilt die vorhandene Version $($ld.Other)" }
         # Modul nur im eigenen Prozess laden (Absturz auf nicht unterstuetzten Systemen beendet sonst HUMig)
         $iso = Invoke-HMAuIsolated "Import-Module $(Get-HMAuImportArg $ld); [Console]::Out.WriteLine('R|' + (Get-WinGetVersion))" 60
         if ($iso.Ok -and "$($iso.Result)".Trim()) { $s.WinGet = "$($iso.Result)".Trim(); $s.Ready = $true }

@@ -318,7 +318,7 @@ function Show-DataGridWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="$safeTitle" Height="$Height" Width="$Width" MinWidth="400" MinHeight="250"
-        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel LastChildFill="True">
     <Border DockPanel.Dock="Top" Background="#FF181825" Padding="6,4">
       <DockPanel>

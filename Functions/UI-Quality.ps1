@@ -130,7 +130,7 @@ function Show-HMExtraTargetsDialog {
     $cur = Get-HMExtraTargetsFor $b
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Zusaetzliche Ordner - Ziele beim Restore" Width="1040" Height="460" MinWidth="720" MinHeight="300" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Title="Zusaetzliche Ordner - Ziele beim Restore" Width="1040" Height="460" MinWidth="720" MinHeight="300" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
       <TextBlock x:Name="lblHead" Foreground="#FFCDD6F4" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap"/>
@@ -509,7 +509,7 @@ function Show-HMChecklist([string]$ReportPath, [string[]]$Extra = @()) {
     if ($prev) { foreach ($pi in @($prev.Items)) { if ($items -notcontains $pi.Text) { $items += $pi.Text } } }
     $x = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Checkliste nach dem Restore" Width="640" Height="620" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Title="Checkliste nach dem Restore" Width="640" Height="620" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="14">
     <TextBlock DockPanel.Dock="Top" x:Name="head" Foreground="#FFCDD6F4" TextWrapping="Wrap" Margin="0,0,0,8"/>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">

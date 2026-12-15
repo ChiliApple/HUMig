@@ -194,18 +194,53 @@ function Save-HMSplitterState {
         Write-JsonFile $f ([pscustomobject]$o)
     } catch { }
 }
+function Restore-HMSplitterEntry($State, $E) {
+    $v = Get-HMSplitterSaved $State $E
+    if ($null -eq $v) { return }
+    if ($E.Second) {
+        $g1 = New-Object System.Windows.GridLength $v, ([System.Windows.GridUnitType]::Star)
+        $g2 = New-Object System.Windows.GridLength (1.0 - $v), ([System.Windows.GridUnitType]::Star)
+        if ($E.First -is [System.Windows.Controls.ColumnDefinition]) { $E.First.Width = $g1; $E.Second.Width = $g2 } else { $E.First.Height = $g1; $E.Second.Height = $g2 }
+    } elseif ($E.First -is [System.Windows.Controls.ColumnDefinition]) { $E.First.Width = New-Object System.Windows.GridLength $v }
+    else { $E.First.Height = New-Object System.Windows.GridLength $v }
+}
 function Restore-HMSplitters($State) {
-    foreach ($k in @($script:HMSplitters.Keys)) {
-        $e = $script:HMSplitters[$k]
-        $v = Get-HMSplitterSaved $State $e
-        if ($null -eq $v) { continue }
-        if ($e.Second) {
-            $g1 = New-Object System.Windows.GridLength $v, ([System.Windows.GridUnitType]::Star)
-            $g2 = New-Object System.Windows.GridLength (1.0 - $v), ([System.Windows.GridUnitType]::Star)
-            if ($e.First -is [System.Windows.Controls.ColumnDefinition]) { $e.First.Width = $g1; $e.Second.Width = $g2 } else { $e.First.Height = $g1; $e.Second.Height = $g2 }
-        } elseif ($e.First -is [System.Windows.Controls.ColumnDefinition]) { $e.First.Width = New-Object System.Windows.GridLength $v }
-        else { $e.First.Height = New-Object System.Windows.GridLength $v }
+    foreach ($k in @($script:HMSplitters.Keys)) { Restore-HMSplitterEntry $State $script:HMSplitters[$k] }
+}
+# Trenner eines Unterfensters: anmelden, gemerkten Wert sofort setzen, beim Schliessen merken und wieder abmelden
+# (sonst hielte die Liste Verweise auf geschlossene Fenster). Name je Fenster und Trenner eindeutig, z. B. 'SwWindow.Liste'.
+function Register-HMWindowSplitter {
+    param([Parameter(Mandatory)]$Window, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Splitter, [Parameter(Mandatory)]$First, $Second = $null, [double]$Min = 40)
+    if (-not $Window -or -not $Splitter -or -not $First) { return }
+    Register-HMSplitter -Name $Name -Splitter $Splitter -First $First -Second $Second -Min $Min
+    $e = $script:HMSplitters[$Name]
+    try { Restore-HMSplitterEntry (Read-JsonFile (Join-Path $script:ConfigDir 'WindowState.json')) $e } catch { }
+    # ohne GetNewClosure (dort zeigte $script: nicht mehr auf die App): das Fenster kommt als Absender, die Namen aus der Liste je Fenster
+    $wk = [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Window)
+    if (-not $script:HMWindowSplitters.ContainsKey($wk)) {
+        $script:HMWindowSplitters[$wk] = New-Object System.Collections.Generic.List[string]
+        $Window.Add_Closed({ param($s, $ev) Close-HMWindowSplitters $s })
     }
+    if (-not $script:HMWindowSplitters[$wk].Contains($Name)) { $script:HMWindowSplitters[$wk].Add($Name) }
+}
+$script:HMWindowSplitters = @{}
+function Close-HMWindowSplitters($Window) {
+    $wk = [System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Window)
+    try { Save-HMSplitterState } catch { }
+    if ($script:HMWindowSplitters.ContainsKey($wk)) {
+        foreach ($n in @($script:HMWindowSplitters[$wk])) { [void]$script:HMSplitters.Remove($n) }
+        $script:HMWindowSplitters.Remove($wk)
+    }
+}
+# Trenner fuer Unterfenster als XAML (die Fenster haben eigene Ressourcen, der Stil HMSplitter des Hauptfensters gilt dort nicht).
+# Senkrecht (Spalten) oder waagerecht (Zeilen), gleiches Aussehen wie HMSplitter: Leiste mit Griff, blau beim Zeigen und Ziehen.
+function Get-HMSplitterXaml([string]$Name, [int]$Column = -1, [int]$Row = -1, [switch]$Vertical, [string]$ToolTip = 'Grenze verschieben (wird gemerkt)') {
+    $pos = ''
+    if ($Column -ge 0) { $pos += ' Grid.Column="{0}"' -f $Column }
+    if ($Row -ge 0) { $pos += ' Grid.Row="{0}"' -f $Row }
+    $size = $(if ($Vertical) { 'Width="6" VerticalAlignment="Stretch" HorizontalAlignment="Center" ResizeDirection="Columns" Cursor="SizeWE"' } else { 'Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center" ResizeDirection="Rows" Cursor="SizeNS"' })
+    $grip = $(if ($Vertical) { 'Width="2" Height="48"' } else { 'Width="48" Height="2"' })
+    return "<GridSplitter x:Name=`"$Name`"$pos $size ShowsPreview=`"False`" Background=`"#FF313244`" ToolTip=`"$ToolTip`"><GridSplitter.Template><ControlTemplate TargetType=`"GridSplitter`"><Border Background=`"{TemplateBinding Background}`" CornerRadius=`"3`"><Border x:Name=`"Grip`" $grip CornerRadius=`"1`" HorizontalAlignment=`"Center`" VerticalAlignment=`"Center`" Background=`"#FFA6ADC8`"/></Border><ControlTemplate.Triggers><Trigger Property=`"IsMouseOver`" Value=`"True`"><Setter TargetName=`"Grip`" Property=`"Background`" Value=`"#FF89B4FA`"/></Trigger><Trigger Property=`"IsDragging`" Value=`"True`"><Setter TargetName=`"Grip`" Property=`"Background`" Value=`"#FF89B4FA`"/></Trigger></ControlTemplate.Triggers></ControlTemplate></GridSplitter.Template></GridSplitter>"
 }
 
 function Save-HMWindowState {

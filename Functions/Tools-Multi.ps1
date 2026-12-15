@@ -130,7 +130,7 @@ function Show-HMMultiDialog([scriptblock]$OnPick = $null, [string]$PickTitle = '
 function Show-HMMultiDialogCore {
     $mx = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Geraete (AD) - Auswahl und Aktionen" Height="680" Width="1060" MinHeight="420" MinWidth="700" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        Title="Geraete (AD) - Auswahl und Aktionen" Height="680" Width="1060" MinHeight="420" MinWidth="700" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="8">
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <TextBlock x:Name="lblCount" Foreground="#FFA6ADC8" VerticalAlignment="Center"/>
@@ -141,8 +141,9 @@ function Show-HMMultiDialogCore {
       </StackPanel>
     </DockPanel>
     <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <DockPanel Grid.Column="0" Margin="0,0,8,0">
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="colMultiList" Width="2*" MinWidth="360"/><ColumnDefinition x:Name="colMultiGap" Width="10"/><ColumnDefinition x:Name="colMultiAct" Width="*" MinWidth="200"/></Grid.ColumnDefinitions>
+      $(Get-HMSplitterXaml -Name 'splMultiAct' -Column 1 -Vertical -ToolTip 'Grenze zwischen PC-Liste und Aktionen verschieben (wird gemerkt)')
+      <DockPanel Grid.Column="0">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
           <TextBlock Text="Domaene/DC:" Foreground="#FFA6ADC8" VerticalAlignment="Center" Margin="0,0,6,0"/>
           <TextBox x:Name="txtDC" Width="150" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" CaretBrush="#FFCDD6F4" Padding="4,2" Margin="0,0,4,0" ToolTip="Leer = Domaene dieses PCs. Sonst Domaenenname (schule.local) oder Name/IP eines Domaenen-Controllers - z.B. ueber VPN von einem PC ausserhalb der Domaene (fragt nach Anmeldedaten)"/>
@@ -170,7 +171,7 @@ function Show-HMMultiDialogCore {
           </DataGrid.Columns>
         </DataGrid>
       </DockPanel>
-      <DockPanel x:Name="pnlAct" Grid.Column="1">
+      <DockPanel x:Name="pnlAct" Grid.Column="2">
         <TextBlock DockPanel.Dock="Top" Text="Aktion fuer die angehakten PCs:" Foreground="#FFA6ADC8" Margin="0,0,0,4"/>
         <TextBlock x:Name="lblDesc" DockPanel.Dock="Bottom" Foreground="#FFF9E2AF" TextWrapping="Wrap" Margin="0,6,0,0" MinHeight="48"/>
         <ListBox x:Name="lstA" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" FontSize="13"/>
@@ -186,9 +187,13 @@ function Show-HMMultiDialogCore {
     if ($pk) {
         $w.Title = "PCs auswaehlen$(if ($pk.Title) { " - $($pk.Title)" })"
         $w.FindName('pnlAct').Visibility = 'Collapsed'
-        $w.FindName('pnlAct').Parent.ColumnDefinitions[1].Width = [System.Windows.GridLength]::new(0)
+        # Auswahl ohne Aktionen: Spalte und Trenner weg, der gemerkte Wert wird hier nicht gesetzt (er wuerde die Spalte wieder zeigen)
+        $w.FindName('splMultiAct').Visibility = 'Collapsed'
+        foreach ($cn in 'colMultiGap', 'colMultiAct') { $cd = $w.FindName($cn); $cd.MinWidth = 0; $cd.Width = [System.Windows.GridLength]::new(0) }
         $w.FindName('btnTake').Visibility = 'Collapsed'
         $w.FindName('btnOk').Content = 'PCs uebernehmen'
+    } else {
+        Register-HMWindowSplitter -Window $w -Name 'MultiDialog.splMultiAct' -Splitter $w.FindName('splMultiAct') -First $w.FindName('colMultiList') -Second $w.FindName('colMultiAct')
     }
     $dt = New-Object System.Data.DataTable
     [void]$dt.Columns.Add('Sel', [bool]); [void]$dt.Columns.Add('Name', [string]); [void]$dt.Columns.Add('OU', [string]); [void]$dt.Columns.Add('OS', [string]); [void]$dt.Columns.Add('Last', [datetime]); [void]$dt.Columns.Add('Desc', [string])

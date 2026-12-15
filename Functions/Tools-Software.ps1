@@ -1187,7 +1187,7 @@ function Show-SwPickList {
     param([string]$Title, [string]$Hint, [object[]]$Items, [string[]]$Selected = @(), [switch]$Multi, $Owner = $null)
     $x = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="$([System.Security.SecurityElement]::Escape($Title))" Width="520" Height="460" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ShowInTaskbar="False">
+        Title="$([System.Security.SecurityElement]::Escape($Title))" Width="520" Height="460" WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ShowInTaskbar="False" ResizeMode="CanResizeWithGrip">
   <DockPanel Margin="12">
     <TextBlock x:Name="lblHint" DockPanel.Dock="Top" Foreground="#FFA6ADC8" TextWrapping="Wrap" Margin="0,0,0,8"/>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
@@ -1718,7 +1718,7 @@ function Show-SoftwareWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="HUMig - Softwareverteilung" Height="840" Width="1200" MinHeight="600" MinWidth="900"
-        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E">
+        WindowStartupLocation="CenterOwner" Background="#FF1E1E2E" ResizeMode="CanResizeWithGrip">
   <Window.Resources>
     <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#FFA6ADC8"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
     <Style TargetType="TextBox"><Setter Property="Background" Value="#FF313244"/><Setter Property="Foreground" Value="#FFCDD6F4"/><Setter Property="BorderBrush" Value="#FF585B70"/><Setter Property="CaretBrush" Value="#FFCDD6F4"/><Setter Property="Padding" Value="4,2"/><Setter Property="Margin" Value="0,2,0,2"/></Style>
@@ -1749,9 +1749,10 @@ function Show-SoftwareWindow {
       </DockPanel>
     </Border>
     <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="340"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <ListBox x:Name="lstPkg" Grid.Column="0" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" Margin="0,0,8,0" FontSize="12" AllowDrop="True"/>
-      <Grid Grid.Column="1">
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="colSwList" Width="340" MinWidth="200" MaxWidth="800"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*" MinWidth="420"/></Grid.ColumnDefinitions>
+      <ListBox x:Name="lstPkg" Grid.Column="0" Background="#FF313244" Foreground="#FFCDD6F4" BorderBrush="#FF585B70" FontSize="12" AllowDrop="True"/>
+      $(Get-HMSplitterXaml -Name 'splSwList' -Column 1 -Vertical -ToolTip 'Grenze zwischen Paketliste und Details verschieben (wird gemerkt)')
+      <Grid Grid.Column="2">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="60"/></Grid.RowDefinitions>
         <Grid Grid.Row="0">
           <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -1802,6 +1803,7 @@ function Show-SoftwareWindow {
     $w = [System.Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new(([xml]$sx)))
     if ($script:AppIcon) { $w.Icon = $script:AppIcon }
     if ($script:LogoImage) { $w.FindName('imgLogo').Source = $script:LogoImage }
+    Register-HMWindowSplitter -Window $w -Name 'SwWindow.splSwList' -Splitter $w.FindName('splSwList') -First $w.FindName('colSwList') -Min 200
     $script:SwUi = @{
         Win = $w; Pkgs = @(); Loading = $false; Deps = @()
         Lst = $w.FindName('lstPkg'); LblFolder = $w.FindName('lblFolder'); LblType = $w.FindName('lblType'); LblTarget = $w.FindName('lblTarget')
