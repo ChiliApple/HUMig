@@ -1,5 +1,16 @@
 ﻿# Changelog
 
+## v2.1.41 - 2026-12-15
+### 🔄 App-Updates
+- **WinGet-Modul 1.30.320:** HUMig richtet für die App-Updates jetzt die feste Version 1.30.320 des WinGet-Moduls von Microsoft ein (vorher 1.29.380). Die Prüfung der Signatur aller Moduldateien bleibt gleich.
+  - Die bisherige Version 1.29.380 bleibt installiert. HUMig richtet 1.30.320 beim nächsten Suchen oder Aktualisieren ein. Klappt das nicht (z. B. ohne Internet), arbeitet HUMig mit der bisherigen Version weiter und versucht es nach 24 Stunden wieder.
+
+### 🚧 Grenzen
+- Bestehende Zeitpläne der App-Updates verwenden 1.30.320 erst, wenn man den Zeitplan einmal neu speichert. Bis dahin laufen sie wie bisher mit 1.29.380.
+
+### ✅ Qualität
+- Tests: 1508 bestanden
+
 ## v2.1.40 - 2026-12-15
 Stable-Release der Testversionen 2.1.39 bis 2.1.40 - "Fernwartung ohne Domäne".
 
