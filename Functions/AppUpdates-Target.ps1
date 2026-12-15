@@ -501,7 +501,13 @@ $PwshInfo = 'humig-pwsh.json'
 # einzelne Schritte (ersetzbar in den Tests)
 function Get-TPwshZip([string]$Url, [string]$OutFile) { Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -ErrorAction Stop }
 function Get-TFileSha256([string]$Path) { return "$((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash)".ToUpperInvariant() }
-function Expand-TPwshZip([string]$Zip, [string]$Dest) { Expand-Archive -LiteralPath $Zip -DestinationPath $Dest -Force }
+# Entpacken mit .NET statt Expand-Archive: Das Modul Microsoft.PowerShell.Archive laedt seine Texte per Import-LocalizedData. Fehlt der
+# Sprachordner zur Anzeigesprache (z.B. Windows Sandbox, nachinstallierte Sprache), meldet es einen Fehler, und unter Stop bricht dann
+# schon das Laden des Moduls ab (belegt in der Windows Sandbox, 15.12.2026). Ziel ist ein leerer, frisch angelegter Ordner.
+function Expand-TPwshZip([string]$Zip, [string]$Dest) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Dest)
+}
 function Move-TDir([string]$From, [string]$To) {
     # kurze Wiederholung: ein Virenscanner haelt frisch entpackte Dateien oft einen Moment offen
     for ($i = 1; ; $i++) { try { Move-Item -LiteralPath $From -Destination $To -ErrorAction Stop; return } catch { if ($i -ge 3) { throw }; Start-Sleep -Milliseconds 700 } }
