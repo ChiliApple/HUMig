@@ -19,7 +19,7 @@
     },
     {
       "id": "winget-modul",
-      "version": "1.29.380",
+      "version": "1.30.320",
       "name": "Microsoft.WinGet.Client",
       "herausgeber": ", O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
     }
