@@ -11,6 +11,7 @@
 ### 🚧 Grenzen
 - Die Rückmeldung kommt nur an, wenn das Handy im selben Netz wie der PC ist.
 - Das Handy übernimmt die neue Fassung der App beim nächsten Öffnen. Erst danach gibt es Knopf und Rückmeldung.
+- "Meldung angezeigt" heißt, dass der Browser die Meldung angenommen hat. Ob Android sie wirklich zeigt, sieht HUMig nicht. Beim Samsung Browser kamen Meldungen der installierten App nicht an, im normalen Browser-Tab schon. Die Fernbedienung dann im Tab öffnen.
 
 ### ✅ Qualität
 - Tests: 1546 bestanden
