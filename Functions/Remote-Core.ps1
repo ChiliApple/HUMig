@@ -418,6 +418,26 @@ function New-HMRemoteVapidJwt($Vapid, [string]$Aud, [datetime]$Now = (Get-Date))
     return "$h.$c.$(ConvertTo-HMB64Url $sig)"
 }
 $script:HMPushJwtCache = @{}
+# Testmeldung vom Handy: hoechstens alle 10 s je Handy; Ergebnis (Versand, Rueckmeldung des Service Workers) bleibt 5 Minuten sichtbar
+$script:HMPushTestGapSec = 10
+$script:HMPushTestKeepSec = 300
+# Text vom Handy fuer Protokoll und Anzeige: entschaerft (wie das Zugriffsprotokoll) und kurz
+function ConvertTo-HMRemoteShortText([string]$Text, [int]$Max = 160) {
+    $t = ("$Text" -replace '[\x00-\x1F\x7F-\x9F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]', ' ').Trim()
+    if (-not $t) { return '-' }
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) + ' ...' }
+    return $t
+}
+function ConvertTo-HMRemotePerm([string]$Perm) { if ($Perm -in @('granted', 'denied', 'default')) { return $Perm }; return '?' }
+# Ergebnis der letzten Testmeldung fuer die Seite: sent = Antwort des Push-Dienstes, ack = Rueckmeldung des Service Workers (je mit Alter in s)
+function Get-HMRemotePushTestInfo($Dev, [datetime]$Now) {
+    $o = [ordered]@{ sent = $null; ack = $null }
+    $l = $Dev.PushLast
+    if ($l -and $l.At) { $age = [int]($Now - [datetime]$l.At).TotalSeconds; if ($age -ge 0 -and $age -lt $script:HMPushTestKeepSec) { $o.sent = [ordered]@{ code = [int]$l.Code; err = "$($l.Err)"; age = $age } } }
+    $a = $Dev.PushAck
+    if ($a -and $a.At) { $age = [int]($Now - [datetime]$a.At).TotalSeconds; if ($age -ge 0 -and $age -lt $script:HMPushTestKeepSec) { $o.ack = [ordered]@{ shown = [bool]$a.Shown; err = "$($a.Err)"; pc = [bool]$a.Pc; perm = "$($a.Perm)"; age = $age } } }
+    return $o
+}
 # Anfragen fuer alle Handys mit Push-Abo: @{ Hash; Name; Url; Auth }
 function Get-HMRemotePushRequests($Devices, $Vapid, [datetime]$Now = (Get-Date)) {
     $out = @()
@@ -757,7 +777,7 @@ function New-HMRemoteState {
         Lines = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList)); LineSeq = 0
         CancelReq = $null; RefreshReq = $false; Static = @{}; FailIp = [hashtable]::Synchronized(@{}); LogFile = ''; PushKey = ''
         HistJson = '[]'; ExtraJson = 'null'; Notice = $null
-        SchedJson = '[]'; SchedMsg = 'null'; SchedMap = [hashtable]::Synchronized(@{}); SchedNonce = [hashtable]::Synchronized(@{}); SchedReq = $null
+        SchedJson = '[]'; SchedMsg = 'null'; SchedMap = [hashtable]::Synchronized(@{}); SchedNonce = [hashtable]::Synchronized(@{}); SchedReq = $null; PushTests = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
         Reports = [hashtable]::Synchronized(@{}); Tickets = [hashtable]::Synchronized(@{})
         Events = [System.Collections.Queue]::Synchronized((New-Object System.Collections.Queue))
     })
@@ -911,13 +931,45 @@ function Get-HMRemoteResponse($S, $Req) {
             return (New-HMRemoteJson 202 @{ ok = $true })
         }
         '/api/push' {
-            # Push-Meldungen (ohne Inhalt): GET = oeffentlicher Schluessel + Zustand, POST = Abo des Browsers eintragen
-            if ($method -eq 'GET') { return (New-HMRemoteJson 200 @{ ok = $true; key = "$($S.PushKey)"; on = [bool]"$($dev.PushEndpoint)" }) }
+            # Push-Meldungen (ohne Inhalt): GET = oeffentlicher Schluessel + Zustand (+ Ergebnis der letzten Testmeldung), POST = Abo des Browsers eintragen
+            if ($method -eq 'GET') { return (New-HMRemoteJson 200 ([ordered]@{ ok = $true; key = "$($S.PushKey)"; on = [bool]"$($dev.PushEndpoint)"; test = (Get-HMRemotePushTestInfo $dev $now) })) }
             if (-not "$($S.PushKey)") { return (New-HMRemoteJson 409 @{ ok = $false; error = 'Push-Meldungen sind an diesem PC nicht verfuegbar' }) }
             $ep = "$($body.endpoint)"
             if (-not (Test-HMRemotePushEndpoint $ep)) { return (New-HMRemoteJson 400 @{ ok = $false; error = 'Push-Dienst nicht erlaubt' } 'Push-Abo abgelehnt (Adresse)') }
+            # Abgleich beim Oeffnen von "Mehr" (sync): gleiches Abo ohne Protokollzeile, anderes Abo wird uebernommen und vermerkt
+            $old = "$($dev.PushEndpoint)"; $sync = ($body.sync -is [bool] -and $body.sync)
+            if ($sync -and $old -eq $ep) { return (New-HMRemoteJson 200 @{ ok = $true; on = $true }) }
             $dev.PushEndpoint = $ep; $S.DevDirty = $true
-            return (New-HMRemoteJson 200 @{ ok = $true; on = $true } "Push-Meldungen an: $($dev.Name)")
+            $lg = if ($sync) { "Push-Abo erneuert (Abo der Seite war ein anderes): $($dev.Name)" } else { "Push-Meldungen an: $($dev.Name)" }
+            return (New-HMRemoteJson 200 @{ ok = $true; on = $true } $lg)
+        }
+        '/api/push/test' {
+            # Testmeldung vom Handy: PC schickt sofort einen Push nur an dieses Handy (Versand macht die Oberflaeche, Update-HMRemoteTick)
+            if ($method -ne 'POST') { return (New-HMRemoteJson 405 @{ ok = $false; error = 'Methode nicht erlaubt' }) }
+            if (-not "$($S.PushKey)") { return (New-HMRemoteJson 409 @{ ok = $false; error = 'Push-Meldungen sind an diesem PC nicht verfuegbar' }) }
+            if ($dev.PushTestAt -and ($now - [datetime]$dev.PushTestAt).TotalSeconds -lt $script:HMPushTestGapSec -and ($now - [datetime]$dev.PushTestAt).TotalSeconds -ge 0) {
+                return (New-HMRemoteJson 429 @{ ok = $false; error = 'Bitte kurz warten - Testmeldung laeuft noch' })
+            }
+            $ep = "$($body.endpoint)"; $abo = 'keins auf der Seite'; $upd = $false
+            if (Test-HMRemotePushEndpoint $ep) {
+                if ("$($dev.PushEndpoint)" -eq $ep) { $abo = 'passt' } else { $dev.PushEndpoint = $ep; $S.DevDirty = $true; $upd = $true; $abo = 'erneuert (war ein anderes)' }
+            }
+            if (-not "$($dev.PushEndpoint)") { return (New-HMRemoteJson 409 @{ ok = $false; error = 'Benachrichtigungen sind fuer dieses Handy aus - zuerst einschalten' } "Testmeldung abgelehnt (kein Abo): $($dev.Name)") }
+            $dev.PushTestAt = $now; $dev.PushLast = $null; $dev.PushAck = $null
+            # Warteschlange: mehrere Handys kurz nacheinander ueberschreiben sich nicht
+            $S.PushTests.Enqueue(@{ Hash = $dh; Name = "$($dev.Name)"; At = $now })
+            $lg = "Testmeldung angefordert ($($dev.Name)) - Abo: $abo, direkte Meldung am Handy: $(ConvertTo-HMRemoteShortText "$($body.local)"), Berechtigung: $(ConvertTo-HMRemotePerm "$($body.perm)")"
+            return (New-HMRemoteJson 202 @{ ok = $true; updated = $upd } $lg)
+        }
+        '/api/push/ack' {
+            # Rueckmeldung des Service Workers nach einem Push: angekommen, Meldung angezeigt oder Fehler (zum Eingrenzen am PC)
+            if ($method -ne 'POST') { return (New-HMRemoteJson 405 @{ ok = $false; error = 'Methode nicht erlaubt' }) }
+            $shown = ($body.shown -is [bool] -and $body.shown); $err = ConvertTo-HMRemoteShortText "$($body.err)"; $pcOk = ($body.pc -is [bool] -and $body.pc); $perm = ConvertTo-HMRemotePerm "$($body.perm)"
+            $swv = "$($body.v)"; if ($swv -notmatch '^[0-9][0-9.]{0,15}$') { $swv = '?' }
+            $dev.PushAck = @{ At = $now; Shown = $shown; Err = $err; Pc = $pcOk; Perm = $perm }
+            $S.Events.Enqueue(@{ Kind = 'PushAck'; Name = "$($dev.Name)"; Shown = $shown; Err = $err })
+            $lg = "Push angekommen ($($dev.Name)): $(if ($shown) { 'Meldung angezeigt' } else { "Anzeige gescheitert: $err" }), Stand vom PC $(if ($pcOk) { 'geholt' } else { 'nicht geholt' }), Berechtigung: $perm, Service Worker $swv"
+            return (New-HMRemoteJson 200 @{ ok = $true } $lg)
         }
         '/api/report' {
             # Bericht eines Vorgangs aus dem Verlauf: nur ueber die Kennung (Pfad legt HUMig fest), Einmal-Adresse fuer 60 s
