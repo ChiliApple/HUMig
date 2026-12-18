@@ -1,5 +1,20 @@
 ﻿# Changelog
 
+## v2.1.44 - 2026-12-18
+### 📱 Fernbedienung
+- **Testmeldung für Push-Meldungen:** Unter Mehr gibt es den Knopf "Testmeldung senden". Damit lässt sich prüfen, warum eine Push-Meldung nicht ankommt, ohne auf einen langen Vorgang am PC zu warten.
+  - Das Handy zeigt zuerst eine Meldung direkt, ohne Push-Dienst. Danach schickt der PC sofort einen Push nur an dieses Handy.
+  - Nach höchstens 30 Sekunden steht am Handy, ob der Push-Dienst angenommen hat, ob der Push am Handy angekommen ist und ob die Meldung angezeigt wurde.
+- **Rückmeldung nach jedem Push:** Das Handy meldet dem PC nach jeder Push-Meldung, ob sie angekommen ist und ob sie angezeigt werden konnte, bei Fehlern mit Grund. Das steht in der Konsole und im Zugriffsprotokoll der Fernbedienung.
+- **Abo wird abgeglichen:** Beim Öffnen von Mehr vergleicht das Handy sein Abo für Push-Meldungen mit dem am PC gespeicherten. Hat der Browser das Abo erneuert, übernimmt HUMig das neue. Bisher ging der Push dann an das alte Abo.
+
+### 🚧 Grenzen
+- Die Rückmeldung kommt nur an, wenn das Handy im selben Netz wie der PC ist.
+- Das Handy übernimmt die neue Fassung der App beim nächsten Öffnen. Erst danach gibt es Knopf und Rückmeldung.
+
+### ✅ Qualität
+- Tests: 1546 bestanden
+
 ## v2.1.43 - 2026-12-16
 ### 💾 Backup und Restore
 - **Kein falscher Alarm "Massenlöschung" mehr nach Browser-Updates:** Chrome, Edge, Brave und Vivaldi ersetzen bei einem Update von Erweiterungen und eigenen Bausteinen ganze Versionsordner (z. B. "6.11.14_1" durch "6.11.19_0"). Im fortlaufenden Backup sah das aus wie ein Verschlüsselungstrojaner, weil auf einmal viele Dateien an der Quelle fehlten.

@@ -941,6 +941,8 @@ footer{color:var(--sub);font-size:12px;text-align:center;padding:10px}
     <li><b>Schlüssel:</b> HUMig meldet sich beim Push-Dienst mit einem eigenen Schlüssel (VAPID, ECDSA P-256) an, der privat nur verschlüsselt im Konto liegt (<code>%APPDATA%\HUMig\remote-push.json</code>, DPAPI). HUMig sendet nur an Adressen dieser Push-Dienste.</li>
     <li><b>App-Updates-Zeitplan dieses PCs:</b> endet er mit Fehlern, kommt ebenfalls eine Meldung (z. B. „App-Updates-Zeitplan auf PC01: 1 fehlgeschlagen“) – solange HUMig an diesem PC offen ist.</li>
     <li><b>Aus:</b> am Handy <i>Ausschalten</i>, Entkoppeln oder in HUMig <span class="ui">Entfernen</span>. Ist ein Abo abgelaufen (App gelöscht), meldet HUMig das in der Konsole und trägt es aus.</li>
+    <li><b>Testmeldung:</b> Kommt keine Meldung an, am Handy unter <i>Mehr</i> auf <span class="ui">Testmeldung senden</span> tippen. Das Handy zeigt zuerst eine Meldung direkt (ohne Push-Dienst), dann schickt der PC sofort einen Push nur an dieses Handy. Nach höchstens 30 Sekunden steht am Handy, ob der Push-Dienst angenommen hat, ob der Push am Handy angekommen ist und ob die Meldung angezeigt wurde. Dasselbe steht in der Konsole und im Zugriffsprotokoll der Fernbedienung. Kommt die direkte Meldung, der Push aber nicht, liegt es meist am Weg über den Push-Dienst oder an den Einstellungen des Handys (z. B. Akku-Sparen).</li>
+    <li><b>Abo abgleichen:</b> Beim Öffnen von <i>Mehr</i> gleicht das Handy sein Abo mit dem am PC gespeicherten ab. Hat der Browser das Abo erneuert, übernimmt HUMig das neue und vermerkt es im Zugriffsprotokoll.</li>
   </ul>
 
   <h3 id="fernbedienung-zeitplaene">Zeitpläne vom Handy starten</h3>

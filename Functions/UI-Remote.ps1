@@ -260,6 +260,11 @@ function Show-HMRemoteEvents($S) {
             'Unpaired' { Out-Console "Fernbedienung: Handy '$($ev.Name)' hat sich entkoppelt" 'Info' }
             # Zugriffsprotokoll nicht schreibbar (Verknuepfung im Ordner Logs): hoechstens einmal je Sitzung der Fernbedienung
             'LogBlocked' { if (-not $S.LogBlockedShown) { $S.LogBlockedShown = $true; Out-Console "Fernbedienung: $($ev.Text)" 'Warning' } }
+            # Rueckmeldung des Service Workers: Push ist am Handy angekommen
+            'PushAck' {
+                if ($ev.Shown) { Out-Console "Fernbedienung: Push bei '$($ev.Name)' angekommen, Meldung angezeigt" 'Success' }
+                else { Out-Console "Fernbedienung: Push bei '$($ev.Name)' angekommen, Anzeige gescheitert: $($ev.Err)" 'Warning' }
+            }
         }
     }
 }
@@ -291,6 +296,12 @@ function Update-HMRemoteTick {
         try { $S.StatusJson = ConvertTo-HMRemoteStatusJson $script:StatusData } catch { }
     }
     $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap -Target (Get-HMRemoteJobTarget $script:JobCtx)
+    # Testmeldung vom Handy: Push sofort und nur an dieses Handy
+    while ($S.PushTests -and $S.PushTests.Count -gt 0) {
+        $pt = $S.PushTests.Dequeue()
+        Out-Console "Fernbedienung: Testmeldung fuer '$($pt.Name)' angefordert" 'Info'
+        try { Send-HMRemotePush -Text "Testmeldung von HUMig am PC $($S.Pc)" -Only "$($pt.Hash)" } catch { Out-Console "Fernbedienung: Testmeldung nicht gesendet - $($_.Exception.Message)" 'Warning' }
+    }
     try { Update-HMRemotePushRuns } catch { }
     # Zeitplaene vom Handy: Anfrage ausfuehren, Liste regelmaessig im Hintergrund lesen (bei beobachteten Laeufen oefter)
     try { Invoke-HMRemoteSchedReq $S } catch { Out-Console "Zeitplan-Start vom Handy: $($_.Exception.Message)" 'Warning' }
@@ -862,7 +873,8 @@ function New-HMRemotePushText([string]$Title, [string]$Result, $Seconds, $Bytes)
     $sep = ' ' + [char]0x00B7 + ' '
     return ($p -join $sep)
 }
-function Send-HMRemotePush([string]$Text = '') {
+# -Only: nur an das Handy mit diesem Kennwert (Testmeldung)
+function Send-HMRemotePush([string]$Text = '', [string]$Only = '') {
     $r = $script:HMRemote
     if (-not $r -or -not $script:HMPushVapid) { return }
     $S = $r.S
@@ -873,16 +885,18 @@ function Send-HMRemotePush([string]$Text = '') {
             $now = [datetime]::UtcNow
             $txt = $Text
             $old = $S.Notice
-            if ($old -and $old.At -and ($now - [datetime]$old.At).TotalSeconds -lt 120 -and $old.Text) { $txt = (@(@("$($old.Text)" -split "`n") + $Text) | Select-Object -Last 3) -join "`n" }
+            # Testmeldung (-Only) nie mit anderen Texten zusammenlegen - weder in die eine noch in die andere Richtung
+            if (-not $Only -and $old -and -not $old.Test -and $old.At -and ($now - [datetime]$old.At).TotalSeconds -lt 120 -and $old.Text) { $txt = (@(@("$($old.Text)" -split "`n") + $Text) | Select-Object -Last 3) -join "`n" }
             $js = ConvertTo-Json -Compress -InputObject ([ordered]@{ t = [int64](($now - [datetime]'1970-01-01').TotalMilliseconds); text = $txt })
-            $S.Notice = @{ Json = $js; At = $now; Text = $txt }   # ein Tausch (Webserver liest gleichzeitig)
+            $S.Notice = @{ Json = $js; At = $now; Text = $txt; Test = [bool]$Only }   # ein Tausch (Webserver liest gleichzeitig)
         } catch { }
     }
     # Stand sofort bereitstellen - das Handy fragt gleich nach dem Anklopfen nach
     try { $S.JobJson = ConvertTo-HMRemoteJobJson $script:CurrentJob "$($script:JobTitle)" $script:HMRemoteLast -Mon $script:MonSnap -Target (Get-HMRemoteJobTarget $script:JobCtx) } catch { }
     $reqs = Get-HMRemotePushRequests $S.Devices $script:HMPushVapid   # liefert ,@() - nicht in @() wickeln
+    if ($Only) { $reqs = @($reqs | Where-Object { $_.Hash -eq $Only }) }
     # Zeile in der Konsole, damit sich ein Ausbleiben der Meldung eingrenzen laesst (PC hat gesendet oder nicht)
-    if (-not $reqs -or -not $reqs.Count) { Out-Console 'Fernbedienung: keine Push-Meldung gesendet - kein Handy mit eingeschalteten Benachrichtigungen' 'Info'; return }
+    if (-not $reqs -or -not $reqs.Count) { Out-Console $(if ($Only) { 'Fernbedienung: Testmeldung nicht gesendet - Handy hat keine Benachrichtigungen eingeschaltet' } else { 'Fernbedienung: keine Push-Meldung gesendet - kein Handy mit eingeschalteten Benachrichtigungen' }) 'Info'; return }
     $ps = [PowerShell]::Create()
     [void]$ps.AddScript($script:HMPushSendScript).AddArgument($reqs)
     # Zeitlimit nach Anzahl (je Handy bis 15 s): danach Abbruch im Hintergrund und Meldung
@@ -913,6 +927,8 @@ function Update-HMRemotePushRuns([switch]$Final) {
             if (-not $x) { continue }
             $c = [int]$x.Code
             $dv = if ($S) { $S.Devices[$x.Hash] } else { $null }
+            # Antwort des Push-Dienstes merken (Anzeige der Testmeldung am Handy)
+            if ($dv) { $dv.PushLast = @{ Code = $c; Err = "$($x.Error)"; At = (Get-Date) } }
             if ($c -ge 200 -and $c -lt 300) { if ($dv) { $dv.PushFail = 0 }; Out-Console "Fernbedienung: Push-Meldung an '$($x.Name)' abgegeben (HTTP $c, Push-Dienst hat angenommen)" 'Info'; continue }
             if ($c -in @(404, 410) -and $dv) {
                 # Abo abgelaufen/abgemeldet (App oder Browserdaten geloescht)

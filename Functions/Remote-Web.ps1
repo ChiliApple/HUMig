@@ -123,6 +123,8 @@ $script:HMRemoteHtml = @'
       <div class="kv"><span>Benachrichtigungen</span><b id="nState">-</b></div>
       <p class="muted small" id="nHint"></p>
       <button class="btn primary wide hidden" id="nBtn">Einschalten</button>
+      <button class="btn wide hidden" id="nTest">Testmeldung senden</button>
+      <p class="muted small hidden" id="nRes"></p>
     </div>
     <a class="btn wide" href="/ca.cer" download="HUMig-CA.cer">Zertifikat erneut laden</a>
     <button class="btn danger wide" id="mUnpair">Dieses Handy entkoppeln</button>
@@ -578,9 +580,10 @@ $script:HMRemoteJs = @'
       return true;
     } catch (e) { return true; }
   }
-  function pushUi(state, hint, btn) {
+  function pushUi(state, hint, btn, test) {
     $('nState').textContent = state; $('nHint').textContent = hint || '';
     show('nBtn', !!btn); if (btn) { $('nBtn').textContent = btn; $('nBtn').disabled = false; }
+    show('nTest', !!test); $('nTest').disabled = !!S.testRun; if (!test && !S.testRun) { show('nRes', false); }
   }
   function pushState() {
     if (!S.token) { return; }
@@ -597,7 +600,9 @@ $script:HMRemoteJs = @'
       pushSub().then(function (s) {
         S.pushOn = !!(j.on && s && sameKey(s, S.pushKey));
         if (S.pushOn) { kv('readwrite', function (st) { st.put(S.token, 'tok'); st.put(S.info.pc || '', 'pc'); }).catch(function () { }); }
-        if (S.pushOn) { pushUi('an', 'Meldung, wenn ein laengerer Vorgang am PC endet - auch wenn die App zu ist. Inhalt kommt nur im selben Netz direkt vom PC.', 'Ausschalten'); }
+        // Abo dieser Seite mit dem am PC gespeicherten abgleichen (der Browser kann das Abo erneuern, dann ginge der Push ins Leere)
+        if (S.pushOn) { api('POST', '/api/push', { endpoint: s.endpoint, sync: true }).catch(function () { }); }
+        if (S.pushOn) { pushUi('an', 'Meldung, wenn ein laengerer Vorgang am PC endet (ab 20 Sekunden) - auch wenn die App zu ist. Inhalt kommt nur im selben Netz direkt vom PC.', 'Ausschalten', true); }
         else { pushUi('aus', 'Meldung aufs Handy, wenn ein laengerer Vorgang am PC endet. Laeuft ueber den Push-Dienst des Browsers (ohne Inhalt).', 'Einschalten'); }
       });
     }).catch(function () { pushUi('-', 'HUMig nicht erreichbar.', ''); });
@@ -628,6 +633,50 @@ $script:HMRemoteJs = @'
         pushState();
       });
     }).catch(function () { banner('Benachrichtigungen konnten nicht eingeschaltet werden'); pushState(); });
+  }
+  // Testmeldung: 1. Meldung direkt am Handy (ohne Push-Dienst), 2. PC schickt einen Push nur an dieses Handy,
+  // 3. Ergebnis abwarten: Antwort des Push-Dienstes am PC und Rueckmeldung des Service Workers
+  function errMsg(x) { return String((x && (x.name ? x.name + ': ' : '') + (x.message || '')) || x || 'unbekannt'); }
+  function testRes(t) { $('nRes').textContent = t; show('nRes', true); }
+  function testDone(t) { S.testRun = false; $('nTest').disabled = false; testRes(t); }
+  function pushTest() {
+    if (S.testRun) { return; }
+    S.testRun = true; $('nTest').disabled = true;
+    testRes('Testmeldung wird vorbereitet ...');
+    var local = 'nicht geprueft';
+    // Zeitgrenze 8 s: haengt der Service Worker oder die Anzeige, geht der Test trotzdem weiter
+    var limit = new Promise(function (res) { setTimeout(function () { if (local === 'nicht geprueft') { local = 'keine Antwort (8 s)'; } res(); }, 8000); });
+    Promise.race([limit, navigator.serviceWorker.ready.then(function (reg) {
+      return reg.showNotification('HUMig Test (direkt am Handy)', { body: 'Diese Meldung kommt ohne Push-Dienst. Gleich folgt die Testmeldung vom PC.', icon: '/icon-192.png', tag: 'humig-test-direkt' })
+        .then(function () { local = 'ausgeloest'; }, function (x) { local = 'Fehler ' + errMsg(x); });
+    }).catch(function (x) { local = 'Fehler ' + errMsg(x); })])
+      .then(function () { return pushSub().catch(function () { return null; }); })
+      .then(function (s) { return api('POST', '/api/push/test', { endpoint: s ? s.endpoint : '', local: local, perm: (window.Notification && Notification.permission) || '' }); })
+      .then(function (j) {
+        if (j.__status === 401) { S.testRun = false; $('nTest').disabled = false; needPair('Nicht mehr gekoppelt.'); return; }
+        if (!j.ok) { testDone('Direkte Meldung: ' + local + '. Testmeldung vom PC nicht moeglich: ' + (j.error || 'Fehler')); return; }
+        testRes('Direkte Meldung: ' + local + '. Testmeldung vom PC angefordert - Ergebnis kommt in bis zu 30 Sekunden ...');
+        testWait(local, 0);
+      }).catch(function () { testDone('Direkte Meldung: ' + local + '. HUMig nicht erreichbar.'); });
+  }
+  function testWait(local, n) {
+    setTimeout(function () {
+      api('GET', '/api/push').then(function (j) {
+        if (j.__status === 401) { S.testRun = false; $('nTest').disabled = false; needPair('Nicht mehr gekoppelt.'); return; }
+        var t = j.test || {}, a = t.ack, s = t.sent;
+        var sent = s ? (s.code ? 'Push-Dienst hat angenommen (HTTP ' + s.code + ')' : 'Push-Dienst nicht erreicht (' + (s.err || 'Fehler') + ')') : 'noch keine Antwort vom Push-Dienst';
+        if (s && s.code && (s.code < 200 || s.code >= 300)) { sent = 'Push-Dienst hat abgelehnt (HTTP ' + s.code + ')'; }
+        if (a) {
+          testDone('Direkte Meldung: ' + local + '. ' + sent + '. Push ist am Handy angekommen, ' + (a.shown ? 'Meldung angezeigt' : 'Anzeige gescheitert: ' + a.err) + '.');
+          return;
+        }
+        if (n >= 9 || (s && !(s.code >= 200 && s.code < 300))) {
+          testDone('Direkte Meldung: ' + local + '. ' + sent + '. Am Handy ist KEIN Push angekommen (der Service Worker hat sich nicht gemeldet).');
+          return;
+        }
+        testWait(local, n + 1);
+      }).catch(function () { if (n >= 9) { testDone('HUMig nicht erreichbar.'); } else { testWait(local, n + 1); } });
+    }, 3000);
   }
 
   // --- Aktionen
@@ -688,6 +737,7 @@ $script:HMRemoteJs = @'
     $('jCancel').addEventListener('click', cancelJob);
     $('mUnpair').addEventListener('click', unpair);
     $('nBtn').addEventListener('click', pushToggle);
+    $('nTest').addEventListener('click', pushTest);
     $('jFollow').addEventListener('change', function () { S.follow = $('jFollow').checked; });
     Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function (b) { b.addEventListener('click', function () { setView(b.getAttribute('data-tab')); }); });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { schedule(50); } else { clearTimeout(S.timer); } });
@@ -725,16 +775,28 @@ function kvGet(k) {
     } catch (x) { res(''); }
   });
 }
+// Rueckmeldung an den PC nach einem Push (angekommen, angezeigt oder Fehler) - nur im selben Netz, Fehler hier bleiben still
+function ack(tok, shown, err, pcOk) {
+  if (!tok) { return Promise.resolve(); }
+  var ctl = ('AbortController' in self) ? new AbortController() : null;
+  var t = setTimeout(function () { if (ctl) { ctl.abort(); } }, 6000);
+  var perm = ''; try { perm = (self.Notification && self.Notification.permission) || ''; } catch (x) { perm = ''; }
+  return fetch('/api/push/ack', { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'omit', signal: ctl ? ctl.signal : undefined,
+    body: JSON.stringify({ shown: !!shown, err: String(err || '').slice(0, 200), pc: !!pcOk, perm: perm, v: '{{VERSION}}' }) })
+    .then(function () { clearTimeout(t); }, function () { clearTimeout(t); });
+}
+function errText(x) { return String((x && (x.name ? x.name + ': ' : '') + (x.message || '')) || x || 'unbekannt'); }
 self.addEventListener('push', function (e) {
-  var pc = '';
+  var pc = '', tok = '', pcOk = false;
   var shown = Promise.all([kvGet('tok'), kvGet('pc')]).then(function (v) {
-    pc = v[1] || '';
+    pc = v[1] || ''; tok = v[0] || '';
     if (!v[0]) { throw new Error('kein Token'); }
     var ctl = ('AbortController' in self) ? new AbortController() : null;
     var t = setTimeout(function () { if (ctl) { ctl.abort(); } }, 6000);
     return fetch('/api/state?since=2147483647', { headers: { Authorization: 'Bearer ' + v[0] }, cache: 'no-store', credentials: 'omit', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { return r.json(); }).then(function (j) { clearTimeout(t); return j; }, function (x) { clearTimeout(t); throw x; });
   }).then(function (j) {
+    pcOk = true;
     var job = (j && j.job) || {}, nt = j && j.notice;
     // Text vom PC (z. B. Fehler im App-Updates-Zeitplan), wenn er frisch ist - sonst Stand des Vorgangs
     var fresh = nt && (typeof nt.age === 'number' ? (nt.age >= 0 && nt.age < 900) : Math.abs(Date.now() - Number(nt.t)) < 15 * 60000);
@@ -746,7 +808,8 @@ self.addEventListener('push', function (e) {
   }).catch(function () {
     return self.registration.showNotification('HUMig ' + pc, { body: 'Vorgang am PC beendet - Details in der App (im selben Netz wie der PC)', icon: '/icon-192.png', tag: 'humig-job', renotify: true });
   });
-  e.waitUntil(shown);
+  // Ergebnis der Anzeige an den PC melden (Push-Meldung kommt nicht an: so laesst sich eingrenzen, ob der Push das Handy erreicht)
+  e.waitUntil(shown.then(function () { return ack(tok, true, '', pcOk); }, function (x) { return ack(tok, false, errText(x), pcOk); }));
 });
 self.addEventListener('notificationclick', function (e) {
   e.notification.close();
