@@ -1,5 +1,20 @@
 ﻿# Changelog
 
+## v2.1.43 - 2026-12-16
+### 💾 Backup und Restore
+- **Kein falscher Alarm "Massenlöschung" mehr nach Browser-Updates:** Chrome, Edge, Brave und Vivaldi ersetzen bei einem Update von Erweiterungen und eigenen Bausteinen ganze Versionsordner (z. B. "6.11.14_1" durch "6.11.19_0"). Im fortlaufenden Backup sah das aus wie ein Verschlüsselungstrojaner, weil auf einmal viele Dateien an der Quelle fehlten.
+  - Solche alten Versionsordner zählen jetzt nicht mehr zur Massenlöschung. Sie werden wie andere gelöschte Dateien nach _GELOESCHT gelegt und beim Restore nicht zurückgespielt.
+  - Das gilt nur, wenn der fehlende Ordner wie eine Version heißt (nur Zahlen mit Punkten) und HUMig an der Quelle im selben Ordner eine andere Version sicher lesen konnte.
+  - Die Konsole nennt, wie viele Dateien aus alten Versionsordnern stammen.
+  - Ein fortgeführtes Backup mit diesem falschen Alarm verliert ihn beim nächsten Lauf.
+
+### 🚧 Grenzen
+- Die Ausnahme gilt nur für die Profile von Chrome, Edge, Brave und Vivaldi. Benutzerdateien, Daten auf dem Systemlaufwerk und Zusätzliche Ordner werden wie bisher geprüft, damit z. B. ein gelöschter Ordner "2024" neben "2025" weiter auffällt.
+- Ältere Backups mit dem falschen Alarm, die nicht mehr fortgeführt werden, behalten den Hinweis. Die automatische Aufbewahrung bleibt dann bis zu 14 Tage nach diesem Backup ausgesetzt.
+
+### ✅ Qualität
+- Tests: 1532 bestanden
+
 ## v2.1.42 - 2026-12-15
 ### 🎨 Oberfläche
 - **Bereiche lassen sich überall verschieben:** Wo zwei Listen oder Bereiche nebeneinander oder untereinander liegen, gibt es jetzt einen Trenner zum Ziehen. Die Position wird gemerkt und beim nächsten Start wiederhergestellt.

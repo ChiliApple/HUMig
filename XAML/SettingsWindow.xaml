@@ -54,7 +54,7 @@
                                 <TextBlock Text="Tage: an der Quelle geloeschte Dateien im fortlaufenden Backup aufheben (_GELOESCHT, 0 = nie entfernen)" Foreground="#FFA6ADC8" VerticalAlignment="Center" Margin="6,0,0,0" TextWrapping="Wrap"/>
                             </WrapPanel>
                             <WrapPanel Margin="0,6,0,0">
-                                <TextBox x:Name="txtDeletedMass" Style="{DynamicResource DarkTextBox}" Width="60" ToolTip="Fehlen in einem Ordner auf einmal mehr als so viele Prozent der Dateien (und mind. 50), legt HUMig nichts beiseite und warnt - typisches Zeichen fuer einen Verschluesselungstrojaner. 0 = Schutz aus"/>
+                                <TextBox x:Name="txtDeletedMass" Style="{DynamicResource DarkTextBox}" Width="60" ToolTip="Fehlen in einem Ordner auf einmal mehr als so viele Prozent der Dateien (und mind. 50), legt HUMig nichts beiseite und warnt - typisches Zeichen fuer einen Verschluesselungstrojaner. Alte Versionsordner, die ein Browser bei einem Update ersetzt, zaehlen nicht mit. 0 = Schutz aus"/>
                                 <TextBlock Text="% : Warnung bei Massenloeschung (Schutz vor Verschluesselungstrojanern, 0 = aus)" Foreground="#FFA6ADC8" VerticalAlignment="Center" Margin="6,0,0,0" TextWrapping="Wrap"/>
                             </WrapPanel>
                         </StackPanel>

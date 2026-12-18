@@ -916,6 +916,7 @@ namespace HMFs
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
         }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr FindFirstFileW(string n, out WIN32_FIND_DATA fd);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool FindNextFileW(IntPtr h, out WIN32_FIND_DATA fd);
         [DllImport("kernel32.dll")] static extern bool FindClose(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFileAttributesW(string n);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string a, string b, uint flags);
@@ -970,6 +971,26 @@ namespace HMFs
                 d = Parent(d);
             }
             return -1;
+        }
+        // Namen der Unterordner (ohne Verknuepfungen/Junctions), null bei jedem Lesefehler - lange Pfade und UNC
+        public static string[] SubDirs(string dir)
+        {
+            WIN32_FIND_DATA fd;
+            IntPtr h = FindFirstFileW(L(dir.TrimEnd('\\')) + @"\*", out fd);
+            if (h == INVALID) return null;
+            var list = new System.Collections.Generic.List<string>();
+            try
+            {
+                do
+                {
+                    if ((fd.dwFileAttributes & 0x10) == 0 || (fd.dwFileAttributes & 0x400) != 0) continue;
+                    if (fd.cFileName == "." || fd.cFileName == "..") continue;
+                    list.Add(fd.cFileName);
+                } while (FindNextFileW(h, out fd));
+                if (Marshal.GetLastWin32Error() != 18) return null;   // nicht ERROR_NO_MORE_FILES: Liste unvollstaendig
+            }
+            finally { FindClose(h); }
+            return list.ToArray();
         }
         static void EnsureDir(string d)
         {
@@ -1042,12 +1063,65 @@ function Find-HMDeletedInBackup {
     return [pscustomobject]@{ ExitCode = $code; Paths = $paths }
 }
 
+# Versionsordner eines Programms: Name nur aus Zahlen mit Punkten, optional "_Zahl" am Ende
+# (Chromium: Erweiterungen "6.11.19_0", Komponenten "10988", "145.0.7584.0")
+$script:HMVersionDirRx = '^[0-9]+(\.[0-9]+)*(_[0-9]+)?$'   # [0-9] statt \d: \d traefe auch Ziffern anderer Schriften
+
+# Duerfen bei diesem Eintrag ersetzte Versionsordner aus der Massenloeschungs-Pruefung heraus? Nur per Kennzeichen im Katalog:
+# Chromium-Profile (Feld "Chromium") oder ausdruecklich "VersionDirs": true. Nie fuer Benutzerdateien, DATA_C, Zusaetzliche Ordner.
+function Test-HMVersionDirsItem($Item) {
+    if ($null -eq $Item) { return $false }
+    if (Test-HMChromiumItem $Item) { return $true }
+    if ($Item -is [System.Collections.IDictionary]) { return ((@($Item.Keys) -contains 'VersionDirs') -and $Item['VersionDirs'] -eq $true) }
+    $p = $Item.PSObject.Properties['VersionDirs']
+    return ($null -ne $p -and $p.Value -eq $true)
+}
+
+# Dateien im Backup (volle Pfade unter $Dst), die in einem von einem Programm-Update ersetzten Versionsordner liegen. Bedingungen:
+# der oberste an der Quelle fehlende Ordner ist SICHER weg (Probe = 0), heisst wie eine Version, und im selben Elternordner an der
+# Quelle liegt (sicher gelesen) ein anderer Versionsordner. Bei jedem Zweifel (Probe unsicher, Elternordner nicht lesbar) keine Ausnahme.
+function Get-HMReplacedVersionPaths {
+    param([string]$Src, [string]$Dst, [string[]]$Paths = @())
+    $out = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    Initialize-HMFsMove
+    $s0 = $Src.TrimEnd('\'); $d0 = $Dst.TrimEnd('\')
+    $probe = @{}; $verdict = @{}
+    foreach ($p in @($Paths)) {
+        if (-not $p -or -not $p.StartsWith($d0 + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $parts = $p.Substring($d0.Length + 1).Split('\')
+        $cur = ''; $hit = $false
+        for ($i = 0; $i -lt $parts.Count - 1; $i++) {
+            $parent = $cur
+            $cur = if ($cur) { "$cur\$($parts[$i])" } else { $parts[$i] }
+            if (-not $probe.ContainsKey($cur)) { $probe[$cur] = [int][HMFs.Mover]::Probe("$s0\$cur", $s0) }
+            if ($probe[$cur] -eq 1) { continue }
+            if ($probe[$cur] -eq 0) {
+                if (-not $verdict.ContainsKey($cur)) {
+                    $ok = $false
+                    $leaf = $parts[$i]
+                    if ($leaf -match $script:HMVersionDirRx) {
+                        $names = $null
+                        try { $names = [HMFs.Mover]::SubDirs($(if ($parent) { "$s0\$parent" } else { $s0 })) } catch { $names = $null }
+                        if ($null -ne $names) { $ok = (@($names | Where-Object { $_ -ne $leaf -and $_ -match $script:HMVersionDirRx }).Count -gt 0) }
+                    }
+                    $verdict[$cur] = $ok
+                }
+                $hit = [bool]$verdict[$cur]
+            }
+            break
+        }
+        if ($hit) { [void]$out.Add($p) }
+    }
+    return ,$out
+}
+
 # An der Quelle geloeschte Dateien eines Eintrags im Backup beiseitelegen. Jede Datei wird vorher einzeln an der Quelle geprueft:
 # nur wenn sie dort sicher fehlt (Ordner darueber lesbar), wird sie verschoben - bei jedem Zweifel bleibt sie liegen.
+# -VersionDirs: Dateien aus ersetzten Versionsordnern (Get-HMReplacedVersionPaths) zaehlen nicht zur Massenloeschung.
 function Move-HMDeletedFromBackup {
     param([hashtable]$Ctx, $Job, [string]$Src, [string]$Dst, [string[]]$Files = @(), [string[]]$XD = @(), [string[]]$XF = @(), [switch]$NoRecurse, [switch]$NoHidden,
-          [int]$TotalFiles = -1, [int]$MassPercent = 20, [int]$MassMin = 50)
-    $res = [pscustomobject]@{ Moved = 0; Kept = 0; Failed = 0; Error = ''; Mass = $false; Count = 0; Total = 0 }
+          [int]$TotalFiles = -1, [int]$MassPercent = 20, [int]$MassMin = 50, [switch]$VersionDirs)
+    $res = [pscustomobject]@{ Moved = 0; Kept = 0; Failed = 0; Error = ''; Mass = $false; Count = 0; Total = 0; Replaced = 0; MovedReplaced = 0 }
     try { Initialize-HMFsMove } catch { $res.Error = "Pruefung nicht moeglich: $($_.Exception.Message)"; return $res }
     $s0 = $Src.TrimEnd('\'); $d0 = $Dst.TrimEnd('\')
     # Ausschluesse mit vollem Quellpfad auf die Backup-Seite umschreiben (Namen/Muster gelten unveraendert)
@@ -1064,9 +1138,16 @@ function Move-HMDeletedFromBackup {
     # Schutz vor Massenloeschung: fehlen auf einmal ungewoehnlich viele Dateien (typisch fuer Verschluesselungstrojaner, die Originale
     # durch verschluesselte Kopien mit neuem Namen ersetzen, oder fuer einen verschobenen Ordner), wird NICHTS beiseitegelegt
     $n = @($f.Paths).Count
-    if ($TotalFiles -ge 0 -and $MassPercent -gt 0 -and $n -ge $MassMin) {
-        $all = [Math]::Max(1, $TotalFiles + $n)
-        if (($n * 100) -gt ($MassPercent * $all)) { $res.Mass = $true; $res.Count = $n; $res.Total = $all; return $res }
+    # ersetzte Versionsordner (Programm-Update, z.B. Browser-Erweiterungen) zaehlen nicht mit - werden aber wie jede Datei geprueft und beiseitegelegt
+    $rep = $null
+    if ($VersionDirs -and $n -gt 0) {
+        try { $rep = Get-HMReplacedVersionPaths -Src $s0 -Dst $d0 -Paths @($f.Paths) } catch { $rep = $null }
+        if ($rep) { $res.Replaced = $rep.Count }
+    }
+    $nm = $n - [int]$res.Replaced
+    if ($TotalFiles -ge 0 -and $MassPercent -gt 0 -and $nm -ge $MassMin) {
+        $all = [Math]::Max(1, $TotalFiles + $nm)
+        if (($nm * 100) -gt ($MassPercent * $all)) { $res.Mass = $true; $res.Count = $nm; $res.Total = $all; return $res }
     }
     $bp = "$($Ctx.BackupPath)".TrimEnd('\')
     foreach ($p in @($f.Paths)) {
@@ -1076,7 +1157,11 @@ function Move-HMDeletedFromBackup {
         if ([HMFs.Mover]::Probe("$s0\$rel", $s0) -ne 0) { $res.Kept++; continue }
         if (-not $Ctx.DeletedDir) { $Ctx.DeletedDir = "$bp\$($script:HMDeletedDirName)\$(Get-Date -Format 'yyyyMMdd_HHmmss')" }
         $e = [HMFs.Mover]::Move($p, "$($Ctx.DeletedDir)\$($p.Substring($bp.Length + 1))")
-        if ($e -eq 0) { $res.Moved++; [HMFs.Mover]::RemoveEmptyUp((Split-Path $p -Parent), $d0) } else { $res.Failed++ }
+        if ($e -eq 0) {
+            $res.Moved++
+            if ($rep -and $rep.Contains($p)) { $res.MovedReplaced++ }
+            [HMFs.Mover]::RemoveEmptyUp((Split-Path $p -Parent), $d0)
+        } else { $res.Failed++ }
     }
     return $res
 }
@@ -3551,18 +3636,20 @@ function Backup-HMFolderItem {
         $mp = 20; $mm = 50
         if ($Ctx.Settings -and $null -ne $Ctx.Settings.DeletedMassPercent) { $mp = [int]$Ctx.Settings.DeletedMassPercent }
         if ($Ctx.Settings -and $null -ne $Ctx.Settings.DeletedMassMin) { $mm = [int]$Ctx.Settings.DeletedMassMin }
-        try { $mv = Move-HMDeletedFromBackup -Ctx $Ctx -Job $Job -Src $src -Dst $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -NoHidden:([bool]$Item.NoHidden) -TotalFiles ([int]$rc.FilesTotal) -MassPercent $mp -MassMin $mm }
-        catch { $mv = [pscustomobject]@{ Moved = 0; Kept = 0; Failed = 0; Error = "$($_.Exception.Message)"; Mass = $false; Count = 0; Total = 0 } }
+        try { $mv = Move-HMDeletedFromBackup -Ctx $Ctx -Job $Job -Src $src -Dst $dst -Files $files -XD $xd -XF $xf -NoRecurse:$noRec -NoHidden:([bool]$Item.NoHidden) -TotalFiles ([int]$rc.FilesTotal) -MassPercent $mp -MassMin $mm -VersionDirs:(Test-HMVersionDirsItem $Item) }
+        catch { $mv = [pscustomobject]@{ Moved = 0; Kept = 0; Failed = 0; Error = "$($_.Exception.Message)"; Mass = $false; Count = 0; Total = 0; Replaced = 0; MovedReplaced = 0 } }
         if ($mv.Mass) {
             $pct = [Math]::Round(100.0 * $mv.Count / [Math]::Max(1, $mv.Total))
             $alert = "$($Module.Name) - ${srcLocal}: $($mv.Count) von $($mv.Total) Dateien ($pct %) an der Quelle verschwunden"
             $msg += " | ACHTUNG MASSENLOESCHUNG: $($mv.Count) von $($mv.Total) Dateien ($pct %) fehlen an der Quelle - das ist ein typisches Zeichen fuer einen Verschluesselungstrojaner (oder der Ordner wurde verschoben/umbenannt). Nichts beiseitegelegt, die Dateien bleiben im Backup. Quell-PC pruefen!"
+            if ([int]$mv.Replaced -gt 0) { $msg += " (Nicht mitgezaehlt: $($mv.Replaced) Datei(en) aus alten Versionsordnern, die ein Programm-Update ersetzt hat.)" }
             if ($st -eq 'OK') { $st = 'Warning' }
             if ($null -eq $Ctx.MassAlerts) { $Ctx.MassAlerts = New-Object System.Collections.Generic.List[string] }
             [void]$Ctx.MassAlerts.Add($alert)
         }
         if ($mv.Moved) {
             $msg += " | $($mv.Moved) an der Quelle geloeschte Datei(en) beiseitegelegt ($($script:HMDeletedDirName)\$(Split-Path "$($Ctx.DeletedDir)" -Leaf) - werden nicht zurueckgespielt)"
+            if ([int]$mv.MovedReplaced -gt 0) { $msg += ", davon $($mv.MovedReplaced) aus alten Versionsordnern, die ein Programm-Update ersetzt hat (zaehlen nicht als Massenloeschung)" }
             $Ctx.DeletedMoved = [int]$Ctx.DeletedMoved + [int]$mv.Moved
         }
         if ($mv.Error) { $msg += " | Geloeschte nicht beiseitegelegt: $($mv.Error)" }
